@@ -242,7 +242,8 @@ jobs:
 
       - name: "Enroll before rollover (proves from_key)"
         run: |
-          docker run -i -v $PWD/lego:/.lego/ --rm --name lego --network acme ${{ env.LEGO_IMAGE }} \
+          docker run -i -v $PWD/lego:/.lego/ --rm --name lego --network acme \
+            --network-alias lego-rollover ${{ env.LEGO_IMAGE }} \
             run --tls-skip-verify -s https://acme-srv \
             --key-type ${{ matrix.leaf_key }} --email "lego-rollover@example.com" \
             -d lego-rollover.acme --http
@@ -263,7 +264,8 @@ jobs:
       - name: "Enroll after rollover (kid-signed with new account key)"
         run: |
           sudo rm -f lego/certificates/lego-rollover.acme.*
-          docker run -i -v $PWD/lego:/.lego/ --rm --name lego --network acme ${{ env.LEGO_IMAGE }} \
+          docker run -i -v $PWD/lego:/.lego/ --rm --name lego --network acme \
+            --network-alias lego-rollover ${{ env.LEGO_IMAGE }} \
             run --tls-skip-verify -s https://acme-srv \
             --key-type ${{ matrix.leaf_key }} --email "lego-rollover@example.com" \
             -d lego-rollover.acme --http --no-random-sleep --renew-force
