@@ -22,7 +22,7 @@ inputs:
       Space-separated package name prefixes to require
       (e.g. python3-requests-gssapi python3-cryptography)
     required: false
-    default: "python3-requests-gssapi python3-requests-pkcs12 python3-cryptography python3-jwcrypto"
+    default: "python3-requests-gssapi python3-requests-pkcs12 python3-cryptography python3-jwcrypto python3-openssl"
 
 runs:
   using: "composite"

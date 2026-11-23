@@ -43,6 +43,7 @@ RUN apt-get update  && \
     ARCH="$(dpkg --print-architecture)" && \
     DEBIAN_FRONTEND="noninteractive" apt-get install --no-install-recommends -y \
       /tmp/python3-cryptography_*_${ARCH}.deb \
+      /tmp/python3-openssl_*_all.deb \
       /tmp/python3-jwcrypto_*_all.deb \
       /tmp/python3-requests-gssapi_*.deb \
       /tmp/python3-requests-pkcs12_*.deb && \

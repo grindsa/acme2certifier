@@ -17,7 +17,7 @@ DEST_DIR="${DEST_DIR:-.}"
 LOCAL_SBOM=""
 CLONE_DIR="${CLONE_DIR:-/tmp/sbom-debs}"
 KEEP_CLONE=0
-PACKAGES="${PACKAGES:-python3-requests-gssapi python3-requests-pkcs12 python3-cryptography python3-jwcrypto}"
+PACKAGES="${PACKAGES:-python3-requests-gssapi python3-requests-pkcs12 python3-cryptography python3-jwcrypto python3-openssl}"
 
 usage() {
   cat <<'EOF'
@@ -37,7 +37,7 @@ Options:
 Copies companion packages from:
   deb-repo/DEBs/<target>/
 Default packages: python3-requests-gssapi python3-requests-pkcs12
-                  python3-cryptography python3-jwcrypto
+                  python3-cryptography python3-jwcrypto python3-openssl
 Override with PACKAGES="pkg1 pkg2".
 EOF
 }
