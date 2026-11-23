@@ -1181,15 +1181,25 @@ class TestAccount(unittest.TestCase):
         self.assertIn("key-change URL", result["data"]["detail"])
 
     def test_074__rollover_account_key_validation_success(self):
-        """test _rollover_account_key success"""
+        """test _rollover_account_key success persists jwk and alg"""
         self.account.repository.update_account.return_value = True
         with patch.object(
             self.account, "_validate_key_change", return_value=(200, None, None)
         ):
             code, message, detail = self.account._rollover_account_key(
-                "test_account", {}, {"jwk": {"foo": "bar"}}, {}
+                "test_account",
+                {},
+                {"alg": "ES256", "jwk": {"kty": "EC", "crv": "P-256"}},
+                {},
             )
             self.assertEqual(code, 200)
+            self.account.repository.update_account.assert_called_once_with(
+                {
+                    "name": "test_account",
+                    "jwk": json.dumps({"kty": "EC", "crv": "P-256"}),
+                    "alg": "ES256",
+                }
+            )
 
     def test_075__rollover_account_key_validation_failure(self):
         """test _rollover_account_key success"""
@@ -2270,6 +2280,58 @@ class TestAccount(unittest.TestCase):
         self.assertEqual(message, self.account.err_msg_dic["serverinternal"])
         self.assertEqual(detail, "Database error")
         self.assertIn("db down", log_cm.output[0])
+
+    def test_129__rollover_account_key_persists_mldsa_alg(self):
+        """keyChange to ML-DSA updates account.alg from the inner protected header"""
+        self.account.repository.update_account.return_value = True
+        inner_protected = {
+            "alg": "ML-DSA-65",
+            "jwk": {"kty": "AKP", "alg": "ML-DSA-65", "pub": "x"},
+        }
+        with patch.object(
+            self.account, "_validate_key_change", return_value=(200, None, None)
+        ):
+            code, _message, _detail = self.account._rollover_account_key(
+                "test_account", {}, inner_protected, {}
+            )
+        self.assertEqual(code, 200)
+        self.account.repository.update_account.assert_called_once_with(
+            {
+                "name": "test_account",
+                "jwk": json.dumps(inner_protected["jwk"]),
+                "alg": "ML-DSA-65",
+            }
+        )
+
+    def test_130__rollover_account_key_alg_fallback_from_jwk(self):
+        """when protected alg is missing, use jwk.alg (AKP)"""
+        self.account.repository.update_account.return_value = True
+        inner_protected = {
+            "jwk": {"kty": "AKP", "alg": "ML-DSA-44", "pub": "x"},
+        }
+        with patch.object(
+            self.account, "_validate_key_change", return_value=(200, None, None)
+        ):
+            code, _message, _detail = self.account._rollover_account_key(
+                "test_account", {}, inner_protected, {}
+            )
+        self.assertEqual(code, 200)
+        self.account.repository.update_account.assert_called_once_with(
+            {
+                "name": "test_account",
+                "jwk": json.dumps(inner_protected["jwk"]),
+                "alg": "ML-DSA-44",
+            }
+        )
+
+    def test_131__key_change_alg_prefers_protected_header(self):
+        """protected-header alg wins over jwk.alg"""
+        self.assertEqual(
+            "ES256",
+            self.account._key_change_alg(
+                {"alg": "ES256", "jwk": {"kty": "EC", "alg": "ES384"}}
+            ),
+        )
 
 
 if __name__ == "__main__":
