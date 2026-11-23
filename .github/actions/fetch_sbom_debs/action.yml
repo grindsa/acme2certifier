@@ -20,9 +20,9 @@ inputs:
   PACKAGES:
     description: >-
       Space-separated package name prefixes to require
-      (e.g. python3-requests-gssapi python3-requests-pkcs12)
+      (e.g. python3-requests-gssapi python3-cryptography)
     required: false
-    default: "python3-requests-gssapi python3-requests-pkcs12"
+    default: "python3-requests-gssapi python3-requests-pkcs12 python3-cryptography python3-jwcrypto"
 
 runs:
   using: "composite"
@@ -69,4 +69,4 @@ runs:
           done
         done
         echo "Staged ${copied} companion .deb(s) from ${LEAF} → ${DEST}/"
-        ls -la "${DEST}"/python3-requests-*.deb 2>/dev/null | head -40 || true
+        ls -la "${DEST}"/python3-*.deb 2>/dev/null | head -40 || true

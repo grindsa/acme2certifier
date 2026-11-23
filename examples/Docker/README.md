@@ -108,6 +108,8 @@ Before `docker compose build`, the repository root (compose context) must contai
 2. Companion packages from [grindsa/sbom](https://github.com/grindsa/sbom) `deb-repo/DEBs/ub26.04/`:
    - `python3-requests-gssapi_*.deb`
    - `python3-requests-pkcs12_*.deb`
+   - `python3-cryptography_*_{amd64,arm64}.deb` (ML-DSA / cryptography 49)
+   - `python3-jwcrypto_*_all.deb` (AKP / jwcrypto ≥1.5.9)
 
 Fetch companions locally (uses a local sbom checkout or clones the repo):
 

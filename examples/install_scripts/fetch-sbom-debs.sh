@@ -17,7 +17,7 @@ DEST_DIR="${DEST_DIR:-.}"
 LOCAL_SBOM=""
 CLONE_DIR="${CLONE_DIR:-/tmp/sbom-debs}"
 KEEP_CLONE=0
-PACKAGES="${PACKAGES:-python3-requests-gssapi python3-requests-pkcs12}"
+PACKAGES="${PACKAGES:-python3-requests-gssapi python3-requests-pkcs12 python3-cryptography python3-jwcrypto}"
 
 usage() {
   cat <<'EOF'
@@ -37,6 +37,7 @@ Options:
 Copies companion packages from:
   deb-repo/DEBs/<target>/
 Default packages: python3-requests-gssapi python3-requests-pkcs12
+                  python3-cryptography python3-jwcrypto
 Override with PACKAGES="pkg1 pkg2".
 EOF
 }
@@ -119,4 +120,4 @@ for pkg in ${PACKAGES}; do
   done
 done
 echo "Staged ${copied} companion .deb(s) from ${LEAF} → ${DEST_DIR}/"
-ls -la "${DEST_DIR}"/python3-requests-*.deb 2>/dev/null | head -50 || true
+ls -la "${DEST_DIR}"/python3-*.deb 2>/dev/null | head -50 || true
