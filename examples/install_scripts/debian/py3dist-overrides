@@ -2,3 +2,10 @@
 configparser -
 # Not in Debian/Ubuntu archives; a2c-deb.sh installs via pip for EST/EJBCA/Vault.
 requests_pkcs12 -
+# Pip floors in pyproject.toml (cryptography>=49, jwcrypto>=1.5.9, werkzeug>=3.0.6)
+# must not become hard Debian version pins: Ubuntu 24.04 (noble) only ships older
+# apt packages. Keep soft Depends in debian/control; ML-DSA needs ub26.04 companions
+# or pip (see docs/ml-dsa.md).
+cryptography -
+jwcrypto -
+werkzeug -
