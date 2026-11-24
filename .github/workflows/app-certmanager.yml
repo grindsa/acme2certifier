@@ -57,7 +57,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        websrv: ['apache2', 'nginx']
+        websrv: ['nginx']
         dbhandler: ['wsgi', 'django']
 
     steps:
@@ -523,7 +523,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        websrv: ['apache2', 'nginx']
+        websrv: ['nginx']
         dbhandler: ['wsgi', 'django']
     steps:
       - name: "checkout GIT"

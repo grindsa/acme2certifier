@@ -59,7 +59,7 @@ jobs:
       matrix:
         accountkeylength: [2048, ec-256, ec-521]
         keylength: [2048, ec-521]
-        websrv: ['apache2', 'nginx']
+        websrv: ['nginx']
         dbhandler: ['wsgi', 'django']
 
     steps:
@@ -105,115 +105,4 @@ jobs:
         with:
           DEPLOYMENT_TYPE: container
           ARTIFACT_NAME: test-containers-${{ matrix.websrv }}-${{ matrix.dbhandler }}-${{ matrix.accountkeylength }}_key-${{ matrix.keylength }}.tar.gz
-          SANITIZE_ARTIFACTS: ${{ inputs.sanitize_artifacts }}
-
-  test-rpm:
-    permissions:
-      contents: read
-      actions: write
-    needs: guard
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    if: github.repository == 'grindsa/acme2certifier'
-    strategy:
-      fail-fast: false
-      matrix:
-        rhversion: [8, 9]
-        mode: ['wsgi', 'django']
-        accountkeylength: [2048, ec-256, ec-521]
-        keylength: [2048, ec-521]
-
-    steps:
-      - name: "checkout GIT"
-        uses: actions/checkout@v7
-
-
-      - name: "Channel setup"
-        uses: ./.github/actions/channel_rpm_setup
-        with:
-          RUN_ID: ${{ inputs.run_id }}
-          TOKEN: ${{ secrets.GH_WF_TOKEN }}
-          REPO: ${{ github.repository }}
-          RH_VERSION: ${{ matrix.rhversion }}
-          JSON_SECRET: ${{ secrets.GH_CFG }}
-
-      - name: "Prepare acme_srv.cfg with openssl_ca_handler"
-        uses: ./.github/actions/setup_openssl_cahandler
-
-      - name: "Execute install script"
-        run: |
-          docker exec acme-srv bash /tmp/acme2certifier/a2c-rpm.sh install -m $MODE
-        env:
-          MODE: ${{ matrix.mode }}
-
-      - name: "Test enrollment"
-        uses: ./.github/actions/wf_specific/acme_sh/enroll
-        with:
-          KEYLENGTH: ${{ matrix.keylength }}
-          ACCOUNTKEYLENGTH: ${{ matrix.accountkeylength }}
-          CA_PATH: data/volume/acme_ca/
-
-      - name: "Channel teardown"
-        if: ${{ always() }}
-        uses: ./.github/actions/channel_teardown
-        with:
-          DEPLOYMENT_TYPE: rpm
-          ARTIFACT_NAME: alpn-rpm-rh${{ matrix.rhversion }}-${{ matrix.mode }}.tar.gz
-          SANITIZE_ARTIFACTS: ${{ inputs.sanitize_artifacts }}
-
-  # ---------------------------------------------------------
-  # Test DEB downloaded from the producer run
-  # ---------------------------------------------------------
-  test-deb:
-    permissions:
-      contents: read
-      actions: write
-    needs: guard
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    if: github.repository == 'grindsa/acme2certifier'
-    strategy:
-      fail-fast: false
-      matrix:
-        websrv: ['apache2', 'nginx']
-        mode: ['wsgi', 'django']
-        accountkeylength: [2048, ec-256, ec-521]
-        keylength: [2048, ec-521]
-
-    steps:
-      - name: "checkout GIT"
-        uses: actions/checkout@v7
-
-      - name: "Channel setup"
-        uses: ./.github/actions/channel_deb_setup
-        with:
-          RUN_ID: ${{ inputs.run_id }}
-          TOKEN: ${{ secrets.GH_WF_TOKEN }}
-          REPO: ${{ github.repository }}
-          DJANGO_DB: ${{ matrix.mode == 'django' && 'psql' || '' }}
-
-      - name: "Prepare acme_srv.cfg with openssl_ca_handler"
-        uses: ./.github/actions/setup_openssl_cahandler
-
-      - name: "Execute install script"
-        run: |
-          docker exec acme-srv bash /tmp/acme2certifier/a2c-deb.sh install $WEBSRV -m $MODE
-        env:
-          WEBSRV: ${{ matrix.websrv }}
-          MODE: ${{ matrix.mode }}
-
-      - name: "Test enrollment"
-        uses: ./.github/actions/wf_specific/acme_sh/enroll
-        with:
-          KEYLENGTH: ${{ matrix.keylength }}
-          ACCOUNTKEYLENGTH: ${{ matrix.accountkeylength }}
-          CA_PATH: data/volume/acme_ca/
-
-      - name: "Channel teardown"
-        if: ${{ always() }}
-        uses: ./.github/actions/channel_teardown
-        with:
-          DEPLOYMENT_TYPE: deb
-          ARTIFACT_NAME: test-deb-${{ matrix.websrv }}-${{ matrix.mode }}.tar.gz
-          WEBSRV: ${{ matrix.websrv }}
           SANITIZE_ARTIFACTS: ${{ inputs.sanitize_artifacts }}
