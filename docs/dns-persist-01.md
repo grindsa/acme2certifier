@@ -22,7 +22,47 @@ To enable support, set in your `[Challenge]` section:
 dns_persist_01_support: True
 ```
 
-Issuer domain names are sourced from `[Directory] caaidentities`.
+With persist enabled, `GET /directory` advertises under `meta`:
+
+- `issuerDomainNames` — names clients put in persistent TXT `issuer` fields
+- `accountHashPrefix` — absolute URI prefix for draft-03 hashed `accounturi` values
+
+### issuerDomainNames
+
+Configure explicitly under `[Directory]`, or omit and let the server derive from `caaidentities`:
+
+```config
+[Directory]
+caaidentities: ["ca.example", "ca2.example"]
+# optional; if unset, the first 10 caaidentities entries are used
+issuer_domain_names: ["ca.example"]
+```
+
+Rules when `dns_persist_01_support` is `True`:
+
+- At least one of `issuer_domain_names` or `caaidentities` must be set (otherwise persist is disabled).
+- If both are set, every `issuer_domain_names` entry must be in `caaidentities` (same normalization: lowercase A-label, no trailing dot).
+- `issuer_domain_names` is capped at 10 entries.
+
+### accountHashPrefix
+
+Optional path **segment** only (default `account-hash`). Do not put a host or full URL here — those come from `DEFAULT.server_name` and `Directory.url_prefix`.
+
+```config
+[Challenge]
+dns_persist_account_hash_prefix: account-hash
+```
+
+The advertised value is always:
+
+`{server_name}{url_prefix}/acme/{segment}/`
+
+Examples:
+
+- empty `url_prefix` → `https://acme.example/acme/account-hash/`
+- `url_prefix=/foo` → `https://acme.example/foo/acme/account-hash/`
+
+Surrounding whitespace and `/` on the segment are stripped. Values that look like a URL (`://`), contain extra path segments, or include `?` `#` `@` / spaces disable dns-persist with an error log. This prefix is a comparison namespace for hashed account URIs; the CA need not serve it over HTTP.
 
 ## Wildcard Policy Control
 

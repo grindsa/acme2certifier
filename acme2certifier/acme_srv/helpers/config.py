@@ -1860,3 +1860,179 @@ def config_dryrun_load(logger: logging.Logger, config_dic: Any):
         "Helper.config_dryrun_load() ended with: %s/%s", dryrun, dryrun_profilename
     )
     return dryrun, dryrun_profilename
+
+
+def _dns_persist_account_hash_prefix_normalize(
+    raw: Any,
+) -> Tuple[Optional[str], Optional[str]]:
+    """Normalize dns-persist accountHashPrefix config to a single path segment."""
+    if raw is None:
+        return None, "dns_persist_account_hash_prefix must be a string"
+    # Cosmetic only — do not invent a segment from a hostful URL.
+    segment = str(raw).strip().strip("/")
+    if not segment:
+        return None, "dns_persist_account_hash_prefix must not be empty"
+    if "://" in segment:
+        return (
+            None,
+            "dns_persist_account_hash_prefix must be a path segment, not a URL",
+        )
+    if "/" in segment:
+        return (
+            None,
+            "dns_persist_account_hash_prefix must be a single path segment "
+            "(no '/')",
+        )
+    if any(ch in segment for ch in (" ", "?", "#", "@")):
+        return (
+            None,
+            f"dns_persist_account_hash_prefix contains invalid characters: "
+            f"{raw!r}",
+        )
+    return segment, None
+
+
+def _config_dnspersist_prefix_apply(
+    logger: logging.Logger, config_dic: Any, cfg_dic: Dict[str, Any]
+) -> None:
+    """Validate/normalize account-hash segment into ``cfg_dic``."""
+    raw_prefix = config_dic["Challenge"].get(
+        "dns_persist_account_hash_prefix", "account-hash"
+    )
+    segment, prefix_err = _dns_persist_account_hash_prefix_normalize(raw_prefix)
+    if prefix_err or segment is None:
+        logger.error(
+            "Invalid dns_persist_account_hash_prefix %r: %s; "
+            "disabling dns_persist_01_support",
+            raw_prefix,
+            prefix_err,
+        )
+        cfg_dic["dns_persist_01_support"] = False
+        return
+    cfg_dic["dns_persist_account_hash_prefix"] = segment
+
+
+def _config_dnspersist_issuer_apply(
+    logger: logging.Logger, config_dic: Any, cfg_dic: Dict[str, Any]
+) -> None:
+    """Load optional issuer_domain_names; Directory may derive from CAA."""
+    if "Directory" not in config_dic or "issuer_domain_names" not in config_dic[
+        "Directory"
+    ]:
+        logger.debug(
+            "issuer_domain_names not set; Directory may derive from caaidentities"
+        )
+        return
+    try:
+        tmp_issuer_domain_names = json.loads(
+            config_dic["Directory"]["issuer_domain_names"]
+        )
+        if not tmp_issuer_domain_names:
+            return
+        tmp_issuer_domain_names, err_ = domain_identity_names_normalize(
+            tmp_issuer_domain_names,
+            max_entries=10,
+            allow_empty=False,
+            field_name="issuer_domain_names",
+        )
+        if err_:
+            logger.warning("Failed to normalize issuer_domain_names: %s", err_)
+            cfg_dic["issuer_domain_names"] = []
+            cfg_dic["dns_persist_01_support"] = False
+            return
+        cfg_dic["issuer_domain_names"] = tmp_issuer_domain_names
+    except Exception as err_:
+        logger.warning(
+            "Failed to parse issuer_domain_names from configuration: %s", err_
+        )
+        cfg_dic["issuer_domain_names"] = []
+        cfg_dic["dns_persist_01_support"] = False
+
+
+def config_dnspersist_load(logger: logging.Logger, config_dic: Any):
+    """load persist configuration"""
+    logger.debug("Helper.config_dnspersist_load()")
+
+    cfg_dic: Dict[str, Any] = {
+        "dns_persist_01_support": False,
+        "dns_persist_account_hash_prefix": "account-hash",
+        "dns_persist_allow_policy_wildcard": False,
+        "issuer_domain_names": [],
+    }
+
+    if "Challenge" not in config_dic:
+        return cfg_dic
+
+    cfg_dic["dns_persist_01_support"] = config_dic["Challenge"].getboolean(
+        "dns_persist_01_support", False
+    )
+    if not cfg_dic["dns_persist_01_support"]:
+        return cfg_dic
+
+    _config_dnspersist_prefix_apply(logger, config_dic, cfg_dic)
+    cfg_dic["dns_persist_allow_policy_wildcard"] = config_dic["Challenge"].getboolean(
+        "dns_persist_allow_policy_wildcard", False
+    )
+    _config_dnspersist_issuer_apply(logger, config_dic, cfg_dic)
+
+    logger.debug("Helper.config_dnspersist_load() ended")
+    return cfg_dic
+
+
+def _domain_identity_name_entry_normalize(
+    raw: Any,
+    field_name: str,
+) -> Tuple[Optional[str], Optional[str]]:
+    """Normalize one domain-identity entry. Returns ``(name, error)``."""
+    if raw is None:
+        return None, f"{field_name} entry must be a string"
+    name = str(raw).strip().rstrip(".").lower()
+    if not name:
+        return None, f"{field_name} entry must not be empty"
+    if " " in name or name.endswith("."):
+        return None, f"invalid {field_name} entry: {raw!r}"
+    try:
+        name_len = len(name.encode("ascii"))
+    except UnicodeEncodeError:
+        return None, f"{field_name} entry must be an ASCII A-label: {raw!r}"
+    if name_len > 253:
+        return None, f"{field_name} entry exceeds 253 octets: {name}"
+    return name, None
+
+
+def domain_identity_names_normalize(
+    names: Any,
+    *,
+    max_entries: int = 0,
+    allow_empty: bool = False,
+    field_name: str = "issuer_domain_names",
+) -> Tuple[List[str], Optional[str]]:
+    """Normalize domain identity name lists (issuerDomainNames / caaIdentities).
+    Returns ``(normalized_list, error)``. On error, list may be partial/empty.
+    Per-entry rules (draft-ietf-acme-dns-persist §3.1 / CAA comparison):
+    lowercase A-label, no trailing dot, ≤253 octets, unique.
+    ``max_entries``: ``0`` means no cap; ``10`` for dns-persist issuerDomainNames.
+    ``allow_empty``: ``False`` for issuerDomainNames; ``True`` for optional caaIdentities.
+    """
+    if not isinstance(names, (list, tuple)):
+        return [], f"{field_name} must be a list"
+
+    normalized: List[str] = []
+    seen: Set[str] = set()
+    for raw in names:
+        name, err = _domain_identity_name_entry_normalize(raw, field_name)
+        if err:
+            return normalized, err
+        if name in seen:
+            continue
+        seen.add(name)
+        normalized.append(name)
+
+    if not normalized and not allow_empty:
+        return [], f"{field_name} must not be empty"
+    if max_entries > 0 and len(normalized) > max_entries:
+        return (
+            normalized[:max_entries],
+            f"{field_name} must not contain more than {max_entries} entries",
+        )
+    return normalized, None

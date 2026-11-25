@@ -181,6 +181,8 @@ from .helpers.config import (
     client_parameter_validate,
     profile_lookup,
     cahandler_lookup,
+    config_dnspersist_load,
+    domain_identity_names_normalize,
 )
 
 # Logging utilities

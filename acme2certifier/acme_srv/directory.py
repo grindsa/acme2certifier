@@ -14,6 +14,8 @@ from .helper import (
     ca_handler_load,
     config_profile_load,
     config_async_mode_load,
+    config_dnspersist_load,
+    domain_identity_names_normalize,
 )
 from acme2certifier.acme_srv.helpers.cahandler_registry import (
     CAHandlerRegistry,
@@ -36,6 +38,9 @@ class DirectoryConfig:
     url_prefix: str = ""
     home: str = GH_HOME
     caaidentities: List[str] = field(default_factory=list)
+    issuer_domain_names: List[str] = field(default_factory=list)
+    dns_persist_01_support: bool = False
+    dns_persist_account_hash_prefix: Optional[str] = 'account-hash'
     profiles: Dict = field(default_factory=dict)
     eab: bool = False
     eab_strict_mode: bool = True
@@ -129,8 +134,8 @@ class Directory:
             if self.config_dic is not None
             else load_config(self.logger, "Directory")
         )
-
         self._parse_directory_section(config_dic)
+        self._parse_dnspersistet_config(config_dic)
         self._parse_booleans(config_dic)
         self._parse_eab_and_profiles(config_dic)
         self._parse_cahandler_section(config_dic)
@@ -140,6 +145,54 @@ class Directory:
             self.logger, config_dic, self.dbstore.type
         )
         self.logger.debug("Directory._load_configuration() ended")
+
+
+    def _parse_dnspersistet_config(self, config_dic: object) -> None:
+        """Parse dns-persist settings; resolve issuerDomainNames vs caaIdentities."""
+        tmp_config = config_dnspersist_load(self.logger, config_dic)
+        if tmp_config:
+            self.config.dns_persist_01_support = tmp_config.get(
+                "dns_persist_01_support", False
+            )
+            self.config.dns_persist_account_hash_prefix = tmp_config.get(
+                "dns_persist_account_hash_prefix", "account-hash"
+            )
+            self.config.issuer_domain_names = tmp_config.get("issuer_domain_names", [])
+            self._resolve_issuer_domain_names()
+        else:
+            self.logger.error(
+                "Error when loading the dns_persist configuration from config"
+            )
+
+    def _resolve_issuer_domain_names(self) -> None:
+        """ build issuerDomainNames from caaIdentities or issuer_domain_names"""
+        self.logger.debug("Directory._resolve_issuer_domain_names()")
+
+        if not self.config.dns_persist_01_support:
+            return
+        if not self.config.issuer_domain_names and not self.config.caaidentities:
+            self.logger.error("dns_persist_01_support enabled but neither issuer_domain_names nor caaIdentities is set")
+            self.config.dns_persist_01_support = False
+            return
+        if not self.config.issuer_domain_names:
+            # caaidentities is non-empty here (guarded above)
+            self.config.issuer_domain_names = self.config.caaidentities[:10]
+            self.logger.info("Using first 10 caaIdentities as issuerDomainNames: %s", self.config.issuer_domain_names)
+            return
+        if not self.config.caaidentities:
+            self.logger.info("Using issuerDomainNames: %s", self.config.issuer_domain_names)
+            return
+        for domain in self.config.issuer_domain_names:
+            if domain not in self.config.caaidentities:
+                self.logger.error("issuerDomainNames entry %s not in caaIdentities: %s", domain, self.config.caaidentities)
+                self.config.issuer_domain_names = []
+                self.config.dns_persist_01_support = False
+                break
+        if self.config.issuer_domain_names:
+            self.logger.info("Using issuerDomainNames: %s", self.config.issuer_domain_names)
+            return
+
+        self.logger.debug("Directory._resolve_issuer_domain_names() ended")
 
     def _parse_directory_section(self, config_dic: object) -> None:
         """Parse the [Directory] section for basic config values."""
@@ -155,18 +208,33 @@ class Directory:
                 self.config.caaidentities = self._parse_caaidentities(tmp_caaidentities)
 
     def _parse_caaidentities(self, value: str) -> List[str]:
-        """Parse the caaIdentities config value as JSON or fallback to list."""
+        """Parse and normalize caaIdentities (no 10-entry cap; empty allowed)."""
         try:
-            return json.loads(value)
+            parsed = json.loads(value)
         except Exception as err_:
             if "[" not in value and '"' not in value:
-                return [value]
+                parsed = [value]
             else:
                 self.logger.error(
                     "Error when loading the caaIdentities parameter from config: %s",
                     err_,
                 )
                 return []
+        if isinstance(parsed, str):
+            parsed = [parsed]
+        normalized, err = domain_identity_names_normalize(
+            parsed,
+            max_entries=0,
+            allow_empty=True,
+            field_name="caaidentities",
+        )
+        if err:
+            self.logger.error(
+                "Error when normalizing caaIdentities from config: %s",
+                err,
+            )
+            return []
+        return normalized
 
     def _parse_booleans(self, config_dic: object) -> None:
         """Parse boolean config values for Directory settings."""
@@ -318,6 +386,18 @@ class Directory:
             meta_dic["termsOfService"] = self.config.tos_url
         if self.config.caaidentities:
             meta_dic["caaIdentities"] = self.config.caaidentities
+        if self.config.issuer_domain_names and self.config.dns_persist_01_support:
+            meta_dic["issuerDomainNames"] = self.config.issuer_domain_names
+        if (
+            self.config.dns_persist_01_support
+            and self.config.dns_persist_account_hash_prefix
+        ):
+            # Comparison namespace only; path aligned with other /acme/ URLs.
+            meta_dic["accountHashPrefix"] = (
+                f"{self.server_name}{self.config.url_prefix}/acme/"
+                f"{self.config.dns_persist_account_hash_prefix}/"
+            )
+
         if self.config.profiles:
             meta_dic["profiles"] = self.config.profiles
         if self.config.eab:

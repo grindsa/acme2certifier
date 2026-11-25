@@ -61,6 +61,9 @@ class TestDirectory(unittest.TestCase):
                     patch.object(
                         self.directory, "_parse_directory_section"
                     ) as mock_parse_dir,
+                    patch.object(
+                        self.directory, "_parse_dnspersistet_config"
+                    ) as mock_parse_persist,
                     patch.object(self.directory, "_parse_booleans") as mock_parse_bool,
                     patch.object(
                         self.directory, "_parse_eab_and_profiles"
@@ -75,6 +78,7 @@ class TestDirectory(unittest.TestCase):
                 ):
                     self.directory._load_configuration()
                     mock_parse_dir.assert_called()
+                    mock_parse_persist.assert_called()
                     mock_parse_bool.assert_called()
                     mock_parse_eab.assert_called()
                     mock_load_ca.assert_called()
@@ -770,6 +774,123 @@ class TestDirectory(unittest.TestCase):
         merged = {"existing": "url"}
         self.directory._sync_handler_profiles(BareHandler(), merged, "openssl")
         self.assertEqual(merged, {"existing": "url"})
+
+    def test_061_resolve_issuer_persist_disabled_is_noop(self):
+        self.directory.config.dns_persist_01_support = False
+        self.directory.config.issuer_domain_names = []
+        self.directory.config.caaidentities = ["ca.example"]
+        self.directory._resolve_issuer_domain_names()
+        self.assertFalse(self.directory.config.dns_persist_01_support)
+        self.assertEqual(self.directory.config.issuer_domain_names, [])
+
+    def test_062_resolve_issuer_neither_set_disables_persist(self):
+        self.directory.config.dns_persist_01_support = True
+        self.directory.config.issuer_domain_names = []
+        self.directory.config.caaidentities = []
+        with patch.object(self.mock_logger, "error") as mock_error:
+            self.directory._resolve_issuer_domain_names()
+            mock_error.assert_called()
+        self.assertFalse(self.directory.config.dns_persist_01_support)
+
+    def test_063_resolve_issuer_derives_from_caa(self):
+        self.directory.config.dns_persist_01_support = True
+        self.directory.config.issuer_domain_names = []
+        self.directory.config.caaidentities = ["ca.example", "ca2.example"]
+        self.directory._resolve_issuer_domain_names()
+        self.assertTrue(self.directory.config.dns_persist_01_support)
+        self.assertEqual(
+            self.directory.config.issuer_domain_names,
+            ["ca.example", "ca2.example"],
+        )
+
+    def test_064_resolve_issuer_truncates_caa_derive_to_ten(self):
+        self.directory.config.dns_persist_01_support = True
+        self.directory.config.issuer_domain_names = []
+        self.directory.config.caaidentities = [f"ca{i}.example" for i in range(12)]
+        self.directory._resolve_issuer_domain_names()
+        self.assertTrue(self.directory.config.dns_persist_01_support)
+        self.assertEqual(
+            self.directory.config.issuer_domain_names,
+            [f"ca{i}.example" for i in range(10)],
+        )
+
+    def test_065_resolve_issuer_no_caa_keeps_issuer(self):
+        self.directory.config.dns_persist_01_support = True
+        self.directory.config.issuer_domain_names = ["solo.example"]
+        self.directory.config.caaidentities = []
+        self.directory._resolve_issuer_domain_names()
+        self.assertTrue(self.directory.config.dns_persist_01_support)
+        self.assertEqual(self.directory.config.issuer_domain_names, ["solo.example"])
+
+    def test_066_resolve_issuer_subset_of_caa_ok(self):
+        self.directory.config.dns_persist_01_support = True
+        self.directory.config.caaidentities = ["a.example", "b.example"]
+        self.directory.config.issuer_domain_names = ["a.example"]
+        self.directory._resolve_issuer_domain_names()
+        self.assertTrue(self.directory.config.dns_persist_01_support)
+        self.assertEqual(self.directory.config.issuer_domain_names, ["a.example"])
+
+    def test_067_resolve_issuer_not_subset_disables_persist(self):
+        self.directory.config.dns_persist_01_support = True
+        self.directory.config.caaidentities = ["a.example"]
+        self.directory.config.issuer_domain_names = ["a.example", "extra.example"]
+        with patch.object(self.mock_logger, "error") as mock_error:
+            self.directory._resolve_issuer_domain_names()
+            mock_error.assert_called()
+        self.assertFalse(self.directory.config.dns_persist_01_support)
+        self.assertEqual(self.directory.config.issuer_domain_names, [])
+
+    def test_068_parse_dnspersistet_config_calls_resolve(self):
+        with (
+            patch(
+                "acme2certifier.acme_srv.directory.config_dnspersist_load",
+                return_value={
+                    "dns_persist_01_support": True,
+                    "dns_persist_account_hash_prefix": "account-hash",
+                    "issuer_domain_names": ["issuer.example"],
+                },
+            ),
+            patch.object(self.directory, "_resolve_issuer_domain_names") as mock_resolve,
+        ):
+            self.directory._parse_dnspersistet_config({})
+            self.assertTrue(self.directory.config.dns_persist_01_support)
+            self.assertEqual(
+                self.directory.config.issuer_domain_names, ["issuer.example"]
+            )
+            mock_resolve.assert_called_once()
+
+    def test_069_build_meta_account_hash_prefix_default(self):
+        self.directory.server_name = "https://acme.example"
+        self.directory.config.url_prefix = ""
+        self.directory.config.dns_persist_01_support = True
+        self.directory.config.dns_persist_account_hash_prefix = "account-hash"
+        self.directory.config.issuer_domain_names = ["issuer.example"]
+        meta = self.directory._build_meta_information()
+        self.assertEqual(
+            meta["accountHashPrefix"],
+            "https://acme.example/acme/account-hash/",
+        )
+        self.assertEqual(meta["issuerDomainNames"], ["issuer.example"])
+
+    def test_070_build_meta_account_hash_prefix_with_url_prefix(self):
+        self.directory.server_name = "https://acme.example"
+        self.directory.config.url_prefix = "/foo"
+        self.directory.config.dns_persist_01_support = True
+        self.directory.config.dns_persist_account_hash_prefix = "acct-hash"
+        meta = self.directory._build_meta_information()
+        self.assertEqual(
+            meta["accountHashPrefix"],
+            "https://acme.example/foo/acme/acct-hash/",
+        )
+
+    def test_071_build_meta_omits_persist_fields_when_disabled(self):
+        self.directory.server_name = "https://acme.example"
+        self.directory.config.dns_persist_01_support = False
+        self.directory.config.dns_persist_account_hash_prefix = "account-hash"
+        self.directory.config.issuer_domain_names = ["issuer.example"]
+        meta = self.directory._build_meta_information()
+        self.assertNotIn("accountHashPrefix", meta)
+        self.assertNotIn("issuerDomainNames", meta)
 
 
 if __name__ == "__main__":
