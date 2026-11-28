@@ -278,9 +278,9 @@ def cert_san_get(
     """get subject alternate names from certificate"""
     logger.debug("Helper.cert_san_get(%s)", recode)
 
-    cert = cert_load(logger, certificate, recode=recode)
     sans = []
     try:
+        cert = cert_load(logger, certificate, recode=recode)
         ext = cert.extensions.get_extension_for_oid(x509.OID_SUBJECT_ALTERNATIVE_NAME)
         sans_list = ext.value.get_values_for_type(x509.DNSName)
         for san in sans_list:
@@ -296,7 +296,7 @@ def cert_san_get(
     except Exception as err:
         logger.error("Error while getting SANs from certificate: %s", err)
         # cryptography rejects certificates with semantically invalid
-        # extensions (e.g. BasicConstraints CA:FALSE with pathlen)
+        # extensions (e.g. BasicConstraints CA:FALSE with pathlen) #
         logger.info("Fallback to ASN.1 method for SANs")
         try:
             sans = _cert_san_asn1_get(logger, certificate, recode=recode)
