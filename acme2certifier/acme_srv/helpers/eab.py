@@ -195,9 +195,7 @@ def _profile_subject_entry_matches(
             del profile_subject_dic[key]
         return True
     if isinstance(expected, list) and value in expected:
-        logger.debug(
-            "Helper.eab_profile_subject_check() successul for list : %s", key
-        )
+        logger.debug("Helper.eab_profile_subject_check() successul for list : %s", key)
         if consume:
             del profile_subject_dic[key]
         return True

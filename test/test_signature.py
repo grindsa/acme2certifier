@@ -519,6 +519,28 @@ class TestACMEHandler(unittest.TestCase):
             "acme.auth.failure", attributes={"acme.auth_kind": "jws"}
         )
 
+    @patch("acme2certifier.acme_srv.signature.counter_add")
+    @patch("acme2certifier.acme_srv.signature.signature_check")
+    @patch("acme2certifier.acme_srv.signature.unsupported_jwk_detail")
+    @patch("acme2certifier.acme_srv.signature.Signature._jwk_loader")
+    def test_043_check_signature_akp_detail_maps_badpubkey(
+        self, mock_jwk, mock_detail, mock_sig, mock_counter
+    ):
+        """signature_check AKP detail is remapped to badPublicKey"""
+        detail = (
+            'JWK key type "AKP" (alg "ML-DSA-44") is not supported by this ACME server'
+        )
+        mock_jwk.return_value = {"kty": "RSA"}
+        mock_detail.return_value = None
+        mock_sig.return_value = (False, detail)
+        self.assertEqual(
+            (False, "urn:ietf:params:acme:error:badPublicKey", detail),
+            self.signature.check("acct", "content"),
+        )
+        mock_counter.assert_called_once_with(
+            "acme.auth.failure", attributes={"acme.auth_kind": "jws"}
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

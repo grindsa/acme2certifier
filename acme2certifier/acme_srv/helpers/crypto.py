@@ -47,9 +47,7 @@ def unsupported_jwk_detail(logger, pub_key: Any) -> Optional[str]:
         return None
     alg = pub_key.get("alg", "unknown")
     logger.debug("Helper.unsupported_jwk_detail(): alg = %s", alg)
-    return (
-        f'JWK key type "AKP" (alg "{alg}") is not supported by this ACME server'
-    )
+    return f'JWK key type "AKP" (alg "{alg}") is not supported by this ACME server'
 
 
 def decode_deserialize(logger: logging.Logger, string: str) -> Dict:

@@ -816,3 +816,58 @@ def test_664_cert_extension_asn1_get_critical(logger: logging.Logger) -> None:
     assert critical is True
     assert value == b"\x30\x03\x02\x01\x00"
     assert _cert_extension_asn1_get(logger, pem, "1.2.3.4", recode=False) is None
+
+
+def test_665_cert_san_get_extension_not_found(
+    logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
+) -> None:
+    """cert_san_get logs and returns empty when the certificate has no SAN"""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import NameOID
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "no-san.example.com")])
+    cert_obj = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(1)
+        .not_valid_before(datetime.datetime.now(datetime.timezone.utc))
+        .not_valid_after(
+            datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=1)
+        )
+        .sign(key, hashes.SHA256())
+    )
+    pem = cert_obj.public_bytes(serialization.Encoding.PEM).decode()
+    with capture_logs("test_a2c", level="ERROR") as lcm:
+        assert cert_san_get(logger, pem, recode=False) == []
+    assert any(
+        "Error while getting SANs from certificate" in line for line in lcm.output
+    )
+
+
+def test_666_tls_alpn_asn1_fallback_extension_missing(
+    logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
+) -> None:
+    """ASN.1 fallback reports a missing acmeIdentifier when cryptography cannot parse"""
+    from acme2certifier.acme_srv.helpers.certificates import (
+        cert_acme_tls_alpn_extension_ok,
+    )
+
+    pem = _illegal_bc_cert_pem()
+    with capture_logs("test_a2c", level="INFO") as lcm:
+        assert (
+            cert_acme_tls_alpn_extension_ok(logger, pem, "ab" * 32, recode=False)
+            is False
+        )
+    assert any(
+        "tls-alpn-01: cryptography could not parse certificate extensions" in line
+        for line in lcm.output
+    )
+    assert any(
+        "tls-alpn-01: id-pe-acmeIdentifier extension not found" in line
+        for line in lcm.output
+    )
