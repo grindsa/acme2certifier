@@ -3996,6 +3996,16 @@ class TestOrderClass(unittest.TestCase):
         self.assertTrue(checked[0]["wildcard"])
         self.assertEqual(checked[0]["status_id"], 5)
 
+    def test_238_identifier_for_persistence_non_dict(self):
+        """Non-dict identifier entries are stored unchanged."""
+        self.assertEqual(
+            "not-a-dict", self.order._identifier_for_persistence("not-a-dict")
+        )
+
+    def test_239_identifiers_for_persistence_non_list(self):
+        """A non-list identifier payload is stored unchanged."""
+        self.assertIsNone(self.order._identifiers_for_persistence(None))
+
 
 if __name__ == "__main__":
     unittest.main()

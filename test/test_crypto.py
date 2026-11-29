@@ -273,9 +273,7 @@ class TestCrypto:
         unsafe_string = "fooö"
         assert "foo" == string_sanitize(logger, unsafe_string)
 
-    def test_026_string_sanitize_non_ascii_repeat(
-        self, logger: logging.Logger
-    ) -> None:
+    def test_026_string_sanitize_non_ascii_repeat(self, logger: logging.Logger) -> None:
         """test string_sanitize() drops non-ascii (repeat case)"""
         unsafe_string = "fooö"
         assert "foo" == string_sanitize(logger, unsafe_string)
@@ -362,9 +360,7 @@ class TestCrypto:
         )
         mock_jwk.assert_not_called()
 
-    def test_034_akp_jwk_supported_reads_registry(
-        self, logger: logging.Logger
-    ) -> None:
+    def test_034_akp_jwk_supported_reads_registry(self, logger: logging.Logger) -> None:
         """akp_jwk_supported mirrors jwcrypto JWKTypesRegistry membership"""
         import acme2certifier.acme_srv.helpers.crypto as crypto_mod
 
@@ -383,3 +379,19 @@ class TestCrypto:
         ):
             assert akp_jwk_supported(logger) is True
         crypto_mod._AKP_SUPPORTED = None
+
+    def test_035_akp_jwk_supported_registry_error(self, logger: logging.Logger) -> None:
+        """registry lookup failure is treated as no AKP support"""
+        import acme2certifier.acme_srv.helpers.crypto as crypto_mod
+
+        class _RaisingRegistry:
+            def __contains__(self, _item: object) -> bool:
+                raise RuntimeError("registry unavailable")
+
+        crypto_mod._AKP_SUPPORTED = None
+        try:
+            with patch.object(crypto_mod.jwk, "JWKTypesRegistry", _RaisingRegistry()):
+                assert akp_jwk_supported(logger) is False
+            assert crypto_mod._AKP_SUPPORTED is False
+        finally:
+            crypto_mod._AKP_SUPPORTED = None
