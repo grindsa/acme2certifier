@@ -2692,6 +2692,69 @@ class TestACMEHandler(unittest.TestCase):
             lcm.output,
         )
 
+    def test_178_trigger_payload_keeps_first_certificate(self):
+        """trigger bundle keeps only the first certificate from a multi-PEM payload"""
+        import base64
+        import datetime
+        import os
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from cryptography.x509.oid import NameOID
+        from cryptography.hazmat.backends import default_backend
+
+        ca_cert = os.path.join("test", "ca", "sub-ca-cert.pem")
+        self.cahandler.issuer_dict = {
+            "issuing_ca_key": os.path.join("test", "ca", "sub-ca-key.pem"),
+            "issuing_ca_cert": ca_cert,
+            "issuing_ca_crl": os.path.join("test", "ca", "sub-ca-crl.pem"),
+        }
+        self.cahandler.ca_cert_chain_list = []
+        with open(ca_cert, "rb") as fso:
+            ca = x509.load_pem_x509_certificate(fso.read(), default_backend())
+        with open(self.cahandler.issuer_dict["issuing_ca_key"], "rb") as fso:
+            ca_key = serialization.load_pem_private_key(
+                fso.read(), password=b"Test1234", backend=default_backend()
+            )
+        now = datetime.datetime.now(datetime.timezone.utc)
+        ee_key = rsa.generate_private_key(65537, 2048)
+
+        def _signed(cn):
+            return (
+                x509.CertificateBuilder()
+                .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)]))
+                .issuer_name(ca.subject)
+                .public_key(ee_key.public_key())
+                .serial_number(x509.random_serial_number())
+                .not_valid_before(now - datetime.timedelta(days=1))
+                .not_valid_after(now + datetime.timedelta(days=1))
+                .sign(ca_key, hashes.SHA256())
+            )
+
+        leaf = _signed("trig.example")
+        extra = _signed("extra.example")
+        payload = base64.b64encode(
+            leaf.public_bytes(serialization.Encoding.PEM)
+            + extra.public_bytes(serialization.Encoding.PEM)
+        ).decode()
+        err, bundle, raw = self.cahandler.trigger(payload)
+        self.assertIsNone(err)
+        certs = x509.load_pem_x509_certificates(bundle.encode())
+        self.assertEqual(2, len(certs))
+        self.assertEqual(
+            leaf.fingerprint(hashes.SHA256()), certs[0].fingerprint(hashes.SHA256())
+        )
+        self.assertEqual(
+            ca.fingerprint(hashes.SHA256()), certs[1].fingerprint(hashes.SHA256())
+        )
+        extra_fp = extra.fingerprint(hashes.SHA256())
+        self.assertTrue(
+            all(cert.fingerprint(hashes.SHA256()) != extra_fp for cert in certs)
+        )
+        self.assertEqual(
+            leaf.public_bytes(serialization.Encoding.DER), base64.b64decode(raw)
+        )
+
 
 if __name__ == "__main__":
 

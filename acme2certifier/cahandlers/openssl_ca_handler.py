@@ -1176,8 +1176,10 @@ class CAhandler(object):
         """Decode trigger payload as PEM or DER; return (leaf_pem, cert_raw_b64)."""
         cert = b64_decode(self.logger, payload)
         try:
-            leaf_pem = cert if isinstance(cert, str) else convert_byte_to_string(cert)
-            cert_raw = b64_encode(self.logger, cert_pem2der(leaf_pem))
+            text = cert if isinstance(cert, str) else convert_byte_to_string(cert)
+            der = cert_pem2der(text)
+            cert_raw = b64_encode(self.logger, der)
+            leaf_pem = convert_byte_to_string(cert_der2pem(der))
             return (leaf_pem, cert_raw)
         except Exception:
             der_bytes = convert_string_to_byte(cert) if isinstance(cert, str) else cert
