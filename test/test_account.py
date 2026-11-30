@@ -2329,6 +2329,11 @@ class TestAccount(unittest.TestCase):
             ),
         )
 
+    def test_132__key_change_alg_none_when_jwk_is_not_a_dict(self):
+        """no algorithm when protected alg is absent and jwk is not an object"""
+        self.assertIsNone(self.account._key_change_alg({"jwk": "not-a-jwk"}))
+        self.assertIsNone(self.account._key_change_alg({}))
+
 
 if __name__ == "__main__":
     unittest.main()

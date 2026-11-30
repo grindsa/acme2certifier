@@ -1383,7 +1383,14 @@ class TestEabProfileDenylist:
         assert cahandler.acme_keyfile == "default.json"
 
 
-def _tls_alpn_test_cert_pem(digest: bytes, *, critical: bool = True) -> str:
+# BasicConstraints with cA omitted (FALSE) but pathLenConstraint 0 - invalid per
+# RFC 5280, rejected by cryptography, but sent by e.g. FortiGate in tls-alpn-01
+_ILLEGAL_BASIC_CONSTRAINTS_DER = b"\x30\x03\x02\x01\x00"
+
+
+def _tls_alpn_test_cert_pem(
+    digest: bytes, *, critical: bool = True, illegal_basic_constraints: bool = False
+) -> str:
     """Build a short-lived self-signed cert with id-pe-acmeIdentifier."""
     from datetime import datetime, timedelta, timezone
 
@@ -1407,6 +1414,13 @@ def _tls_alpn_test_cert_pem(digest: bytes, *, critical: bool = True) -> str:
             critical=critical,
         )
     )
+    if illegal_basic_constraints:
+        builder = builder.add_extension(
+            x509.UnrecognizedExtension(
+                x509.ObjectIdentifier("2.5.29.19"), _ILLEGAL_BASIC_CONSTRAINTS_DER
+            ),
+            critical=True,
+        )
     cert = builder.sign(key, hashes.SHA256())
     return cert.public_bytes(serialization.Encoding.PEM).decode()
 
@@ -1451,7 +1465,65 @@ class TestTlsAlpnExtensionCheck:
             is False
         )
 
-    def test_052_extension_missing(self) -> None:
+    def test_052_illegal_basic_constraints_match(self) -> None:
+        """ASN.1 fallback accepts cert with CA:FALSE + pathlen (FortiGate)"""
+        from acme2certifier.acme_srv.helpers.certificates import (
+            cert_acme_tls_alpn_extension_ok,
+        )
+
+        digest = b"\x33" * 32
+        pem = _tls_alpn_test_cert_pem(
+            digest, critical=True, illegal_basic_constraints=True
+        )
+        logger = logging.getLogger("test_hardening_tls_alpn")
+        assert (
+            cert_acme_tls_alpn_extension_ok(logger, pem, digest.hex(), recode=False)
+            is True
+        )
+
+    def test_053_illegal_basic_constraints_wrong_digest(self) -> None:
+        """ASN.1 fallback still rejects a wrong digest"""
+        from acme2certifier.acme_srv.helpers.certificates import (
+            cert_acme_tls_alpn_extension_ok,
+        )
+
+        digest = b"\x44" * 32
+        pem = _tls_alpn_test_cert_pem(
+            digest, critical=True, illegal_basic_constraints=True
+        )
+        logger = logging.getLogger("test_hardening_tls_alpn")
+        assert (
+            cert_acme_tls_alpn_extension_ok(logger, pem, "55" * 32, recode=False)
+            is False
+        )
+
+    def test_054_illegal_basic_constraints_non_critical(self) -> None:
+        """ASN.1 fallback still rejects a non-critical acmeIdentifier"""
+        from acme2certifier.acme_srv.helpers.certificates import (
+            cert_acme_tls_alpn_extension_ok,
+        )
+
+        digest = b"\x66" * 32
+        pem = _tls_alpn_test_cert_pem(
+            digest, critical=False, illegal_basic_constraints=True
+        )
+        logger = logging.getLogger("test_hardening_tls_alpn")
+        assert (
+            cert_acme_tls_alpn_extension_ok(logger, pem, digest.hex(), recode=False)
+            is False
+        )
+
+    def test_055_illegal_basic_constraints_san(self) -> None:
+        """cert_san_get falls back to ASN.1 for CA:FALSE + pathlen"""
+        from acme2certifier.acme_srv.helpers.certificates import cert_san_get
+
+        pem = _tls_alpn_test_cert_pem(
+            b"\x77" * 32, critical=True, illegal_basic_constraints=True
+        )
+        logger = logging.getLogger("test_hardening_tls_alpn")
+        assert cert_san_get(logger, pem, recode=False) == ["DNS:example.com"]
+
+    def test_056_extension_missing(self) -> None:
         from acme2certifier.acme_srv.helpers.certificates import (
             cert_acme_tls_alpn_extension_ok,
         )
@@ -1484,7 +1556,7 @@ class TestTlsAlpnExtensionCheck:
             for c in mock_warn.call_args_list
         )
 
-    def test_053_extension_parse_error(self) -> None:
+    def test_057_extension_parse_error(self) -> None:
         from acme2certifier.acme_srv.helpers.certificates import (
             cert_acme_tls_alpn_extension_ok,
         )
@@ -1506,7 +1578,7 @@ class TestTlsAlpnExtensionCheck:
             for c in mock_warn.call_args_list
         )
 
-    def test_054_invalid_digest_hex(self) -> None:
+    def test_058_invalid_digest_hex(self) -> None:
         from acme2certifier.acme_srv.helpers.certificates import (
             cert_acme_tls_alpn_extension_ok,
         )
@@ -1523,7 +1595,7 @@ class TestTlsAlpnExtensionCheck:
             "invalid expected digest hex" in str(c) for c in mock_warn.call_args_list
         )
 
-    def test_055_digest_wrong_length(self) -> None:
+    def test_059_digest_wrong_length(self) -> None:
         from acme2certifier.acme_srv.helpers.certificates import (
             cert_acme_tls_alpn_extension_ok,
         )
@@ -1541,7 +1613,7 @@ class TestTlsAlpnExtensionCheck:
             for c in mock_warn.call_args_list
         )
 
-    def test_056_extension_value_unreadable(self) -> None:
+    def test_060_extension_value_unreadable(self) -> None:
         from acme2certifier.acme_srv.helpers.certificates import (
             cert_acme_tls_alpn_extension_ok,
             ACME_TLS_ALPN_OID,

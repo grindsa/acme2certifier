@@ -78,9 +78,7 @@ class Signature:
             return (False, error, None)
         return (result, error, None)
 
-    def cli_check(
-        self, aname: str, content: str
-    ) -> Tuple[bool, str, Optional[str]]:
+    def cli_check(self, aname: str, content: str) -> Tuple[bool, str, Optional[str]]:
         """Check signature against CLI key for account."""
         self.logger.debug(f"Signature.cli_check({aname})")
         if not content:
