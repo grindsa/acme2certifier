@@ -14,6 +14,7 @@ This is a high-level summary of the most important changes. For a full list of c
 
 - Legacy stacks without jwcrypto AKP support reject ML-DSA account JWKs with `urn:ietf:params:acme:error:badPublicKey` and a clear detail instead of forwarding the raw jwcrypto `Unknown type "AKP"` error.
 - Account keyChange now updates the stored `alg` together with `jwk`, so rollovers across algorithms (RSA↔EC↔ML-DSA) keep verifying. See [`docs/ml-dsa.md`](docs/ml-dsa.md).
+- Security: the OpenSSL handler's `/trigger` path keeps only the first certificate from the payload. Further PEM certificates in the request are not added to the bundle. Reported by Ahmed Mohamed Sabri ([Amsamms](https://github.com/Amsamms)) in [#432](https://github.com/grindsa/acme2certifier/pull/432).
 
 ## Changes in 0.47.1
 
