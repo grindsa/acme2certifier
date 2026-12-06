@@ -40,6 +40,7 @@ from acme2certifier.acme_srv.helpers.config import (
     config_check,
     config_dns_server_list_load,
     config_dnspersist_load,
+    dns_persist_issuer_domain_names_resolve,
     config_dryrun_load,
     config_eab_profile_load,
     config_enroll_config_log_load,
@@ -1586,7 +1587,70 @@ class TestConfig(unittest.TestCase):
         cfg = config_dnspersist_load(self.logger, parser)
         assert cfg['dns_persist_01_support'] is False
 
-    def test_707_domain_identity_normalize_branches(self) -> None:
+    def test_707_dns_persist_issuer_resolve_disabled_noop(self) -> None:
+        names, support = dns_persist_issuer_domain_names_resolve(
+            self.logger,
+            dns_persist_01_support=False,
+            issuer_domain_names=[],
+            caaidentities=['ca.example'],
+        )
+        assert support is False
+        assert names == []
+
+    def test_708_dns_persist_issuer_resolve_neither_disables(self) -> None:
+        names, support = dns_persist_issuer_domain_names_resolve(
+            self.logger,
+            dns_persist_01_support=True,
+            issuer_domain_names=[],
+            caaidentities=[],
+        )
+        assert support is False
+        assert names == []
+
+    def test_709_dns_persist_issuer_resolve_derive_and_subset(self) -> None:
+        names, support = dns_persist_issuer_domain_names_resolve(
+            self.logger,
+            dns_persist_01_support=True,
+            issuer_domain_names=[],
+            caaidentities=['ca.example', 'ca2.example'],
+        )
+        assert support is True
+        assert names == ['ca.example', 'ca2.example']
+        many = [f'ca{i}.example' for i in range(12)]
+        names, support = dns_persist_issuer_domain_names_resolve(
+            self.logger,
+            dns_persist_01_support=True,
+            issuer_domain_names=[],
+            caaidentities=many,
+        )
+        assert support is True
+        assert names == many[:10]
+        names, support = dns_persist_issuer_domain_names_resolve(
+            self.logger,
+            dns_persist_01_support=True,
+            issuer_domain_names=['solo.example'],
+            caaidentities=[],
+        )
+        assert support is True
+        assert names == ['solo.example']
+        names, support = dns_persist_issuer_domain_names_resolve(
+            self.logger,
+            dns_persist_01_support=True,
+            issuer_domain_names=['a.example'],
+            caaidentities=['a.example', 'b.example'],
+        )
+        assert support is True
+        assert names == ['a.example']
+        names, support = dns_persist_issuer_domain_names_resolve(
+            self.logger,
+            dns_persist_01_support=True,
+            issuer_domain_names=['a.example', 'extra.example'],
+            caaidentities=['a.example'],
+        )
+        assert support is False
+        assert names == []
+
+    def test_710_domain_identity_normalize_branches(self) -> None:
         name, err = _domain_identity_name_entry_normalize(None, 'f')
         assert name is None and err
         name, err = _domain_identity_name_entry_normalize('  ', 'f')

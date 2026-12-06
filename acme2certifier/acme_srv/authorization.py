@@ -23,6 +23,9 @@ from acme2certifier.acme_srv.helpers.config import (
     load_config,
     config_eab_profile_load,
     config_dns_server_list_load,
+    config_dnspersist_load,
+    dns_persist_issuer_domain_names_resolve,
+    domain_identity_names_normalize,
 )
 from acme2certifier.acme_srv.helpers.domain_utils import (
     is_domain_whitelisted,
@@ -83,6 +86,7 @@ class AuthorizationConfiguration:
     expiry_check_disable: bool = False
     authz_path: str = "/acme/authz/"
     caaidentities: Optional[list] = None
+    issuer_domain_names: Optional[list] = None
     dns_persist_01_support: bool = False
     dns_persist_allow_policy_wildcard: bool = False
     dns_persist_jit_validation: bool = False
@@ -623,42 +627,13 @@ class Authorization(object):
             self.config.email_identifier_rewrite = config_dic.getboolean(
                 "Order", "email_identifier_rewrite", fallback=False
             )
-            self.config.dns_persist_01_support = config_dic.getboolean(
-                "Challenge", "dns_persist_01_support", fallback=False
-            )
-            self.config.dns_persist_allow_policy_wildcard = config_dic.getboolean(
-                "Challenge", "dns_persist_allow_policy_wildcard", fallback=False
-            )
             self.config.dns_persist_jit_validation = config_dic.getboolean(
                 "Challenge", "dns_persist_jit_validation", fallback=False
             )
             self.config.dns_server_list, self.config.dns_validation_pause_timer = (
                 config_dns_server_list_load(self.logger, config_dic)
             )
-
-            # Load caaidentities from Directory section as JSON array or comma-separated string
-            caaidentities_raw = config_dic.get(
-                "Directory", "caaidentities", fallback=None
-            )
-            caaidentities: Optional[List[str]] = None
-
-            if caaidentities_raw:
-                try:
-                    parsed = json.loads(caaidentities_raw)
-                    if isinstance(parsed, list):
-                        caaidentities = parsed
-                    else:
-                        self.logger.warning(
-                            "Failed to parse caaidentities from configuration, expected JSON array. Got: %s",
-                            caaidentities_raw,
-                        )
-                        caaidentities = [caaidentities_raw]
-                except Exception:
-                    # fallback: try comma-separated string
-                    caaidentities = [
-                        x.strip() for x in caaidentities_raw.split(",") if x.strip()
-                    ]
-            self.config.caaidentities = caaidentities
+            self._load_dns_persist_issuer_configuration(config_dic)
 
             url_prefix = config_dic.get("Directory", "url_prefix", fallback=None)
             if url_prefix:
@@ -681,6 +656,61 @@ class Authorization(object):
 
         self.logger.debug("Authorization._load_configuration() ended:")
 
+    def _load_dns_persist_issuer_configuration(self, config_dic: Any) -> None:
+        """Load dns-persist flags and resolve issuerDomainNames like Directory meta."""
+        tmp_config = config_dnspersist_load(self.logger, config_dic)
+        self.config.dns_persist_01_support = tmp_config.get(
+            "dns_persist_01_support", False
+        )
+        self.config.dns_persist_allow_policy_wildcard = tmp_config.get(
+            "dns_persist_allow_policy_wildcard", False
+        )
+        self.config.caaidentities = self._load_directory_caa_identities(config_dic)
+        names, support = dns_persist_issuer_domain_names_resolve(
+            self.logger,
+            dns_persist_01_support=self.config.dns_persist_01_support,
+            issuer_domain_names=tmp_config.get("issuer_domain_names", []),
+            caaidentities=self.config.caaidentities or [],
+        )
+        self.config.issuer_domain_names = names
+        self.config.dns_persist_01_support = support
+
+    def _load_directory_caa_identities(self, config_dic: Any) -> List[str]:
+        """Load and normalize caaIdentities from Directory section."""
+        caaidentities_raw = config_dic.get("Directory", "caaidentities", fallback=None)
+        if not caaidentities_raw:
+            return []
+
+        try:
+            parsed = json.loads(caaidentities_raw)
+        except Exception:
+            parsed = [
+                x.strip() for x in str(caaidentities_raw).split(",") if x.strip()
+            ]
+
+        if isinstance(parsed, str):
+            parsed = [parsed]
+        if not isinstance(parsed, list):
+            self.logger.warning(
+                "Failed to parse caaidentities from configuration, expected JSON array. Got: %s",
+                caaidentities_raw,
+            )
+            return []
+
+        normalized, err = domain_identity_names_normalize(
+            parsed,
+            max_entries=0,
+            allow_empty=True,
+            field_name="caaidentities",
+        )
+        if err:
+            self.logger.warning(
+                "Failed to normalize caaidentities from configuration: %s",
+                err,
+            )
+            return []
+        return normalized
+
     def _build_jit_validation_context(
         self,
         authz_name: str,
@@ -699,8 +729,6 @@ class Authorization(object):
             f"{self.server_name}{acct_path}{account_name}" if account_name else None
         )
 
-        caaidentities = getattr(self.config, "caaidentities", None)
-
         return ChallengeContext(
             challenge_name=authz_name,
             token=token,
@@ -709,7 +737,7 @@ class Authorization(object):
             authorization_value=id_value,
             options={
                 "accounturi": accounturi,
-                "issuer_domain_names": caaidentities or [],
+                "issuer_domain_names": self.config.issuer_domain_names or [],
                 "allow_policy_wildcard": getattr(
                     self.config, "dns_persist_allow_policy_wildcard", False
                 ),

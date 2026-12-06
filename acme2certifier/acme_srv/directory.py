@@ -15,6 +15,7 @@ from .helper import (
     config_profile_load,
     config_async_mode_load,
     config_dnspersist_load,
+    dns_persist_issuer_domain_names_resolve,
     domain_identity_names_normalize,
 )
 from acme2certifier.acme_srv.helpers.cahandler_registry import (
@@ -165,33 +166,16 @@ class Directory:
             )
 
     def _resolve_issuer_domain_names(self) -> None:
-        """ build issuerDomainNames from caaIdentities or issuer_domain_names"""
+        """Build issuerDomainNames from caaIdentities or issuer_domain_names."""
         self.logger.debug("Directory._resolve_issuer_domain_names()")
-
-        if not self.config.dns_persist_01_support:
-            return
-        if not self.config.issuer_domain_names and not self.config.caaidentities:
-            self.logger.error("dns_persist_01_support enabled but neither issuer_domain_names nor caaIdentities is set")
-            self.config.dns_persist_01_support = False
-            return
-        if not self.config.issuer_domain_names:
-            # caaidentities is non-empty here (guarded above)
-            self.config.issuer_domain_names = self.config.caaidentities[:10]
-            self.logger.info("Using first 10 caaIdentities as issuerDomainNames: %s", self.config.issuer_domain_names)
-            return
-        if not self.config.caaidentities:
-            self.logger.info("Using issuerDomainNames: %s", self.config.issuer_domain_names)
-            return
-        for domain in self.config.issuer_domain_names:
-            if domain not in self.config.caaidentities:
-                self.logger.error("issuerDomainNames entry %s not in caaIdentities: %s", domain, self.config.caaidentities)
-                self.config.issuer_domain_names = []
-                self.config.dns_persist_01_support = False
-                break
-        if self.config.issuer_domain_names:
-            self.logger.info("Using issuerDomainNames: %s", self.config.issuer_domain_names)
-            return
-
+        names, support = dns_persist_issuer_domain_names_resolve(
+            self.logger,
+            dns_persist_01_support=self.config.dns_persist_01_support,
+            issuer_domain_names=self.config.issuer_domain_names,
+            caaidentities=self.config.caaidentities,
+        )
+        self.config.issuer_domain_names = names
+        self.config.dns_persist_01_support = support
         self.logger.debug("Directory._resolve_issuer_domain_names() ended")
 
     def _parse_directory_section(self, config_dic: object) -> None:

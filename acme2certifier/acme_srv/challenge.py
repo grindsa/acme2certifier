@@ -19,6 +19,9 @@ from acme2certifier.acme_srv.helper import (
     config_eab_profile_load,
     config_async_mode_load,
     config_dns_server_list_load,
+    config_dnspersist_load,
+    dns_persist_issuer_domain_names_resolve,
+    domain_identity_names_normalize,
     eab_profile_as_bool,
 )
 from acme2certifier.acme_srv.helpers.global_variables import DB_ERROR_MSG
@@ -61,6 +64,7 @@ from acme2certifier.acme_srv.challenge_business_logic import (
     ChallengeInfo,
     ChallengeCreationRequest,
     ChallengeUpdateRequest,
+    dns_persist_challenge_fields_apply,
 )
 from acme2certifier.acme_srv.challenge_error_handling import (
     ErrorHandler,
@@ -98,6 +102,7 @@ class ChallengeConfiguration:
     dns_persist_allow_policy_wildcard: bool = False
     dns_persist_jit_validation: bool = False
     caaidentities: Optional[List[str]] = None
+    issuer_domain_names: Optional[List[str]] = None
     forward_address_check: bool = False
     reverse_address_check: bool = False
     fcrdns_check_disable: bool = False
@@ -631,7 +636,7 @@ class Challenge:
                     timeout=self.config.validation_timeout,
                     options={
                         "accounturi": challenge_details.get("accounturi"),
-                        "issuer_domain_names": self.config.caaidentities or [],
+                        "issuer_domain_names": self.config.issuer_domain_names or [],
                         "allow_policy_wildcard": (
                             self.config.dns_persist_allow_policy_wildcard
                         ),
@@ -858,11 +863,16 @@ class Challenge:
         except DatabaseError:
             account_name = None
 
-        if account_name:
-            response_dic["data"][
-                "accounturi"
-            ] = f"{self.server_name}{self.path_dic['acct_path']}{account_name}"
-        response_dic["data"]["issuer-domain-names"] = self.config.caaidentities or []
+        accounturi = (
+            f"{self.server_name}{self.path_dic['acct_path']}{account_name}"
+            if account_name
+            else None
+        )
+        dns_persist_challenge_fields_apply(
+            response_dic["data"],
+            issuer_domain_names=self.config.issuer_domain_names or [],
+            accounturi=accounturi,
+        )
 
     def _append_validated_timestamp(
         self, response_dic: Dict[str, Any], challenge_info: ChallengeInfo
@@ -1001,39 +1011,64 @@ class Challenge:
 
     def _load_dns_persist_configuration(self, config_dic: ConfigParser):
         """Load dns-persist challenge configuration."""
-        self.config.dns_persist_01_support = config_dic.getboolean(
-            "Challenge", "dns_persist_01_support", fallback=False
+        tmp_config = config_dnspersist_load(self.logger, config_dic)
+        self.config.dns_persist_01_support = tmp_config.get(
+            "dns_persist_01_support", False
         )
-        self.config.dns_persist_allow_policy_wildcard = config_dic.getboolean(
-            "Challenge", "dns_persist_allow_policy_wildcard", fallback=False
+        self.config.dns_persist_allow_policy_wildcard = tmp_config.get(
+            "dns_persist_allow_policy_wildcard", False
         )
         self.config.dns_persist_jit_validation = config_dic.getboolean(
             "Challenge", "dns_persist_jit_validation", fallback=False
         )
 
         self.config.caaidentities = self._load_directory_caa_identities(config_dic)
+        names, support = dns_persist_issuer_domain_names_resolve(
+            self.logger,
+            dns_persist_01_support=self.config.dns_persist_01_support,
+            issuer_domain_names=tmp_config.get("issuer_domain_names", []),
+            caaidentities=self.config.caaidentities or [],
+        )
+        self.config.issuer_domain_names = names
+        self.config.dns_persist_01_support = support
 
     def _load_directory_caa_identities(self, config_dic: ConfigParser) -> List[str]:
-        """Load caaIdentities from Directory section as fallback issuer list."""
+        """Load and normalize caaIdentities from Directory section."""
         tmp_caaidentities = config_dic.get("Directory", "caaidentities", fallback=None)
         if not tmp_caaidentities:
             return []
 
         try:
             parsed = json.loads(tmp_caaidentities)
-            if isinstance(parsed, list):
-                return parsed
-            self.logger.warning(
-                "Failed to parse caaidentities from configuration, expected JSON array. Got: %s",
-                tmp_caaidentities,
-            )
-            return [tmp_caaidentities]
         except Exception:
             self.logger.warning(
                 "Failed to parse caaidentities from configuration, expected JSON array. Got: %s",
                 tmp_caaidentities,
             )
-            return [tmp_caaidentities]
+            parsed = [tmp_caaidentities]
+
+        if isinstance(parsed, str):
+            parsed = [parsed]
+        if not isinstance(parsed, list):
+            self.logger.warning(
+                "Failed to parse caaidentities from configuration, expected JSON array. Got: %s",
+                tmp_caaidentities,
+            )
+            return []
+
+        normalized, err = domain_identity_names_normalize(
+            parsed,
+            max_entries=0,
+            allow_empty=True,
+            field_name="caaidentities",
+        )
+        if err:
+            self.logger.warning(
+                "Failed to normalize caaidentities from configuration: %s",
+                err,
+            )
+            return []
+        return normalized
 
     def _load_configuration(self):
         """Load configuration from file."""
@@ -1132,7 +1167,7 @@ class Challenge:
             self.path_dic["chall_path"],
             self.config.email_address,
             self.config.dns_persist_01_support,
-            self.config.caaidentities,
+            self.config.issuer_domain_names or [],
             acct_path,
             http_01_support=self.config.http_01_support,
             dns_01_support=self.config.dns_01_support,

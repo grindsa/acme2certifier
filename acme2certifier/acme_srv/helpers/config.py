@@ -1979,6 +1979,57 @@ def config_dnspersist_load(logger: logging.Logger, config_dic: Any):
     return cfg_dic
 
 
+def dns_persist_issuer_domain_names_resolve(
+    logger: logging.Logger,
+    *,
+    dns_persist_01_support: bool,
+    issuer_domain_names: Optional[List[str]] = None,
+    caaidentities: Optional[List[str]] = None,
+) -> Tuple[List[str], bool]:
+    """Resolve issuerDomainNames vs caaIdentities for directory meta and challenges.
+
+    Returns ``(issuer_domain_names, dns_persist_01_support)``. When persist stays
+    enabled, the list is the directory baseline (override, or first 10 CAA names).
+    """
+    logger.debug("Helper.dns_persist_issuer_domain_names_resolve()")
+    names = list(issuer_domain_names or [])
+    caa = list(caaidentities or [])
+
+    if not dns_persist_01_support:
+        return names, False
+
+    if not names and not caa:
+        logger.error(
+            "dns_persist_01_support enabled but neither issuer_domain_names "
+            "nor caaIdentities is set"
+        )
+        return [], False
+
+    if not names:
+        resolved = caa[:10]
+        logger.info(
+            "Using first 10 caaIdentities as issuerDomainNames: %s", resolved
+        )
+        return resolved, True
+
+    if not caa:
+        logger.info("Using issuerDomainNames: %s", names)
+        return names, True
+
+    for domain in names:
+        if domain not in caa:
+            logger.error(
+                "issuerDomainNames entry %s not in caaIdentities: %s",
+                domain,
+                caa,
+            )
+            return [], False
+
+    logger.info("Using issuerDomainNames: %s", names)
+    logger.debug("Helper.dns_persist_issuer_domain_names_resolve() ended")
+    return names, True
+
+
 def _domain_identity_name_entry_normalize(
     raw: Any,
     field_name: str,

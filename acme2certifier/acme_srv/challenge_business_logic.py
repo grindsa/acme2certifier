@@ -11,6 +11,20 @@ import json
 from abc import ABC, abstractmethod
 
 
+def dns_persist_challenge_fields_apply(
+    challenge_dict: Dict[str, Any],
+    *,
+    issuer_domain_names: List[str],
+    accounturi: Optional[str] = None,
+) -> None:
+    """Apply draft-01/draft-03 dns-persist challenge JSON fields (compat-on shape)."""
+    if accounturi:
+        challenge_dict["accounturi"] = accounturi
+    names = list(issuer_domain_names)
+    challenge_dict["issuerDomainNames"] = names
+    challenge_dict["issuer-domain-names"] = names
+
+
 @dataclass
 class ChallengeInfo:
     """Information about a challenge."""
@@ -499,11 +513,16 @@ class ChallengeFactory:
             account_name = self.repository.get_authorization_account_name(
                 authorization_name
             )
-            if account_name:
-                challenge_dict["accounturi"] = (
-                    f"{self.server_name}{self.account_path}{account_name}"
-                )
-            challenge_dict["issuer-domain-names"] = self.issuer_domain_names
+            accounturi = (
+                f"{self.server_name}{self.account_path}{account_name}"
+                if account_name
+                else None
+            )
+            dns_persist_challenge_fields_apply(
+                challenge_dict,
+                issuer_domain_names=self.issuer_domain_names,
+                accounturi=accounturi,
+            )
             challenge_dict.pop("token", None)
         elif challenge_type == "sectigo-email-01":
             challenge_dict["status"] = "valid"
@@ -613,11 +632,16 @@ class ChallengeService:
                 account_name = self.repository.get_authorization_account_name(
                     challenge.authorization_name
                 )
-                if account_name:
-                    challenge_dict["accounturi"] = (
-                        f"{self.factory.server_name}{self.factory.account_path}{account_name}"
-                    )
-                challenge_dict["issuer-domain-names"] = self.factory.issuer_domain_names
+                accounturi = (
+                    f"{self.factory.server_name}{self.factory.account_path}{account_name}"
+                    if account_name
+                    else None
+                )
+                dns_persist_challenge_fields_apply(
+                    challenge_dict,
+                    issuer_domain_names=self.factory.issuer_domain_names,
+                    accounturi=accounturi,
+                )
                 challenge_dict.pop("token", None)
 
             challenge_list.append(challenge_dict)

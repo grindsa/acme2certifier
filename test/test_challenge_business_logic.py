@@ -690,6 +690,7 @@ class TestChallengeFactory(unittest.TestCase):
             dns_persist["accounturi"], "https://example.com/acme/acct/acct-test"
         )
         self.assertEqual(dns_persist["issuer-domain-names"], ["authority.example"])
+        self.assertEqual(dns_persist["issuerDomainNames"], ["authority.example"])
 
     def test_037_create_standard_challenge_set_wildcard_flag(self):
         """Test wildcard challenge filtering from explicit marker with normalized value."""
@@ -1780,6 +1781,7 @@ class TestChallengeService(unittest.TestCase):
             result[0]["accounturi"], "https://example.com/acme/acct/acct-123"
         )
         self.assertEqual(result[0]["issuer-domain-names"], ["issuer.example"])
+        self.assertEqual(result[0]["issuerDomainNames"], ["issuer.example"])
         self.assertNotIn("token", result[0])
         self.repository.get_authorization_account_name.assert_called_once_with(
             "auth-dns-persist-1"
@@ -1813,6 +1815,7 @@ class TestChallengeService(unittest.TestCase):
         self.assertEqual(result[0]["type"], "dns-persist-01")
         self.assertNotIn("accounturi", result[0])
         self.assertEqual(result[0]["issuer-domain-names"], ["issuer.example"])
+        self.assertEqual(result[0]["issuerDomainNames"], ["issuer.example"])
         self.assertNotIn("token", result[0])
         self.repository.get_authorization_account_name.assert_called_once_with(
             "auth-dns-persist-2"

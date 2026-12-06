@@ -930,7 +930,7 @@ class TestAuthorization(unittest.TestCase):
     def test_058_load_configuration_caaidentities_json_non_array_warns(
         self, mock_load_config, mock_eab_profile
     ):
-        """Test caaidentities non-array JSON falls back and logs warning."""
+        """Test caaidentities non-array JSON is rejected with a warning."""
         raw_value = '{"issuer": "acme.local"}'
         mock_config = ConfigParser()
         mock_config.read_dict(
@@ -942,7 +942,7 @@ class TestAuthorization(unittest.TestCase):
 
         self.authorization._load_configuration()
 
-        self.assertEqual(self.authorization.config.caaidentities, [raw_value])
+        self.assertEqual(self.authorization.config.caaidentities, [])
         self.mock_logger.warning.assert_any_call(
             "Failed to parse caaidentities from configuration, expected JSON array. Got: %s",
             raw_value,
@@ -1234,7 +1234,7 @@ class TestAuthorization(unittest.TestCase):
         self.authorization.config.dns_persist_jit_validation = True
         self.authorization.config.dns_persist_allow_policy_wildcard = True
         self.authorization.config.dns_server_list = ["1.1.1.1"]
-        self.authorization.config.caaidentities = ["acme.local"]
+        self.authorization.config.issuer_domain_names = ["acme.local"]
         self.authorization.repository = mock_repository
         self.authorization.business_logic = mock_business_logic
         self.authorization.challenge_manager = mock_challenge_manager
@@ -1326,7 +1326,7 @@ class TestAuthorization(unittest.TestCase):
         self.authorization.config.dns_persist_jit_validation = True
         self.authorization.config.dns_persist_allow_policy_wildcard = True
         self.authorization.config.dns_server_list = ["1.1.1.1"]
-        self.authorization.config.caaidentities = ["acme.local"]
+        self.authorization.config.issuer_domain_names = ["acme.local"]
         self.authorization.repository = mock_repository
         self.authorization.business_logic = mock_business_logic
         self.authorization.challenge_manager = mock_challenge_manager
@@ -1402,7 +1402,7 @@ class TestAuthorization(unittest.TestCase):
 
         self.authorization.config.dns_persist_01_support = True
         self.authorization.config.dns_persist_jit_validation = True
-        self.authorization.config.caaidentities = None
+        self.authorization.config.issuer_domain_names = None
         self.authorization.repository = mock_repository
         self.authorization.business_logic = mock_business_logic
         self.authorization.challenge_manager = mock_challenge_manager
@@ -2092,14 +2092,15 @@ class TestAuthorization(unittest.TestCase):
         self, mock_load_config, mock_eab_profile, mock_dns_list
     ):
         """Test prevalidated_domainlist loads and logger warning is called"""
-        mock_config = Mock()
         domainlist = ["example.com", "test.com"]
-        mock_config.get.side_effect = lambda section, key, fallback=None: (
-            json.dumps(domainlist)
-            if (section, key) == ("Authorization", "prevalidated_domainlist")
-            else fallback
+        mock_config = ConfigParser()
+        mock_config.read_dict(
+            {
+                "Authorization": {
+                    "prevalidated_domainlist": json.dumps(domainlist),
+                }
+            }
         )
-        mock_config.getboolean.return_value = False
         mock_load_config.return_value = mock_config
         self.authorization._load_configuration()
         self.assertEqual(self.authorization.config.prevalidated_domainlist, domainlist)
@@ -2417,13 +2418,14 @@ class TestAuthorization(unittest.TestCase):
         self, mock_load_config, mock_eab_profile, mock_dns_list
     ):
         """Test prevalidated_domainlist with invalid JSON raises ConfigurationError and sets None"""
-        mock_config = Mock()
-        mock_config.get.side_effect = lambda section, key, fallback=None: (
-            "not-a-json"
-            if (section, key) == ("Authorization", "prevalidated_domainlist")
-            else fallback
+        mock_config = ConfigParser()
+        mock_config.read_dict(
+            {
+                "Authorization": {
+                    "prevalidated_domainlist": "not-a-json",
+                }
+            }
         )
-        mock_config.getboolean.return_value = False
         mock_load_config.return_value = mock_config
 
         with self.assertRaises(ConfigurationError) as context:
@@ -2446,13 +2448,14 @@ class TestAuthorization(unittest.TestCase):
         self, mock_load_config, mock_eab_profile, mock_dns_list
     ):
         """Global prevalidated_domainlist=['*'] ignored without break-glass env"""
-        mock_config = Mock()
-        mock_config.get.side_effect = lambda section, key, fallback=None: (
-            json.dumps(["*"])
-            if (section, key) == ("Authorization", "prevalidated_domainlist")
-            else fallback
+        mock_config = ConfigParser()
+        mock_config.read_dict(
+            {
+                "Authorization": {
+                    "prevalidated_domainlist": json.dumps(["*"]),
+                }
+            }
         )
-        mock_config.getboolean.return_value = False
         mock_load_config.return_value = mock_config
         from acme2certifier.acme_srv.helpers.security_gate import (
             SECURITY_DISABLE_ACK_ENV,
@@ -2491,13 +2494,14 @@ class TestAuthorization(unittest.TestCase):
         self, mock_load_config, mock_eab_profile, mock_dns_list
     ):
         """Global prevalidated_domainlist=['*'] honored with break-glass env"""
-        mock_config = Mock()
-        mock_config.get.side_effect = lambda section, key, fallback=None: (
-            json.dumps(["*"])
-            if (section, key) == ("Authorization", "prevalidated_domainlist")
-            else fallback
+        mock_config = ConfigParser()
+        mock_config.read_dict(
+            {
+                "Authorization": {
+                    "prevalidated_domainlist": json.dumps(["*"]),
+                }
+            }
         )
-        mock_config.getboolean.return_value = False
         mock_load_config.return_value = mock_config
         from acme2certifier.acme_srv.helpers.security_gate import (
             SECURITY_DISABLE_ACK_ENV,
@@ -2536,14 +2540,15 @@ class TestAuthorization(unittest.TestCase):
         self, mock_load_config, mock_eab_profile, mock_dns_list
     ):
         """Scoped '*.example.com' loads without break-glass env"""
-        mock_config = Mock()
         domainlist = ["*.example.com", "host.example.org"]
-        mock_config.get.side_effect = lambda section, key, fallback=None: (
-            json.dumps(domainlist)
-            if (section, key) == ("Authorization", "prevalidated_domainlist")
-            else fallback
+        mock_config = ConfigParser()
+        mock_config.read_dict(
+            {
+                "Authorization": {
+                    "prevalidated_domainlist": json.dumps(domainlist),
+                }
+            }
         )
-        mock_config.getboolean.return_value = False
         mock_load_config.return_value = mock_config
         from acme2certifier.acme_srv.helpers.security_gate import (
             SECURITY_DISABLE_ACK_ENV,
@@ -2587,14 +2592,15 @@ class TestAuthorization(unittest.TestCase):
         self, mock_load_config, mock_eab_profile, mock_dns_list
     ):
         """Global 0.0.0.0/0 and ::/0 ignored without break-glass; scoped IPs kept"""
-        mock_config = Mock()
         iplist = ["0.0.0.0/0", "10.0.0.0/8", "::/0"]
-        mock_config.get.side_effect = lambda section, key, fallback=None: (
-            json.dumps(iplist)
-            if (section, key) == ("Authorization", "prevalidated_iplist")
-            else fallback
+        mock_config = ConfigParser()
+        mock_config.read_dict(
+            {
+                "Authorization": {
+                    "prevalidated_iplist": json.dumps(iplist),
+                }
+            }
         )
-        mock_config.getboolean.return_value = False
         mock_load_config.return_value = mock_config
         from acme2certifier.acme_srv.helpers.security_gate import (
             SECURITY_DISABLE_ACK_ENV,
@@ -2633,14 +2639,15 @@ class TestAuthorization(unittest.TestCase):
         self, mock_load_config, mock_eab_profile, mock_dns_list
     ):
         """Global 0.0.0.0/0 honored with break-glass env"""
-        mock_config = Mock()
         iplist = ["0.0.0.0/0", "::/0"]
-        mock_config.get.side_effect = lambda section, key, fallback=None: (
-            json.dumps(iplist)
-            if (section, key) == ("Authorization", "prevalidated_iplist")
-            else fallback
+        mock_config = ConfigParser()
+        mock_config.read_dict(
+            {
+                "Authorization": {
+                    "prevalidated_iplist": json.dumps(iplist),
+                }
+            }
         )
-        mock_config.getboolean.return_value = False
         mock_load_config.return_value = mock_config
         from acme2certifier.acme_srv.helpers.security_gate import (
             SECURITY_DISABLE_ACK_ENV,

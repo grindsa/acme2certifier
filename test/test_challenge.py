@@ -850,21 +850,16 @@ class TestChallenge(unittest.TestCase):
             lcm.output,
         )
 
-    def test_052_load_directory_caa_identities_non_list_json_logs_warning(self):
+    def test_052_load_directory_caa_identities_json_string_normalizes(self):
         from configparser import ConfigParser
 
         config_obj = ConfigParser()
         config_obj.add_section("Directory")
         config_obj.set("Directory", "caaidentities", '"acme.local"')
 
-        with self.assertLogs("test_a2c", level="WARNING") as lcm:
-            result = self.challenge._load_directory_caa_identities(config_obj)
+        result = self.challenge._load_directory_caa_identities(config_obj)
 
-        self.assertEqual(result, ['"acme.local"'])
-        self.assertIn(
-            'WARNING:test_a2c:Failed to parse caaidentities from configuration, expected JSON array. Got: "acme.local"',
-            lcm.output,
-        )
+        self.assertEqual(result, ["acme.local"])
 
     def test_053_ensure_components_initialized(self):
         self.challenge.factory = Mock()
@@ -1919,9 +1914,9 @@ class TestChallenge(unittest.TestCase):
     def test_107_handle_challenge_validation_request_dns_persist_with_accounturi(
         self,
     ):
-        """Test dns-persist-01 response adds accounturi and issuer-domain-names."""
+        """Test dns-persist-01 response adds accounturi and dual issuer fields."""
         self.challenge.config.tnauthlist_support = False
-        self.challenge.config.caaidentities = ["acme.local", "bar.local"]
+        self.challenge.config.issuer_domain_names = ["acme.local", "bar.local"]
         self.challenge.server_name = "srv"
         self.challenge.path_dic = {
             "chall_path": "/acme/chall/",
@@ -1963,13 +1958,16 @@ class TestChallenge(unittest.TestCase):
         self.assertEqual(
             captured_data["issuer-domain-names"], ["acme.local", "bar.local"]
         )
+        self.assertEqual(
+            captured_data["issuerDomainNames"], ["acme.local", "bar.local"]
+        )
 
     def test_108_handle_challenge_validation_request_dns_persist_without_accounturi(
         self,
     ):
         """Test dns-persist-01 response omits accounturi if account is unavailable."""
         self.challenge.config.tnauthlist_support = False
-        self.challenge.config.caaidentities = None
+        self.challenge.config.issuer_domain_names = None
         self.challenge.server_name = "srv"
         self.challenge.path_dic = {
             "chall_path": "/acme/chall/",
@@ -2009,13 +2007,14 @@ class TestChallenge(unittest.TestCase):
         captured_data = resp["captured_data"]
         self.assertNotIn("accounturi", captured_data)
         self.assertEqual(captured_data["issuer-domain-names"], [])
+        self.assertEqual(captured_data["issuerDomainNames"], [])
 
     def test_109_handle_challenge_validation_request_dns_persist_account_lookup_error(
         self,
     ):
         """Test dns-persist-01 response handles account lookup DatabaseError gracefully."""
         self.challenge.config.tnauthlist_support = False
-        self.challenge.config.caaidentities = ["acme.local"]
+        self.challenge.config.issuer_domain_names = ["acme.local"]
         self.challenge.server_name = "srv"
         self.challenge.path_dic = {
             "chall_path": "/acme/chall/",
@@ -2055,6 +2054,7 @@ class TestChallenge(unittest.TestCase):
         captured_data = resp["captured_data"]
         self.assertNotIn("accounturi", captured_data)
         self.assertEqual(captured_data["issuer-domain-names"], ["acme.local"])
+        self.assertEqual(captured_data["issuerDomainNames"], ["acme.local"])
 
     def test_110_get_eab_kid_from_challenge_success(self):
         """Test _get_eab_kid_from_challenge with successful EAB kid retrieval"""

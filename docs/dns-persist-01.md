@@ -64,6 +64,16 @@ Examples:
 
 Surrounding whitespace and `/` on the segment are stripped. Values that look like a URL (`://`), contain extra path segments, or include `?` `#` `@` / spaces disable dns-persist with an error log. This prefix is a comparison namespace for hashed account URIs; the CA need not serve it over HTTP.
 
+## Challenge object
+
+Pending `dns-persist-01` challenges use the same resolved `issuerDomainNames` list as directory `meta` (not raw `caaidentities`). The challenge JSON currently emits a **compat-on** shape for both draft generations:
+
+- `issuerDomainNames` — camelCase (draft-03)
+- `issuer-domain-names` — kebab-case (draft-01), same list
+- `accounturi` — plaintext ACME account URL (draft-01 clients)
+
+Gating that shape behind `dns_persist_draft01_fallback` (compat-off = camelCase only) is planned for a later phase.
+
 ## Wildcard Policy Control
 
 By default, wildcard and subdomain authorization via `policy=wildcard` is **disabled**. To enable it, set:
