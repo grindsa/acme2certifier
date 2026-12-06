@@ -9,6 +9,7 @@ This is a high-level summary of the most important changes. For a full list of c
 **New Features**:
 
 - ML-DSA (FIPS 204 / RFC 9964) account keys (`ML-DSA-44` / `ML-DSA-65` / `ML-DSA-87`, JWK `kty: AKP`) for newAccount and subsequent kid-signed requests when the stack provides them. Pip installs require `jwcrypto>=1.5.9` and `cryptography>=49` ([`pyproject.toml`](pyproject.toml)). Ubuntu 26.04 companion `.deb`s (cryptography 49 + openssl 26.4 + jwcrypto 1.5.9) live in [grindsa/sbom `deb-repo/DEBs/ub26.04/`](https://github.com/grindsa/sbom/tree/main/deb-repo/DEBs/ub26.04) and are installed into a2c container images; EL RPMs are not backported. If the crypto stack lacks AKP/ML-DSA, registration fails with `badPublicKey`. See [`docs/ml-dsa.md`](docs/ml-dsa.md).
+- ***Experimental:*** [`dns-persist-01`](docs/dns-persist-01.md) extended toward [draft-ietf-acme-dns-persist-04](https://datatracker.ietf.org/doc/draft-ietf-acme-dns-persist/): directory `issuerDomainNames`, TXT `accountdigest=sha-256/…`, optional draft-01 plaintext fallback via `[Challenge] dns_persist_draft01_fallback` (default `True`).
 
 **Bug Fixes and Improvements**:
 

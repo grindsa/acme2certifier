@@ -224,6 +224,14 @@ jobs:
           DEPLOYMENT_TYPE: container
           CHECK_JIT: 'true'
 
+      - name: "draft-04 persist checks (fallback-off fail + accountdigest success)"
+        uses: ./.github/actions/wf_specific/dns/persistent_draft04_checks
+        with:
+          DEPLOYMENT_TYPE: container
+          CA_PATH: examples/Docker/data/acme_ca/
+          CFG_FILE: examples/Docker/data/acme_srv.cfg
+          RESTART_COMMAND: cd examples/Docker/ && docker compose restart
+
       - name: "Channel teardown"
         if: ${{ always() }}
         uses: ./.github/actions/channel_teardown
@@ -420,6 +428,14 @@ jobs:
           CA_PATH: data/volume/acme_ca/
           DEPLOYMENT_TYPE: rpm
           CHECK_JIT: 'true'
+
+      - name: "draft-04 persist checks (fallback-off fail + accountdigest success)"
+        uses: ./.github/actions/wf_specific/dns/persistent_draft04_checks
+        with:
+          DEPLOYMENT_TYPE: rpm
+          CA_PATH: data/volume/acme_ca/
+          CFG_FILE: data/volume/acme_srv.cfg
+          RESTART_COMMAND: docker exec -e MODE=${{ matrix.mode }} acme-srv bash /tmp/acme2certifier/a2c-rpm.sh restart
 
       - name: "Channel teardown"
         if: ${{ always() }}
@@ -629,6 +645,14 @@ jobs:
           CA_PATH: data/volume/acme_ca/
           DEPLOYMENT_TYPE: deb
           CHECK_JIT: 'true'
+
+      - name: "draft-04 persist checks (fallback-off fail + accountdigest success)"
+        uses: ./.github/actions/wf_specific/dns/persistent_draft04_checks
+        with:
+          DEPLOYMENT_TYPE: deb
+          CA_PATH: data/volume/acme_ca/
+          CFG_FILE: data/volume/acme_srv.cfg
+          RESTART_COMMAND: docker exec -e WEBSRV=${{ matrix.websrv }} -e MODE=${{ matrix.mode }} acme-srv bash /tmp/acme2certifier/a2c-deb.sh restart ${{ matrix.websrv }}
 
       - name: "Channel teardown"
         if: ${{ always() }}

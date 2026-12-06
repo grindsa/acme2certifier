@@ -1,0 +1,78 @@
+name: "persistent_draft04_checks"
+description: "draft-04 dns-persist CI: fallback-off plaintext fail, then accountdigest success"
+
+inputs:
+  DEPLOYMENT_TYPE:
+    description: "Deployment type (container/rpm/deb)"
+    required: true
+  CA_PATH:
+    description: "Path to CA certificates"
+    required: true
+  CFG_FILE:
+    description: "Path to acme_srv.cfg"
+    required: true
+  RESTART_COMMAND:
+    description: "Shell command to restart a2c after config change"
+    required: true
+  ACME_SERVER:
+    description: "ACME server hostname (without namespace)"
+    required: false
+    default: "acme-srv"
+  NAME_SPACE:
+    description: "Docker/k8s network name / domain suffix"
+    required: false
+    default: "acme"
+
+runs:
+  using: "composite"
+  steps:
+  - name: "Flush logs"
+    uses: ./.github/actions/logs_flush
+    with:
+      DEPLOYMENT_TYPE: ${{ inputs.DEPLOYMENT_TYPE }}
+
+  - name: "Disable draft-01 fallback"
+    run: |
+      set -euo pipefail
+      sudo chmod 777 "$CFG_FILE"
+      if grep -q '^dns_persist_draft01_fallback:' "$CFG_FILE"; then
+        sudo sed -i 's/^dns_persist_draft01_fallback:.*/dns_persist_draft01_fallback: False/' "$CFG_FILE"
+      else
+        sudo sed -i 's/^dns_persist_jit_validation: True/dns_persist_jit_validation: True\ndns_persist_draft01_fallback: False/' "$CFG_FILE"
+      fi
+      bash -lc "$RESTART_COMMAND"
+    shell: bash
+    env:
+      CFG_FILE: ${{ inputs.CFG_FILE }}
+      RESTART_COMMAND: ${{ inputs.RESTART_COMMAND }}
+
+  - name: "Enroll with plaintext-only records (expect fail, fallback off)"
+    uses: ./.github/actions/wf_specific/dns/enroll_persistent01
+    with:
+      CA_PATH: ${{ inputs.CA_PATH }}
+      DEPLOYMENT_TYPE: ${{ inputs.DEPLOYMENT_TYPE }}
+      ACME_SERVER: ${{ inputs.ACME_SERVER }}
+      NAME_SPACE: ${{ inputs.NAME_SPACE }}
+      TO_FAIL_ALL: 'true'
+
+  - name: "Flush logs"
+    uses: ./.github/actions/logs_flush
+    with:
+      DEPLOYMENT_TYPE: ${{ inputs.DEPLOYMENT_TYPE }}
+
+  - name: "Publish draft-04 accountdigest DNS records"
+    uses: ./.github/actions/wf_specific/dns/persistent_prep
+    with:
+      DEPLOYMENT_TYPE: ${{ inputs.DEPLOYMENT_TYPE }}
+      ACME_SERVER: ${{ inputs.ACME_SERVER }}
+      NAME_SPACE: ${{ inputs.NAME_SPACE }}
+      RECORD_FORMAT: accountdigest
+
+  - name: "Enroll with accountdigest records (expect success, fallback off)"
+    uses: ./.github/actions/wf_specific/dns/enroll_persistent01
+    with:
+      CA_PATH: ${{ inputs.CA_PATH }}
+      DEPLOYMENT_TYPE: ${{ inputs.DEPLOYMENT_TYPE }}
+      ACME_SERVER: ${{ inputs.ACME_SERVER }}
+      NAME_SPACE: ${{ inputs.NAME_SPACE }}
+      TO_FAIL: 'false'

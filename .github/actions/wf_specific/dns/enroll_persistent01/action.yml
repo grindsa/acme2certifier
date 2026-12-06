@@ -19,8 +19,12 @@ inputs:
     required: false
     default: "acme"
   TO_FAIL:
-    description: "Enrollment is expected to fail"
+    description: "Wildcard enrollment is expected to fail"
     required: true
+    default: "false"
+  TO_FAIL_ALL:
+    description: "Single-domain and wildcard enrollment are expected to fail"
+    required: false
     default: "false"
   CHECK_JIT:
     description: "Check JIT provisioning result"
@@ -36,7 +40,26 @@ runs:
       NAME_SPACE: ${{ inputs.NAME_SPACE }}
       ACME_SERVER: ${{ inputs.ACME_SERVER }}.${{ inputs.NAME_SPACE }}
 
+  - name: "Enroll lego using persistent challenge - single domain (expect fail)"
+    if: ${{ inputs.TO_FAIL_ALL == 'true' }}
+    id: lego_single_fail
+    continue-on-error: true
+    run: |
+      echo "foo" | docker run -i --rm -v $PWD/lego:/.lego/ --name lego --network acme goacme/lego run --tls-skip-verify -s https://$ACME_SERVER.$NAME_SPACE -a --email "lego@example.com" -d lego-01.$NAME_SPACE --dns-persist --dns-persist.propagation.wait 2s --no-random-sleep --renew-force
+    shell: bash
+    env:
+      ACME_SERVER: ${{ inputs.ACME_SERVER }}
+      NAME_SPACE: ${{ inputs.NAME_SPACE }}
+
+  - name: "Assert single-domain enrollment failed"
+    if: ${{ (inputs.TO_FAIL_ALL == 'true') && (steps.lego_single_fail.outcome != 'failure') }}
+    run: |
+      echo "expected single-domain persist enroll to fail; outcome=${{ steps.lego_single_fail.outcome }}"
+      exit 1
+    shell: bash
+
   - name: "Enroll lego using persistent challenge - single domain"
+    if: ${{ inputs.TO_FAIL_ALL != 'true' }}
     run: |
       echo "foo" | docker run -i --rm -v $PWD/lego:/.lego/ --name lego --network acme goacme/lego run --tls-skip-verify -s https://$ACME_SERVER.$NAME_SPACE -a --email "lego@example.com" -d lego-01.$NAME_SPACE --dns-persist --dns-persist.propagation.wait 2s --no-random-sleep --renew-force
       sudo openssl verify -CAfile $CA_PATH/root-ca-cert.pem -untrusted $CA_PATH/sub-ca-cert.pem $PWD/lego/certificates/lego-01.$NAME_SPACE.crt
@@ -47,7 +70,7 @@ runs:
       NAME_SPACE: ${{ inputs.NAME_SPACE }}
 
   - name: "Enroll wildcard certificate (to fail)"
-    if: ${{ inputs.TO_FAIL  == 'true' }}
+    if: ${{ (inputs.TO_FAIL == 'true') || (inputs.TO_FAIL_ALL == 'true') }}
     id: lego01
     continue-on-error: true
     run: |
@@ -58,15 +81,15 @@ runs:
       ACME_SERVER: ${{ inputs.ACME_SERVER }}
       NAME_SPACE: ${{ inputs.NAME_SPACE }}
 
-  - name: "Check  result "
-    if: ${{ (inputs.TO_FAIL  == 'true' ) && (steps.lego01.outcome != 'failure') }}
+  - name: "Check result"
+    if: ${{ ((inputs.TO_FAIL == 'true') || (inputs.TO_FAIL_ALL == 'true')) && (steps.lego01.outcome != 'failure') }}
     run: |
       echo "acmefail outcome is ${{steps.lego01.outcome }}"
       exit 1
     shell: bash
 
   - name: "Enroll wildcard certificate"
-    if: ${{ inputs.TO_FAIL  == 'false' }}
+    if: ${{ (inputs.TO_FAIL == 'false') && (inputs.TO_FAIL_ALL != 'true') }}
     run: |
       echo "foo" | docker run -i --rm -v $PWD/lego:/.lego/ --name lego --network acme goacme/lego run --tls-skip-verify -s https://$ACME_SERVER.$NAME_SPACE -a --email "lego@example.com" -d *.wc.$NAME_SPACE --dns-persist --dns-persist.propagation.wait 2s --no-random-sleep --renew-force
     shell: bash
@@ -76,7 +99,7 @@ runs:
       NAME_SPACE: ${{ inputs.NAME_SPACE }}
 
   - name: "Check logs for JIT authorization message"
-    if: ${{ inputs.CHECK_JIT == 'true' }}
+    if: ${{ (inputs.CHECK_JIT == 'true') && (inputs.TO_FAIL_ALL != 'true') }}
     uses: ./.github/actions/logs_assert
     with:
       DEPLOYMENT_TYPE: ${{ inputs.DEPLOYMENT_TYPE }}
