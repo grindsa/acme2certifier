@@ -1892,6 +1892,15 @@ def _dns_persist_account_hash_prefix_normalize(
     return segment, None
 
 
+def dns_persist_account_hash_prefix_compose(
+    server_name: str,
+    url_prefix: str,
+    segment: str,
+) -> str:
+    """Compose absolute accountHashPrefix URI from server + url_prefix + segment."""
+    return f"{server_name}{url_prefix}/acme/{segment}/"
+
+
 def _config_dnspersist_prefix_apply(
     logger: logging.Logger, config_dic: Any, cfg_dic: Dict[str, Any]
 ) -> None:
@@ -1957,6 +1966,7 @@ def config_dnspersist_load(logger: logging.Logger, config_dic: Any):
         "dns_persist_01_support": False,
         "dns_persist_account_hash_prefix": "account-hash",
         "dns_persist_allow_policy_wildcard": False,
+        "dns_persist_draft01_fallback": True,
         "issuer_domain_names": [],
     }
 
@@ -1972,6 +1982,9 @@ def config_dnspersist_load(logger: logging.Logger, config_dic: Any):
     _config_dnspersist_prefix_apply(logger, config_dic, cfg_dic)
     cfg_dic["dns_persist_allow_policy_wildcard"] = config_dic["Challenge"].getboolean(
         "dns_persist_allow_policy_wildcard", False
+    )
+    cfg_dic["dns_persist_draft01_fallback"] = config_dic["Challenge"].getboolean(
+        "dns_persist_draft01_fallback", True
     )
     _config_dnspersist_issuer_apply(logger, config_dic, cfg_dic)
 

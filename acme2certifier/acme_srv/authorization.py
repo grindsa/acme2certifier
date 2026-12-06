@@ -24,9 +24,11 @@ from acme2certifier.acme_srv.helpers.config import (
     config_eab_profile_load,
     config_dns_server_list_load,
     config_dnspersist_load,
+    dns_persist_account_hash_prefix_compose,
     dns_persist_issuer_domain_names_resolve,
     domain_identity_names_normalize,
 )
+from acme2certifier.acme_srv.helpers.crypto import jwk_thumbprint_get
 from acme2certifier.acme_srv.helpers.domain_utils import (
     is_domain_whitelisted,
     is_ip_whitelisted,
@@ -89,7 +91,11 @@ class AuthorizationConfiguration:
     issuer_domain_names: Optional[list] = None
     dns_persist_01_support: bool = False
     dns_persist_allow_policy_wildcard: bool = False
+    dns_persist_draft01_fallback: bool = True
     dns_persist_jit_validation: bool = False
+    dns_persist_account_hash_prefix_segment: str = "account-hash"
+    dns_persist_account_hash_prefix: Optional[str] = None
+    url_prefix: str = ""
     dns_server_list: Optional[List[str]] = None
     dns_validation_pause_timer: Optional[float] = 0.5
     eab_profiling: bool = False
@@ -637,7 +643,9 @@ class Authorization(object):
 
             url_prefix = config_dic.get("Directory", "url_prefix", fallback=None)
             if url_prefix:
+                self.config.url_prefix = url_prefix
                 self.config.authz_path = f"{url_prefix}{self.config.authz_path}"
+                self._compose_dns_persist_account_hash_prefix()
 
             self.config.prevalidated_domainlist = self._load_json_config_param(
                 config_dic, "prevalidated_domainlist"
@@ -665,6 +673,12 @@ class Authorization(object):
         self.config.dns_persist_allow_policy_wildcard = tmp_config.get(
             "dns_persist_allow_policy_wildcard", False
         )
+        self.config.dns_persist_draft01_fallback = tmp_config.get(
+            "dns_persist_draft01_fallback", True
+        )
+        self.config.dns_persist_account_hash_prefix_segment = tmp_config.get(
+            "dns_persist_account_hash_prefix", "account-hash"
+        )
         self.config.caaidentities = self._load_directory_caa_identities(config_dic)
         names, support = dns_persist_issuer_domain_names_resolve(
             self.logger,
@@ -674,6 +688,20 @@ class Authorization(object):
         )
         self.config.issuer_domain_names = names
         self.config.dns_persist_01_support = support
+        self._compose_dns_persist_account_hash_prefix()
+
+    def _compose_dns_persist_account_hash_prefix(self) -> None:
+        """Compose absolute accountHashPrefix from server_name + url_prefix + segment."""
+        if not self.config.dns_persist_01_support:
+            self.config.dns_persist_account_hash_prefix = None
+            return
+        self.config.dns_persist_account_hash_prefix = (
+            dns_persist_account_hash_prefix_compose(
+                self.server_name or "",
+                self.config.url_prefix or "",
+                self.config.dns_persist_account_hash_prefix_segment or "account-hash",
+            )
+        )
 
     def _load_directory_caa_identities(self, config_dic: Any) -> List[str]:
         """Load and normalize caaIdentities from Directory section."""
@@ -729,15 +757,29 @@ class Authorization(object):
             f"{self.server_name}{acct_path}{account_name}" if account_name else None
         )
 
+        jwk_thumbprint = None
+        if account_name:
+            try:
+                pub_key = self.repository.dbstore.jwk_load(account_name)
+                if pub_key:
+                    jwk_thumbprint = jwk_thumbprint_get(self.logger, pub_key)
+            except Exception as err:
+                self.logger.warning(
+                    "JIT dns-persist: failed to load account JWK thumbprint: %s",
+                    err,
+                )
+
         return ChallengeContext(
             challenge_name=authz_name,
             token=token,
-            jwk_thumbprint=None,
+            jwk_thumbprint=jwk_thumbprint,
             authorization_type="dns",
             authorization_value=id_value,
             options={
                 "accounturi": accounturi,
                 "issuer_domain_names": self.config.issuer_domain_names or [],
+                "account_hash_prefix": self.config.dns_persist_account_hash_prefix,
+                "draft01_fallback": self.config.dns_persist_draft01_fallback,
                 "allow_policy_wildcard": getattr(
                     self.config, "dns_persist_allow_policy_wildcard", False
                 ),

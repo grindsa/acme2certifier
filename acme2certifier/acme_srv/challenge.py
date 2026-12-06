@@ -20,6 +20,7 @@ from acme2certifier.acme_srv.helper import (
     config_async_mode_load,
     config_dns_server_list_load,
     config_dnspersist_load,
+    dns_persist_account_hash_prefix_compose,
     dns_persist_issuer_domain_names_resolve,
     domain_identity_names_normalize,
     eab_profile_as_bool,
@@ -100,9 +101,13 @@ class ChallengeConfiguration:
     tls_alpn_01_support: bool = True
     dns_persist_01_support: bool = False
     dns_persist_allow_policy_wildcard: bool = False
+    dns_persist_draft01_fallback: bool = True
     dns_persist_jit_validation: bool = False
+    dns_persist_account_hash_prefix_segment: str = "account-hash"
+    dns_persist_account_hash_prefix: Optional[str] = None
     caaidentities: Optional[List[str]] = None
     issuer_domain_names: Optional[List[str]] = None
+    url_prefix: str = ""
     forward_address_check: bool = False
     reverse_address_check: bool = False
     fcrdns_check_disable: bool = False
@@ -637,6 +642,8 @@ class Challenge:
                     options={
                         "accounturi": challenge_details.get("accounturi"),
                         "issuer_domain_names": self.config.issuer_domain_names or [],
+                        "account_hash_prefix": self.config.dns_persist_account_hash_prefix,
+                        "draft01_fallback": self.config.dns_persist_draft01_fallback,
                         "allow_policy_wildcard": (
                             self.config.dns_persist_allow_policy_wildcard
                         ),
@@ -872,6 +879,7 @@ class Challenge:
             response_dic["data"],
             issuer_domain_names=self.config.issuer_domain_names or [],
             accounturi=accounturi,
+            draft01_fallback=self.config.dns_persist_draft01_fallback,
         )
 
     def _append_validated_timestamp(
@@ -1018,6 +1026,12 @@ class Challenge:
         self.config.dns_persist_allow_policy_wildcard = tmp_config.get(
             "dns_persist_allow_policy_wildcard", False
         )
+        self.config.dns_persist_draft01_fallback = tmp_config.get(
+            "dns_persist_draft01_fallback", True
+        )
+        self.config.dns_persist_account_hash_prefix_segment = tmp_config.get(
+            "dns_persist_account_hash_prefix", "account-hash"
+        )
         self.config.dns_persist_jit_validation = config_dic.getboolean(
             "Challenge", "dns_persist_jit_validation", fallback=False
         )
@@ -1031,6 +1045,20 @@ class Challenge:
         )
         self.config.issuer_domain_names = names
         self.config.dns_persist_01_support = support
+        self._compose_dns_persist_account_hash_prefix()
+
+    def _compose_dns_persist_account_hash_prefix(self) -> None:
+        """Compose absolute accountHashPrefix from server_name + url_prefix + segment."""
+        if not self.config.dns_persist_01_support:
+            self.config.dns_persist_account_hash_prefix = None
+            return
+        self.config.dns_persist_account_hash_prefix = (
+            dns_persist_account_hash_prefix_compose(
+                self.server_name or "",
+                self.config.url_prefix or "",
+                self.config.dns_persist_account_hash_prefix_segment or "account-hash",
+            )
+        )
 
     def _load_directory_caa_identities(self, config_dic: ConfigParser) -> List[str]:
         """Load and normalize caaIdentities from Directory section."""
@@ -1134,10 +1162,11 @@ class Challenge:
                     self.config.email_identifier_support = False
 
             if "Directory" in config_dic and "url_prefix" in config_dic["Directory"]:
+                self.config.url_prefix = config_dic["Directory"]["url_prefix"]
                 self.path_dic = {
-                    k: config_dic["Directory"]["url_prefix"] + v
-                    for k, v in self.path_dic.items()
+                    k: self.config.url_prefix + v for k, v in self.path_dic.items()
                 }
+                self._compose_dns_persist_account_hash_prefix()
 
             # load profiling
             (
@@ -1172,6 +1201,7 @@ class Challenge:
             http_01_support=self.config.http_01_support,
             dns_01_support=self.config.dns_01_support,
             tls_alpn_01_support=self.config.tls_alpn_01_support,
+            dns_persist_draft01_fallback=self.config.dns_persist_draft01_fallback,
         )
         self.service = ChallengeService(
             self.repository, self.state_manager, self.factory, self.logger

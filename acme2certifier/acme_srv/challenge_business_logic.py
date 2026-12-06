@@ -16,13 +16,19 @@ def dns_persist_challenge_fields_apply(
     *,
     issuer_domain_names: List[str],
     accounturi: Optional[str] = None,
+    draft01_fallback: bool = True,
 ) -> None:
-    """Apply draft-01/draft-03 dns-persist challenge JSON fields (compat-on shape)."""
-    if accounturi:
-        challenge_dict["accounturi"] = accounturi
+    """Apply dns-persist challenge JSON fields.
+
+    Compat-on (``draft01_fallback`` True): dual issuer fields + optional
+    plaintext ``accounturi``. Compat-off: ``issuerDomainNames`` only.
+    """
     names = list(issuer_domain_names)
     challenge_dict["issuerDomainNames"] = names
-    challenge_dict["issuer-domain-names"] = names
+    if draft01_fallback:
+        if accounturi:
+            challenge_dict["accounturi"] = accounturi
+        challenge_dict["issuer-domain-names"] = names
 
 
 @dataclass
@@ -269,6 +275,8 @@ class ChallengeStateManager:
 class ChallengeFactory:
     """Factory for creating different types of challenges."""
 
+    dns_persist_draft01_fallback: bool = True
+
     def __init__(
         self,
         repository: ChallengeRepository,
@@ -282,6 +290,7 @@ class ChallengeFactory:
         http_01_support: bool = True,
         dns_01_support: bool = True,
         tls_alpn_01_support: bool = True,
+        dns_persist_draft01_fallback: bool = True,
     ):
         self.repository = repository
         self.logger = logger
@@ -294,6 +303,7 @@ class ChallengeFactory:
         self.http_01_support = http_01_support
         self.dns_01_support = dns_01_support
         self.tls_alpn_01_support = tls_alpn_01_support
+        self.dns_persist_draft01_fallback = dns_persist_draft01_fallback
 
     def _enabled_standard_challenge_types(self) -> List[str]:
         """Return RFC 8555 challenge types enabled via configuration."""
@@ -522,6 +532,7 @@ class ChallengeFactory:
                 challenge_dict,
                 issuer_domain_names=self.issuer_domain_names,
                 accounturi=accounturi,
+                draft01_fallback=self.dns_persist_draft01_fallback,
             )
             challenge_dict.pop("token", None)
         elif challenge_type == "sectigo-email-01":
@@ -641,6 +652,7 @@ class ChallengeService:
                     challenge_dict,
                     issuer_domain_names=self.factory.issuer_domain_names,
                     accounturi=accounturi,
+                    draft01_fallback=self.factory.dns_persist_draft01_fallback,
                 )
                 challenge_dict.pop("token", None)
 

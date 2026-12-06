@@ -3882,6 +3882,48 @@ class TestChallenge(unittest.TestCase):
             lcm.output,
         )
 
+    def test_185_handle_challenge_dns_persist_fallback_off_omits_draft01_fields(
+        self,
+    ):
+        """Compat-off emit: only issuerDomainNames (no kebab / accounturi)."""
+        self.challenge.config.tnauthlist_support = False
+        self.challenge.config.issuer_domain_names = ["acme.local"]
+        self.challenge.config.dns_persist_draft01_fallback = False
+        self.challenge.server_name = "srv"
+        self.challenge.path_dic = {
+            "chall_path": "/acme/chall/",
+            "authz_path": "/acme/authz/",
+            "acct_path": "/acme/acct/",
+        }
+
+        info = self.ChallengeInfo(
+            "c1",
+            "dns-persist-01",
+            "tok",
+            "pending",
+            "authz",
+            "dns",
+            "val",
+            "url",
+        )
+        self.challenge.repository.get_challenge_by_name = Mock(return_value=info)
+        self.challenge.repository.get_authorization_account_name = Mock(
+            return_value="acc1"
+        )
+        self.challenge._start_async_validation = Mock()
+
+        def capture_response_dic(response_dict):
+            return {"status": "ok", "captured_data": response_dict["data"]}
+
+        self.challenge._create_success_response = Mock(side_effect=capture_response_dic)
+        resp = self.challenge._handle_challenge_validation_request(
+            200, {}, {"url": "test_url"}, "c1", info
+        )
+        captured_data = resp["captured_data"]
+        self.assertEqual(captured_data["issuerDomainNames"], ["acme.local"])
+        self.assertNotIn("issuer-domain-names", captured_data)
+        self.assertNotIn("accounturi", captured_data)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -31,6 +31,7 @@ from acme2certifier.acme_srv.challenge_validators.dns_validator import (
 )
 from acme2certifier.acme_srv.challenge_validators.dns_persist_validator import (
     DnsPersistChallengeValidator,
+    dns_persist_hashed_accounturi_build,
 )
 from acme2certifier.acme_srv.challenge_validators.tls_alpn_validator import (
     TlsAlpnChallengeValidator,
@@ -3205,35 +3206,35 @@ class TestDnsPersistChallengeValidator(unittest.TestCase):
         self.assertEqual(
             result.details,
             {
-                "reason": "Missing accounturi or issuer-domain-names in challenge context"
+                "reason": "Missing accounturi or issuer_domain_names in challenge context"
             },
         )
 
-    def test_137_evaluate_record_returns_malformed_when_parsed_malformed(self):
+    def test_137_prepare_candidate_returns_malformed_when_parsed_malformed(self):
         """Malformed parsed record should return (None, True)."""
         with patch.object(
             self.validator,
             "_parse_issue_value",
             return_value={"malformed": True},
         ):
-            verdict, record_malformed = self.validator._evaluate_record(
+            candidate, record_malformed = self.validator._prepare_candidate(
                 record="bad-record",
-                accounturi="https://ca.example/acme/acct/abc",
-                normalized_issuers={"authority.example"},
+                allowed_issuers={"authority.example"},
                 wildcard_request=False,
                 allow_policy_wildcard=False,
                 uts_now=lambda: 1700000000,
+                account_hash_prefix=None,
             )
 
-        self.assertIsNone(verdict)
+        self.assertIsNone(candidate)
         self.assertTrue(record_malformed)
         self.logger.warning.assert_any_call(
             "dns-persist-01 record malformed: record=%s",
             "bad-record",
         )
 
-    def test_138_evaluate_record_issuer_not_allowed_returns_unauthorized(self):
-        """Issuer not in normalized_issuers should return (None, False)."""
+    def test_138_prepare_candidate_issuer_not_allowed_returns_unauthorized(self):
+        """Issuer not in allowed set should return (None, False)."""
         with patch.object(
             self.validator,
             "_parse_issue_value",
@@ -3243,16 +3244,16 @@ class TestDnsPersistChallengeValidator(unittest.TestCase):
                 "params": {"accounturi": "https://ca.example/acme/acct/abc"},
             },
         ):
-            verdict, record_malformed = self.validator._evaluate_record(
+            candidate, record_malformed = self.validator._prepare_candidate(
                 record="other.example; accounturi=https://ca.example/acme/acct/abc",
-                accounturi="https://ca.example/acme/acct/abc",
-                normalized_issuers={"authority.example"},
+                allowed_issuers={"authority.example"},
                 wildcard_request=False,
                 allow_policy_wildcard=False,
                 uts_now=lambda: 1700000000,
+                account_hash_prefix=None,
             )
 
-        self.assertIsNone(verdict)
+        self.assertIsNone(candidate)
         self.assertFalse(record_malformed)
         self.logger.warning.assert_any_call(
             "dns-persist-01 issuer not allowed: issuer=%s allowed=%s",
@@ -3260,7 +3261,7 @@ class TestDnsPersistChallengeValidator(unittest.TestCase):
             {"authority.example"},
         )
 
-    def test_139_evaluate_record_missing_accounturi_param_returns_malformed(self):
+    def test_139_prepare_candidate_missing_accounturi_param_returns_malformed(self):
         """Missing accounturi parameter should return (None, True)."""
         with patch.object(
             self.validator,
@@ -3271,51 +3272,47 @@ class TestDnsPersistChallengeValidator(unittest.TestCase):
                 "params": {},
             },
         ):
-            verdict, record_malformed = self.validator._evaluate_record(
+            candidate, record_malformed = self.validator._prepare_candidate(
                 record="authority.example",
-                accounturi="https://ca.example/acme/acct/abc",
-                normalized_issuers={"authority.example"},
+                allowed_issuers={"authority.example"},
                 wildcard_request=False,
                 allow_policy_wildcard=False,
                 uts_now=lambda: 1700000000,
+                account_hash_prefix=None,
             )
 
-        self.assertIsNone(verdict)
+        self.assertIsNone(candidate)
         self.assertTrue(record_malformed)
         self.logger.warning.assert_any_call(
             "dns-persist-01 missing accounturi: record=%s",
             "authority.example",
         )
 
-    def test_140_evaluate_record_accounturi_mismatch_returns_unauthorized(self):
-        """Account URI mismatch should return (None, False)."""
-        expected_accounturi = "https://ca.example/acme/acct/abc"
-        found_accounturi = "https://ca.example/acme/acct/xyz"
-        with patch.object(
-            self.validator,
-            "_parse_issue_value",
-            return_value={
-                "malformed": False,
-                "issuer_domain_name": "authority.example",
-                "params": {"accounturi": found_accounturi},
+    @patch("acme2certifier.acme_srv.helper.uts_now", return_value=1700000000)
+    @patch("acme2certifier.acme_srv.helper.txt_get")
+    def test_140_perform_validation_accounturi_mismatch_unauthorized(
+        self, mock_txt_get, _
+    ):
+        """Plaintext accounturi mismatch fails when fallback is on."""
+        mock_txt_get.return_value = [
+            "authority.example; accounturi=https://ca.example/acme/acct/xyz"
+        ]
+        context = ChallengeContext(
+            challenge_name="test",
+            token="token",
+            jwk_thumbprint="thumb",
+            authorization_type="dns",
+            authorization_value="example.com",
+            options={
+                "accounturi": "https://ca.example/acme/acct/abc",
+                "issuer_domain_names": ["authority.example"],
+                "draft01_fallback": True,
             },
-        ):
-            verdict, record_malformed = self.validator._evaluate_record(
-                record=f"authority.example; accounturi={found_accounturi}",
-                accounturi=expected_accounturi,
-                normalized_issuers={"authority.example"},
-                wildcard_request=False,
-                allow_policy_wildcard=False,
-                uts_now=lambda: 1700000000,
-            )
-
-        self.assertIsNone(verdict)
-        self.assertFalse(record_malformed)
-        self.logger.warning.assert_any_call(
-            "dns-persist-01 accounturi mismatch: expected=%s found=%s",
-            expected_accounturi,
-            found_accounturi,
         )
+        result = self.validator.perform_validation(context)
+        self.assertFalse(result.success)
+        self.assertTrue(result.invalid)
+        self.assertIn("unauthorized", result.error_message)
 
     def test_141_parse_issue_value_valid_record(self):
         """Valid issue-value record should parse issuer and params."""
@@ -3430,6 +3427,151 @@ class TestDnsPersistChallengeValidator(unittest.TestCase):
         self.assertEqual(
             self.validator._normalize_fqdn_for_dns_query("foo_bar.com"), ""
         )
+
+    @patch("acme2certifier.acme_srv.helper.uts_now", return_value=1700000000)
+    @patch("acme2certifier.acme_srv.helper.txt_get")
+    def test_152_perform_validation_hashed_accounturi_success(
+        self, mock_txt_get, _mock_uts_now
+    ):
+        """Hashed -03 accounturi validates when digest matches."""
+        prefix = "https://ca.example/acme/account-hash/"
+        thumb = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"
+        account_url = "https://ca.example/acme/acct/abc"
+        hashed = dns_persist_hashed_accounturi_build(
+            prefix, "example.com", thumb, account_url
+        )
+        mock_txt_get.return_value = [
+            f"authority.example; accounturi={hashed}"
+        ]
+        context = ChallengeContext(
+            challenge_name="test",
+            token="token",
+            jwk_thumbprint=thumb,
+            authorization_type="dns",
+            authorization_value="example.com",
+            options={
+                "accounturi": account_url,
+                "issuer_domain_names": ["authority.example"],
+                "account_hash_prefix": prefix,
+                "draft01_fallback": False,
+            },
+        )
+        result = self.validator.perform_validation(context)
+        self.assertTrue(result.success)
+        self.assertEqual(result.details.get("accounturi_mode"), "hashed")
+
+    @patch("acme2certifier.acme_srv.helper.uts_now", return_value=1700000000)
+    @patch("acme2certifier.acme_srv.helper.txt_get")
+    def test_153_perform_validation_star_domain_opt_out_success(
+        self, mock_txt_get, _mock_uts_now
+    ):
+        """Hashed URI with domain_name=* is accepted."""
+        prefix = "https://ca.example/acme/account-hash/"
+        thumb = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"
+        account_url = "https://ca.example/acme/acct/abc"
+        hashed = dns_persist_hashed_accounturi_build(
+            prefix, "*", thumb, account_url
+        )
+        mock_txt_get.return_value = [
+            f"authority.example; accounturi={hashed}"
+        ]
+        context = ChallengeContext(
+            challenge_name="test",
+            token="token",
+            jwk_thumbprint=thumb,
+            authorization_type="dns",
+            authorization_value="example.com",
+            options={
+                "accounturi": account_url,
+                "issuer_domain_names": ["authority.example"],
+                "account_hash_prefix": prefix,
+                "draft01_fallback": False,
+            },
+        )
+        result = self.validator.perform_validation(context)
+        self.assertTrue(result.success)
+
+    @patch("acme2certifier.acme_srv.helper.uts_now", return_value=1700000000)
+    @patch("acme2certifier.acme_srv.helper.txt_get")
+    def test_154_perform_validation_plaintext_fails_when_fallback_off(
+        self, mock_txt_get, _mock_uts_now
+    ):
+        """Plaintext -01 record fails when draft01 fallback is disabled."""
+        mock_txt_get.return_value = [
+            "authority.example; accounturi=https://ca.example/acme/acct/abc"
+        ]
+        context = ChallengeContext(
+            challenge_name="test",
+            token="token",
+            jwk_thumbprint="abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG",
+            authorization_type="dns",
+            authorization_value="example.com",
+            options={
+                "accounturi": "https://ca.example/acme/acct/abc",
+                "issuer_domain_names": ["authority.example"],
+                "account_hash_prefix": "https://ca.example/acme/account-hash/",
+                "draft01_fallback": False,
+            },
+        )
+        result = self.validator.perform_validation(context)
+        self.assertFalse(result.success)
+        self.assertIn("unauthorized", result.error_message)
+
+    @patch("acme2certifier.acme_srv.helper.uts_now", return_value=1700000000)
+    @patch("acme2certifier.acme_srv.helper.txt_get")
+    def test_155_perform_validation_prefers_hash_over_plaintext(
+        self, mock_txt_get, _mock_uts_now
+    ):
+        """When both TXT forms exist, hashed match is preferred."""
+        prefix = "https://ca.example/acme/account-hash/"
+        thumb = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"
+        account_url = "https://ca.example/acme/acct/abc"
+        hashed = dns_persist_hashed_accounturi_build(
+            prefix, "example.com", thumb, account_url
+        )
+        mock_txt_get.return_value = [
+            f"authority.example; accounturi={account_url}",
+            f"authority.example; accounturi={hashed}",
+        ]
+        context = ChallengeContext(
+            challenge_name="test",
+            token="token",
+            jwk_thumbprint=thumb,
+            authorization_type="dns",
+            authorization_value="example.com",
+            options={
+                "accounturi": account_url,
+                "issuer_domain_names": ["authority.example"],
+                "account_hash_prefix": prefix,
+                "draft01_fallback": True,
+            },
+        )
+        result = self.validator.perform_validation(context)
+        self.assertTrue(result.success)
+        self.assertEqual(result.details.get("accounturi_mode"), "hashed")
+
+    @patch("acme2certifier.acme_srv.helper.uts_now", return_value=1700000000)
+    @patch("acme2certifier.acme_srv.helper.txt_get")
+    def test_156_perform_validation_issuer_case_sensitive(self, mock_txt_get, _):
+        """Issuer match uses Simple String Comparison (no case-fold)."""
+        mock_txt_get.return_value = [
+            "Authority.Example; accounturi=https://ca.example/acme/acct/abc"
+        ]
+        context = ChallengeContext(
+            challenge_name="test",
+            token="token",
+            jwk_thumbprint="thumb",
+            authorization_type="dns",
+            authorization_value="example.com",
+            options={
+                "accounturi": "https://ca.example/acme/acct/abc",
+                "issuer_domain_names": ["authority.example"],
+                "draft01_fallback": True,
+            },
+        )
+        result = self.validator.perform_validation(context)
+        self.assertFalse(result.success)
+        self.assertIn("unauthorized", result.error_message)
 
 
 class TestTlsAlpnFirstResolvedIp(unittest.TestCase):

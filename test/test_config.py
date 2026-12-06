@@ -1587,7 +1587,17 @@ class TestConfig(unittest.TestCase):
         cfg = config_dnspersist_load(self.logger, parser)
         assert cfg['dns_persist_01_support'] is False
 
-    def test_707_dns_persist_issuer_resolve_disabled_noop(self) -> None:
+    def test_707_dns_persist_draft01_fallback_default_and_override(self) -> None:
+        parser = configparser.ConfigParser()
+        parser['Challenge'] = {'dns_persist_01_support': 'True'}
+        parser['Directory'] = {'caaidentities': '["ca.example"]'}
+        cfg = config_dnspersist_load(self.logger, parser)
+        assert cfg['dns_persist_draft01_fallback'] is True
+        parser['Challenge']['dns_persist_draft01_fallback'] = 'False'
+        cfg = config_dnspersist_load(self.logger, parser)
+        assert cfg['dns_persist_draft01_fallback'] is False
+
+    def test_708_dns_persist_issuer_resolve_disabled_noop(self) -> None:
         names, support = dns_persist_issuer_domain_names_resolve(
             self.logger,
             dns_persist_01_support=False,
@@ -1597,7 +1607,7 @@ class TestConfig(unittest.TestCase):
         assert support is False
         assert names == []
 
-    def test_708_dns_persist_issuer_resolve_neither_disables(self) -> None:
+    def test_709_dns_persist_issuer_resolve_neither_disables(self) -> None:
         names, support = dns_persist_issuer_domain_names_resolve(
             self.logger,
             dns_persist_01_support=True,
@@ -1607,7 +1617,7 @@ class TestConfig(unittest.TestCase):
         assert support is False
         assert names == []
 
-    def test_709_dns_persist_issuer_resolve_derive_and_subset(self) -> None:
+    def test_710_dns_persist_issuer_resolve_derive_and_subset(self) -> None:
         names, support = dns_persist_issuer_domain_names_resolve(
             self.logger,
             dns_persist_01_support=True,
@@ -1650,7 +1660,7 @@ class TestConfig(unittest.TestCase):
         assert support is False
         assert names == []
 
-    def test_710_domain_identity_normalize_branches(self) -> None:
+    def test_711_domain_identity_normalize_branches(self) -> None:
         name, err = _domain_identity_name_entry_normalize(None, 'f')
         assert name is None and err
         name, err = _domain_identity_name_entry_normalize('  ', 'f')

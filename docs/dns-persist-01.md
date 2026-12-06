@@ -66,13 +66,34 @@ Surrounding whitespace and `/` on the segment are stripped. Values that look lik
 
 ## Challenge object
 
-Pending `dns-persist-01` challenges use the same resolved `issuerDomainNames` list as directory `meta` (not raw `caaidentities`). The challenge JSON currently emits a **compat-on** shape for both draft generations:
+Pending `dns-persist-01` challenges use the same resolved `issuerDomainNames` list as directory `meta` (not raw `caaidentities`).
+
+`[Challenge] dns_persist_draft01_fallback` (default `True`) gates both validation and challenge JSON:
+
+**Compat on (`True`):**
 
 - `issuerDomainNames` — camelCase (draft-03)
 - `issuer-domain-names` — kebab-case (draft-01), same list
 - `accounturi` — plaintext ACME account URL (draft-01 clients)
 
-Gating that shape behind `dns_persist_draft01_fallback` (compat-off = camelCase only) is planned for a later phase.
+**Compat off (`False`):**
+
+- `issuerDomainNames` only (no kebab, no challenge `accounturi`)
+
+## Validation order
+
+At `_validation-persist.<R>`, the CA:
+
+1. Tries **draft-03 hashed** `accounturi` values first (`{accountHashPrefix}sha-256/<digest>`).
+2. If no hash match and `dns_persist_draft01_fallback` is `True`, accepts **draft-01 plaintext** account URL.
+3. If fallback is `False`, plaintext TXT values are ignored.
+
+The digest is `SHA-256(length_of_domain ‖ domain_name ‖ key ‖ account_URL)` with `domain_name` = `R` or `*` (opt-out). Issuer match uses Simple String Comparison (no case-fold).
+
+```config
+[Challenge]
+dns_persist_draft01_fallback: True
+```
 
 ## Wildcard Policy Control
 
