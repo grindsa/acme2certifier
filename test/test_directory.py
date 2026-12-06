@@ -846,7 +846,6 @@ class TestDirectory(unittest.TestCase):
                 "acme2certifier.acme_srv.directory.config_dnspersist_load",
                 return_value={
                     "dns_persist_01_support": True,
-                    "dns_persist_account_hash_prefix": "account-hash",
                     "issuer_domain_names": ["issuer.example"],
                 },
             ),
@@ -859,34 +858,28 @@ class TestDirectory(unittest.TestCase):
             )
             mock_resolve.assert_called_once()
 
-    def test_069_build_meta_account_hash_prefix_default(self):
+    def test_069_build_meta_issuer_domain_names_without_account_hash_prefix(self):
+        """draft-04: issuerDomainNames present; accountHashPrefix absent."""
         self.directory.server_name = "https://acme.example"
         self.directory.config.url_prefix = ""
         self.directory.config.dns_persist_01_support = True
-        self.directory.config.dns_persist_account_hash_prefix = "account-hash"
         self.directory.config.issuer_domain_names = ["issuer.example"]
         meta = self.directory._build_meta_information()
-        self.assertEqual(
-            meta["accountHashPrefix"],
-            "https://acme.example/acme/account-hash/",
-        )
         self.assertEqual(meta["issuerDomainNames"], ["issuer.example"])
+        self.assertNotIn("accountHashPrefix", meta)
 
-    def test_070_build_meta_account_hash_prefix_with_url_prefix(self):
+    def test_070_build_meta_issuer_with_url_prefix_still_omits_hash_prefix(self):
         self.directory.server_name = "https://acme.example"
         self.directory.config.url_prefix = "/foo"
         self.directory.config.dns_persist_01_support = True
-        self.directory.config.dns_persist_account_hash_prefix = "acct-hash"
+        self.directory.config.issuer_domain_names = ["issuer.example"]
         meta = self.directory._build_meta_information()
-        self.assertEqual(
-            meta["accountHashPrefix"],
-            "https://acme.example/foo/acme/acct-hash/",
-        )
+        self.assertEqual(meta["issuerDomainNames"], ["issuer.example"])
+        self.assertNotIn("accountHashPrefix", meta)
 
     def test_071_build_meta_omits_persist_fields_when_disabled(self):
         self.directory.server_name = "https://acme.example"
         self.directory.config.dns_persist_01_support = False
-        self.directory.config.dns_persist_account_hash_prefix = "account-hash"
         self.directory.config.issuer_domain_names = ["issuer.example"]
         meta = self.directory._build_meta_information()
         self.assertNotIn("accountHashPrefix", meta)

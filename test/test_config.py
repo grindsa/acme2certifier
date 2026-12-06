@@ -25,7 +25,6 @@ from acme2certifier.acme_srv.helpers.config import (
     _config_dnspersist_issuer_apply,
     _config_path_resolve,
     _config_str_list_load,
-    _dns_persist_account_hash_prefix_normalize,
     _domain_identity_name_entry_normalize,
     client_parameter_validate,
     config_allowed_domainlist_load,
@@ -1332,49 +1331,13 @@ class TestConfig(unittest.TestCase):
         cahandler_empty = self.FakeDBStore()
         assert [] == header_value_allowlist_resolve(self.logger, cahandler_empty)
 
-    def test_686_dns_persist_account_hash_prefix_normalize_ok(self) -> None:
-        """Surrounding whitespace and slashes are stripped, not rejected."""
-        cases = [
-            ("account-hash", "account-hash"),
-            ("/account-hash/", "account-hash"),
-            ("/leading", "leading"),
-            ("  acct-hash  ", "acct-hash"),
-        ]
-        for raw, expected in cases:
-            with self.subTest(raw=raw):
-                segment, err = _dns_persist_account_hash_prefix_normalize(raw)
-                self.assertIsNone(err)
-                self.assertEqual(segment, expected)
-
-    def test_687_dns_persist_account_hash_prefix_normalize_rejects(self) -> None:
-        """Reject URL / multi-segment / junk characters."""
-        cases = [
-            "",
-            "/",
-            "https://acme.example/account-hash",
-            "foo/bar",
-            "has space",
-            "bad?query",
-            "user@host",
-        ]
-        for raw in cases:
-            with self.subTest(raw=raw):
-                segment, err = _dns_persist_account_hash_prefix_normalize(raw)
-                self.assertIsNone(segment)
-                self.assertIsNotNone(err)
-
-    def test_688_config_dnspersist_load_invalid_prefix_disables(self) -> None:
+    def test_686_config_dnspersist_load_without_prefix_key(self) -> None:
+        """dns-persist load has no accountHashPrefix config key (draft-04)."""
         parser = configparser.ConfigParser()
-        parser['Challenge'] = {'dns_persist_01_support': 'True', 'dns_persist_account_hash_prefix': 'https://evil.example/hash'}
-        cfg = config_dnspersist_load(self.logger, parser)
-        assert cfg['dns_persist_01_support'] is False
-
-    def test_689_config_dnspersist_load_normalizes_prefix(self) -> None:
-        parser = configparser.ConfigParser()
-        parser['Challenge'] = {'dns_persist_01_support': 'True', 'dns_persist_account_hash_prefix': '/acct-hash/'}
+        parser['Challenge'] = {'dns_persist_01_support': 'True'}
         cfg = config_dnspersist_load(self.logger, parser)
         assert cfg['dns_persist_01_support'] is True
-        assert cfg['dns_persist_account_hash_prefix'] == 'acct-hash'
+        assert 'dns_persist_account_hash_prefix' not in cfg
 
     def test_690_cert_chain_fingerprint_normalize(self) -> None:
         assert _cert_chain_fingerprint_normalize('AB:CD ef:12') == 'abcdef12'
@@ -1552,10 +1515,6 @@ class TestConfig(unittest.TestCase):
             assert cahandler_lookup(self.logger, cert_raw='AAAA') == 'openssl'
             store.certificates_search.assert_called_with('cert_raw', 'recoded', ['id', 'order_id', 'order__cahandler'])
             assert cahandler_lookup(self.logger, csr='csr-pem') == 'openssl'
-
-    def test_705_dns_persist_prefix_normalize_none(self) -> None:
-        segment, err = _dns_persist_account_hash_prefix_normalize(None)
-        assert segment is None and err is not None
 
     def test_706_config_dnspersist_issuer_and_load_branches(self) -> None:
         cfg: dict[str, Any] = {'dns_persist_01_support': True, 'issuer_domain_names': []}

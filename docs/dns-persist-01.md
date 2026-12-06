@@ -9,7 +9,7 @@
 
 This ACME server supports the experimental `dns-persist-01` challenge type, as described in the IETF draft:
 
-- [draft-ietf-acme-dns-persist](https://datatracker.ietf.org/doc/draft-ietf-acme-dns-persist/)
+- [draft-ietf-acme-dns-persist](https://datatracker.ietf.org/doc/draft-ietf-acme-dns-persist/) (target: **draft-04**, with optional draft-01 plaintext fallback)
 
 The feature is **not part of the official ACME RFC** and is subject to change as the draft evolves. It is disabled by default and must be explicitly enabled in the configuration.
 
@@ -25,7 +25,6 @@ dns_persist_01_support: True
 With persist enabled, `GET /directory` advertises under `meta`:
 
 - `issuerDomainNames` — names clients put in persistent TXT `issuer` fields
-- `accountHashPrefix` — absolute URI prefix for draft-03 hashed `accounturi` values
 
 ### issuerDomainNames
 
@@ -44,26 +43,6 @@ Rules when `dns_persist_01_support` is `True`:
 - If both are set, every `issuer_domain_names` entry must be in `caaidentities` (same normalization: lowercase A-label, no trailing dot).
 - `issuer_domain_names` is capped at 10 entries.
 
-### accountHashPrefix
-
-Optional path **segment** only (default `account-hash`). Do not put a host or full URL here — those come from `DEFAULT.server_name` and `Directory.url_prefix`.
-
-```config
-[Challenge]
-dns_persist_account_hash_prefix: account-hash
-```
-
-The advertised value is always:
-
-`{server_name}{url_prefix}/acme/{segment}/`
-
-Examples:
-
-- empty `url_prefix` → `https://acme.example/acme/account-hash/`
-- `url_prefix=/foo` → `https://acme.example/foo/acme/account-hash/`
-
-Surrounding whitespace and `/` on the segment are stripped. Values that look like a URL (`://`), contain extra path segments, or include `?` `#` `@` / spaces disable dns-persist with an error log. This prefix is a comparison namespace for hashed account URIs; the CA need not serve it over HTTP.
-
 ## Challenge object
 
 Pending `dns-persist-01` challenges use the same resolved `issuerDomainNames` list as directory `meta` (not raw `caaidentities`).
@@ -72,7 +51,7 @@ Pending `dns-persist-01` challenges use the same resolved `issuerDomainNames` li
 
 **Compat on (`True`):**
 
-- `issuerDomainNames` — camelCase (draft-03)
+- `issuerDomainNames` — camelCase (draft-04 / modern clients)
 - `issuer-domain-names` — kebab-case (draft-01), same list
 - `accounturi` — plaintext ACME account URL (draft-01 clients)
 
@@ -84,11 +63,24 @@ Pending `dns-persist-01` challenges use the same resolved `issuerDomainNames` li
 
 At `_validation-persist.<R>`, the CA:
 
-1. Tries **draft-03 hashed** `accounturi` values first (`{accountHashPrefix}sha-256/<digest>`).
-2. If no hash match and `dns_persist_draft01_fallback` is `True`, accepts **draft-01 plaintext** account URL.
+1. Tries **draft-04 `accountdigest`** first (`accountdigest=sha-256/<digest>`).
+2. If no digest match and `dns_persist_draft01_fallback` is `True`, accepts **draft-01 plaintext** `accounturi` (exact account URL).
 3. If fallback is `False`, plaintext TXT values are ignored.
+4. draft-03 hashed URIs in `accounturi` (`{prefix}sha-256/…`) are **not** accepted.
 
 The digest is `SHA-256(length_of_domain ‖ domain_name ‖ key ‖ account_URL)` with `domain_name` = `R` or `*` (opt-out). Issuer match uses Simple String Comparison (no case-fold).
+
+Example TXT (draft-04):
+
+```text
+authority.example; accountdigest=sha-256/<unpadded-base64url-digest>
+```
+
+Example TXT (draft-01 fallback):
+
+```text
+authority.example; accounturi=https://acme.example/acme/acct/<id>
+```
 
 ```config
 [Challenge]

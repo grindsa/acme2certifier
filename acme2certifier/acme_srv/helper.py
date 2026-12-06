@@ -182,7 +182,6 @@ from .helpers.config import (
     profile_lookup,
     cahandler_lookup,
     config_dnspersist_load,
-    dns_persist_account_hash_prefix_compose,
     dns_persist_issuer_domain_names_resolve,
     domain_identity_names_normalize,
 )

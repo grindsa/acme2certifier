@@ -2,8 +2,8 @@
 DNS Persist Challenge Validator.
 
 Implements validation logic for dns-persist-01 challenges according to
-draft-ietf-acme-dns-persist (-03 hashed accounturi with optional -01 plaintext
-fallback).
+draft-ietf-acme-dns-persist-04 (``accountdigest``) with optional draft-01
+plaintext ``accounturi`` fallback.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from .base import ChallengeValidator, ChallengeContext, ValidationResult
 _HASH_ALG_SHA256 = "sha-256"
 
 
-def dns_persist_hashed_accounturi_digest(
+def dns_persist_account_digest(
     domain_name: str,
     key_thumbprint: str,
     account_url: str,
@@ -36,62 +36,44 @@ def dns_persist_hashed_accounturi_digest(
     return hashlib.sha256(preimage).digest()
 
 
-def dns_persist_hashed_accounturi_build(
-    account_hash_prefix: str,
+def dns_persist_accountdigest_build(
     domain_name: str,
     key_thumbprint: str,
     account_url: str,
     *,
     hash_alg: str = _HASH_ALG_SHA256,
 ) -> str:
-    """Build ``{prefix}{hash_alg}/{unpadded_b64url(digest)}`` hashed accounturi."""
-    digest = dns_persist_hashed_accounturi_digest(
-        domain_name, key_thumbprint, account_url
-    )
+    """Build ``{hash_alg}/{unpadded_b64url(digest)}`` for TXT ``accountdigest``."""
+    digest = dns_persist_account_digest(domain_name, key_thumbprint, account_url)
     digest_b64 = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
-    return f"{account_hash_prefix}{hash_alg}/{digest_b64}"
+    return f"{hash_alg}/{digest_b64}"
 
 
-def dns_persist_expected_hashed_accounturis(
-    account_hash_prefix: str,
+def dns_persist_expected_accountdigests(
     domain_r: str,
     key_thumbprint: str,
     account_url: str,
 ) -> Set[str]:
-    """Expected hashed URIs for domain ``R`` and the ``*`` opt-out form."""
+    """Expected ``accountdigest`` values for domain ``R`` and the ``*`` opt-out."""
     return {
-        dns_persist_hashed_accounturi_build(
-            account_hash_prefix, domain_r, key_thumbprint, account_url
-        ),
-        dns_persist_hashed_accounturi_build(
-            account_hash_prefix, "*", key_thumbprint, account_url
-        ),
+        dns_persist_accountdigest_build(domain_r, key_thumbprint, account_url),
+        dns_persist_accountdigest_build("*", key_thumbprint, account_url),
     }
 
 
-def dns_persist_accounturi_classify(
-    accounturi: str,
-    account_hash_prefix: Optional[str],
-) -> Tuple[str, Optional[str]]:
-    """Classify TXT accounturi.
+def dns_persist_accountdigest_validate(value: str) -> Tuple[str, Optional[str]]:
+    """Validate TXT ``accountdigest`` value.
 
-    Returns ``(kind, detail)`` where kind is ``hashed``, ``plaintext``, or
-    ``malformed_hash`` (prefix match but unsupported/invalid hash form).
+    Returns ``(kind, detail)`` where kind is ``digest`` or ``malformed_digest``.
     """
-    if not accounturi:
-        return "plaintext", None
-    if not account_hash_prefix or not accounturi.startswith(account_hash_prefix):
-        return "plaintext", None
-
-    remainder = accounturi[len(account_hash_prefix) :]
-    if "/" not in remainder:
-        return "malformed_hash", "missing hash-alg separator"
-    hash_alg, digest = remainder.split("/", 1)
+    if not value or "/" not in value:
+        return "malformed_digest", "missing hash-alg separator"
+    hash_alg, digest = value.split("/", 1)
     if hash_alg != _HASH_ALG_SHA256:
-        return "malformed_hash", f"unsupported hash-alg: {hash_alg}"
+        return "malformed_digest", f"unsupported hash-alg: {hash_alg}"
     if not digest or "=" in digest or any(c in digest for c in " \t\r\n"):
-        return "malformed_hash", "invalid digest"
-    return "hashed", hash_alg
+        return "malformed_digest", "invalid digest"
+    return "digest", hash_alg
 
 
 class DnsPersistChallengeValidator(ChallengeValidator):
@@ -138,7 +120,6 @@ class DnsPersistChallengeValidator(ChallengeValidator):
 
         options = context.options or {}
         accounturi = options.get("accounturi")
-        account_hash_prefix = options.get("account_hash_prefix")
         draft01_fallback = bool(options.get("draft01_fallback", True))
         allowed_issuers = self._allowed_issuer_names(context)
         allow_policy_wildcard = bool(options.get("allow_policy_wildcard", False))
@@ -158,14 +139,9 @@ class DnsPersistChallengeValidator(ChallengeValidator):
             )
         dns_record_name = f"{self._DNS_RECORD_LABEL}.{fqdn}"
 
-        expected_hashes: Set[str] = set()
-        if (
-            account_hash_prefix
-            and context.jwk_thumbprint
-            and accounturi
-        ):
-            expected_hashes = dns_persist_expected_hashed_accounturis(
-                account_hash_prefix,
+        expected_digests: Set[str] = set()
+        if context.jwk_thumbprint and accounturi:
+            expected_digests = dns_persist_expected_accountdigests(
                 fqdn,
                 context.jwk_thumbprint,
                 accounturi,
@@ -173,7 +149,7 @@ class DnsPersistChallengeValidator(ChallengeValidator):
 
         txt_records = txt_get(self.logger, dns_record_name, context.dns_servers)
 
-        hashed_candidates: List[Dict[str, Any]] = []
+        digest_candidates: List[Dict[str, Any]] = []
         plaintext_candidates: List[Dict[str, Any]] = []
         malformed_any = False
 
@@ -184,27 +160,26 @@ class DnsPersistChallengeValidator(ChallengeValidator):
                 wildcard_request,
                 allow_policy_wildcard,
                 uts_now,
-                account_hash_prefix,
             )
             malformed_any = malformed_any or record_malformed
             if not candidate:
                 continue
-            if candidate["kind"] == "hashed":
-                hashed_candidates.append(candidate)
+            if candidate["kind"] == "digest":
+                digest_candidates.append(candidate)
             else:
                 plaintext_candidates.append(candidate)
 
-        for candidate in hashed_candidates:
-            found = candidate["accounturi"]
-            if found in expected_hashes:
+        for candidate in digest_candidates:
+            found = candidate["accountdigest"]
+            if found in expected_digests:
                 return ValidationResult(
                     success=True,
                     invalid=False,
                     details={
                         "dns_record": dns_record_name,
                         "matched_issuer": candidate["issuer"],
-                        "matched_accounturi": found,
-                        "accounturi_mode": "hashed",
+                        "matched_accountdigest": found,
+                        "accounturi_mode": "digest",
                     },
                 )
 
@@ -292,7 +267,6 @@ class DnsPersistChallengeValidator(ChallengeValidator):
         wildcard_request: bool,
         allow_policy_wildcard: bool,
         uts_now,
-        account_hash_prefix: Optional[str],
     ) -> Tuple[Optional[Dict[str, Any]], bool]:
         """Parse/gate one TXT RR; return candidate dict or malformed flag."""
         self.logger.debug(
@@ -306,7 +280,7 @@ class DnsPersistChallengeValidator(ChallengeValidator):
             )
             return None, True
 
-        # Draft-03: Simple String Comparison (no case-fold) on parsed issuer.
+        # Draft-04: Simple String Comparison (no case-fold) on parsed issuer.
         issuer = parsed.get("issuer_domain_name", "")
         if issuer not in allowed_issuers:
             self.logger.warning(
@@ -317,24 +291,33 @@ class DnsPersistChallengeValidator(ChallengeValidator):
             return None, False
 
         params = parsed.get("params", {})
-        if "accounturi" not in params:
+        has_digest = "accountdigest" in params
+        has_accounturi = "accounturi" in params
+        if not has_digest and not has_accounturi:
             self.logger.warning(
-                "dns-persist-01 missing accounturi: record=%s",
+                "dns-persist-01 missing accountdigest/accounturi: record=%s",
                 record,
             )
             return None, True
 
-        found_accounturi = params["accounturi"]
-        kind, detail = dns_persist_accounturi_classify(
-            found_accounturi, account_hash_prefix
-        )
-        if kind == "malformed_hash":
-            self.logger.warning(
-                "dns-persist-01 hashed accounturi malformed: record=%s detail=%s",
-                record,
-                detail,
-            )
-            return None, True
+        kind = "plaintext"
+        accountdigest_value: Optional[str] = None
+        accounturi_value: Optional[str] = None
+
+        if has_digest:
+            kind, detail = dns_persist_accountdigest_validate(params["accountdigest"])
+            if kind == "malformed_digest":
+                self.logger.warning(
+                    "dns-persist-01 accountdigest malformed: record=%s detail=%s",
+                    record,
+                    detail,
+                )
+                return None, True
+            accountdigest_value = params["accountdigest"]
+        else:
+            # Plaintext draft-01 path only. Hashed draft-03 accounturi forms are
+            # not accepted as digests; they only succeed via exact URL match.
+            accounturi_value = params["accounturi"]
 
         persist_until = params.get("persistuntil")
         if persist_until and not re.fullmatch(r"\d+", persist_until):
@@ -368,8 +351,9 @@ class DnsPersistChallengeValidator(ChallengeValidator):
         return (
             {
                 "issuer": issuer,
-                "accounturi": found_accounturi,
                 "kind": kind,
+                "accountdigest": accountdigest_value,
+                "accounturi": accounturi_value,
             },
             False,
         )

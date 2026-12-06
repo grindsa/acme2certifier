@@ -31,7 +31,7 @@ from acme2certifier.acme_srv.challenge_validators.dns_validator import (
 )
 from acme2certifier.acme_srv.challenge_validators.dns_persist_validator import (
     DnsPersistChallengeValidator,
-    dns_persist_hashed_accounturi_build,
+    dns_persist_accountdigest_build,
 )
 from acme2certifier.acme_srv.challenge_validators.tls_alpn_validator import (
     TlsAlpnChallengeValidator,
@@ -3223,7 +3223,6 @@ class TestDnsPersistChallengeValidator(unittest.TestCase):
                 wildcard_request=False,
                 allow_policy_wildcard=False,
                 uts_now=lambda: 1700000000,
-                account_hash_prefix=None,
             )
 
         self.assertIsNone(candidate)
@@ -3250,7 +3249,6 @@ class TestDnsPersistChallengeValidator(unittest.TestCase):
                 wildcard_request=False,
                 allow_policy_wildcard=False,
                 uts_now=lambda: 1700000000,
-                account_hash_prefix=None,
             )
 
         self.assertIsNone(candidate)
@@ -3261,8 +3259,8 @@ class TestDnsPersistChallengeValidator(unittest.TestCase):
             {"authority.example"},
         )
 
-    def test_139_prepare_candidate_missing_accounturi_param_returns_malformed(self):
-        """Missing accounturi parameter should return (None, True)."""
+    def test_139_prepare_candidate_missing_account_params_returns_malformed(self):
+        """Missing accountdigest and accounturi should return (None, True)."""
         with patch.object(
             self.validator,
             "_parse_issue_value",
@@ -3278,13 +3276,12 @@ class TestDnsPersistChallengeValidator(unittest.TestCase):
                 wildcard_request=False,
                 allow_policy_wildcard=False,
                 uts_now=lambda: 1700000000,
-                account_hash_prefix=None,
             )
 
         self.assertIsNone(candidate)
         self.assertTrue(record_malformed)
         self.logger.warning.assert_any_call(
-            "dns-persist-01 missing accounturi: record=%s",
+            "dns-persist-01 missing accountdigest/accounturi: record=%s",
             "authority.example",
         )
 
@@ -3430,18 +3427,15 @@ class TestDnsPersistChallengeValidator(unittest.TestCase):
 
     @patch("acme2certifier.acme_srv.helper.uts_now", return_value=1700000000)
     @patch("acme2certifier.acme_srv.helper.txt_get")
-    def test_152_perform_validation_hashed_accounturi_success(
+    def test_152_perform_validation_accountdigest_success(
         self, mock_txt_get, _mock_uts_now
     ):
-        """Hashed -03 accounturi validates when digest matches."""
-        prefix = "https://ca.example/acme/account-hash/"
+        """draft-04 accountdigest validates when digest matches."""
         thumb = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"
         account_url = "https://ca.example/acme/acct/abc"
-        hashed = dns_persist_hashed_accounturi_build(
-            prefix, "example.com", thumb, account_url
-        )
+        digest = dns_persist_accountdigest_build("example.com", thumb, account_url)
         mock_txt_get.return_value = [
-            f"authority.example; accounturi={hashed}"
+            f"authority.example; accountdigest={digest}"
         ]
         context = ChallengeContext(
             challenge_name="test",
@@ -3452,28 +3446,24 @@ class TestDnsPersistChallengeValidator(unittest.TestCase):
             options={
                 "accounturi": account_url,
                 "issuer_domain_names": ["authority.example"],
-                "account_hash_prefix": prefix,
                 "draft01_fallback": False,
             },
         )
         result = self.validator.perform_validation(context)
         self.assertTrue(result.success)
-        self.assertEqual(result.details.get("accounturi_mode"), "hashed")
+        self.assertEqual(result.details.get("accounturi_mode"), "digest")
 
     @patch("acme2certifier.acme_srv.helper.uts_now", return_value=1700000000)
     @patch("acme2certifier.acme_srv.helper.txt_get")
     def test_153_perform_validation_star_domain_opt_out_success(
         self, mock_txt_get, _mock_uts_now
     ):
-        """Hashed URI with domain_name=* is accepted."""
-        prefix = "https://ca.example/acme/account-hash/"
+        """accountdigest with domain_name=* is accepted."""
         thumb = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"
         account_url = "https://ca.example/acme/acct/abc"
-        hashed = dns_persist_hashed_accounturi_build(
-            prefix, "*", thumb, account_url
-        )
+        digest = dns_persist_accountdigest_build("*", thumb, account_url)
         mock_txt_get.return_value = [
-            f"authority.example; accounturi={hashed}"
+            f"authority.example; accountdigest={digest}"
         ]
         context = ChallengeContext(
             challenge_name="test",
@@ -3484,7 +3474,6 @@ class TestDnsPersistChallengeValidator(unittest.TestCase):
             options={
                 "accounturi": account_url,
                 "issuer_domain_names": ["authority.example"],
-                "account_hash_prefix": prefix,
                 "draft01_fallback": False,
             },
         )
@@ -3509,7 +3498,6 @@ class TestDnsPersistChallengeValidator(unittest.TestCase):
             options={
                 "accounturi": "https://ca.example/acme/acct/abc",
                 "issuer_domain_names": ["authority.example"],
-                "account_hash_prefix": "https://ca.example/acme/account-hash/",
                 "draft01_fallback": False,
             },
         )
@@ -3519,19 +3507,16 @@ class TestDnsPersistChallengeValidator(unittest.TestCase):
 
     @patch("acme2certifier.acme_srv.helper.uts_now", return_value=1700000000)
     @patch("acme2certifier.acme_srv.helper.txt_get")
-    def test_155_perform_validation_prefers_hash_over_plaintext(
+    def test_155_perform_validation_prefers_digest_over_plaintext(
         self, mock_txt_get, _mock_uts_now
     ):
-        """When both TXT forms exist, hashed match is preferred."""
-        prefix = "https://ca.example/acme/account-hash/"
+        """When both TXT forms exist, accountdigest match is preferred."""
         thumb = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"
         account_url = "https://ca.example/acme/acct/abc"
-        hashed = dns_persist_hashed_accounturi_build(
-            prefix, "example.com", thumb, account_url
-        )
+        digest = dns_persist_accountdigest_build("example.com", thumb, account_url)
         mock_txt_get.return_value = [
             f"authority.example; accounturi={account_url}",
-            f"authority.example; accounturi={hashed}",
+            f"authority.example; accountdigest={digest}",
         ]
         context = ChallengeContext(
             challenge_name="test",
@@ -3542,13 +3527,12 @@ class TestDnsPersistChallengeValidator(unittest.TestCase):
             options={
                 "accounturi": account_url,
                 "issuer_domain_names": ["authority.example"],
-                "account_hash_prefix": prefix,
                 "draft01_fallback": True,
             },
         )
         result = self.validator.perform_validation(context)
         self.assertTrue(result.success)
-        self.assertEqual(result.details.get("accounturi_mode"), "hashed")
+        self.assertEqual(result.details.get("accounturi_mode"), "digest")
 
     @patch("acme2certifier.acme_srv.helper.uts_now", return_value=1700000000)
     @patch("acme2certifier.acme_srv.helper.txt_get")
@@ -3565,6 +3549,35 @@ class TestDnsPersistChallengeValidator(unittest.TestCase):
             authorization_value="example.com",
             options={
                 "accounturi": "https://ca.example/acme/acct/abc",
+                "issuer_domain_names": ["authority.example"],
+                "draft01_fallback": True,
+            },
+        )
+        result = self.validator.perform_validation(context)
+        self.assertFalse(result.success)
+        self.assertIn("unauthorized", result.error_message)
+
+    @patch("acme2certifier.acme_srv.helper.uts_now", return_value=1700000000)
+    @patch("acme2certifier.acme_srv.helper.txt_get")
+    def test_157_perform_validation_draft03_hashed_accounturi_fails(
+        self, mock_txt_get, _mock_uts_now
+    ):
+        """draft-03 hashed accounturi is not accepted as a digest path."""
+        thumb = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"
+        account_url = "https://ca.example/acme/acct/abc"
+        digest = dns_persist_accountdigest_build("example.com", thumb, account_url)
+        hashed_uri = f"https://ca.example/acme/account-hash/{digest}"
+        mock_txt_get.return_value = [
+            f"authority.example; accounturi={hashed_uri}"
+        ]
+        context = ChallengeContext(
+            challenge_name="test",
+            token="token",
+            jwk_thumbprint=thumb,
+            authorization_type="dns",
+            authorization_value="example.com",
+            options={
+                "accounturi": account_url,
                 "issuer_domain_names": ["authority.example"],
                 "draft01_fallback": True,
             },

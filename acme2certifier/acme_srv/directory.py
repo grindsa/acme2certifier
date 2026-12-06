@@ -41,7 +41,6 @@ class DirectoryConfig:
     caaidentities: List[str] = field(default_factory=list)
     issuer_domain_names: List[str] = field(default_factory=list)
     dns_persist_01_support: bool = False
-    dns_persist_account_hash_prefix: Optional[str] = 'account-hash'
     profiles: Dict = field(default_factory=dict)
     eab: bool = False
     eab_strict_mode: bool = True
@@ -154,9 +153,6 @@ class Directory:
         if tmp_config:
             self.config.dns_persist_01_support = tmp_config.get(
                 "dns_persist_01_support", False
-            )
-            self.config.dns_persist_account_hash_prefix = tmp_config.get(
-                "dns_persist_account_hash_prefix", "account-hash"
             )
             self.config.issuer_domain_names = tmp_config.get("issuer_domain_names", [])
             self._resolve_issuer_domain_names()
@@ -372,15 +368,6 @@ class Directory:
             meta_dic["caaIdentities"] = self.config.caaidentities
         if self.config.issuer_domain_names and self.config.dns_persist_01_support:
             meta_dic["issuerDomainNames"] = self.config.issuer_domain_names
-        if (
-            self.config.dns_persist_01_support
-            and self.config.dns_persist_account_hash_prefix
-        ):
-            # Comparison namespace only; path aligned with other /acme/ URLs.
-            meta_dic["accountHashPrefix"] = (
-                f"{self.server_name}{self.config.url_prefix}/acme/"
-                f"{self.config.dns_persist_account_hash_prefix}/"
-            )
 
         if self.config.profiles:
             meta_dic["profiles"] = self.config.profiles

@@ -1862,65 +1862,6 @@ def config_dryrun_load(logger: logging.Logger, config_dic: Any):
     return dryrun, dryrun_profilename
 
 
-def _dns_persist_account_hash_prefix_normalize(
-    raw: Any,
-) -> Tuple[Optional[str], Optional[str]]:
-    """Normalize dns-persist accountHashPrefix config to a single path segment."""
-    if raw is None:
-        return None, "dns_persist_account_hash_prefix must be a string"
-    # Cosmetic only — do not invent a segment from a hostful URL.
-    segment = str(raw).strip().strip("/")
-    if not segment:
-        return None, "dns_persist_account_hash_prefix must not be empty"
-    if "://" in segment:
-        return (
-            None,
-            "dns_persist_account_hash_prefix must be a path segment, not a URL",
-        )
-    if "/" in segment:
-        return (
-            None,
-            "dns_persist_account_hash_prefix must be a single path segment "
-            "(no '/')",
-        )
-    if any(ch in segment for ch in (" ", "?", "#", "@")):
-        return (
-            None,
-            f"dns_persist_account_hash_prefix contains invalid characters: "
-            f"{raw!r}",
-        )
-    return segment, None
-
-
-def dns_persist_account_hash_prefix_compose(
-    server_name: str,
-    url_prefix: str,
-    segment: str,
-) -> str:
-    """Compose absolute accountHashPrefix URI from server + url_prefix + segment."""
-    return f"{server_name}{url_prefix}/acme/{segment}/"
-
-
-def _config_dnspersist_prefix_apply(
-    logger: logging.Logger, config_dic: Any, cfg_dic: Dict[str, Any]
-) -> None:
-    """Validate/normalize account-hash segment into ``cfg_dic``."""
-    raw_prefix = config_dic["Challenge"].get(
-        "dns_persist_account_hash_prefix", "account-hash"
-    )
-    segment, prefix_err = _dns_persist_account_hash_prefix_normalize(raw_prefix)
-    if prefix_err or segment is None:
-        logger.error(
-            "Invalid dns_persist_account_hash_prefix %r: %s; "
-            "disabling dns_persist_01_support",
-            raw_prefix,
-            prefix_err,
-        )
-        cfg_dic["dns_persist_01_support"] = False
-        return
-    cfg_dic["dns_persist_account_hash_prefix"] = segment
-
-
 def _config_dnspersist_issuer_apply(
     logger: logging.Logger, config_dic: Any, cfg_dic: Dict[str, Any]
 ) -> None:
@@ -1964,7 +1905,6 @@ def config_dnspersist_load(logger: logging.Logger, config_dic: Any):
 
     cfg_dic: Dict[str, Any] = {
         "dns_persist_01_support": False,
-        "dns_persist_account_hash_prefix": "account-hash",
         "dns_persist_allow_policy_wildcard": False,
         "dns_persist_draft01_fallback": True,
         "issuer_domain_names": [],
@@ -1979,7 +1919,6 @@ def config_dnspersist_load(logger: logging.Logger, config_dic: Any):
     if not cfg_dic["dns_persist_01_support"]:
         return cfg_dic
 
-    _config_dnspersist_prefix_apply(logger, config_dic, cfg_dic)
     cfg_dic["dns_persist_allow_policy_wildcard"] = config_dic["Challenge"].getboolean(
         "dns_persist_allow_policy_wildcard", False
     )
