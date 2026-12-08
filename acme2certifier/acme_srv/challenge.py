@@ -214,6 +214,7 @@ class DatabaseChallengeRepository(ChallengeRepository):
                     "authorization__value",
                     "validated",
                     "validation_error",
+                    "persist_domain_r",
                 ),
             )
 
@@ -243,6 +244,7 @@ class DatabaseChallengeRepository(ChallengeRepository):
                     if "validation_error" in challenge_dic
                     else None
                 ),
+                persist_domain_r=challenge_dic.get("persist_domain_r"),
             )
         except Exception as err:
             self.logger.critical(f"{DB_ERROR_MSG}: failed to lookup challenge: %s", err)
@@ -511,6 +513,26 @@ class DatabaseChallengeRepository(ChallengeRepository):
                 f"{DB_ERROR_MSG}: failed to get authorization status: %s", err
             )
             raise DatabaseError(f"Failed to get authorization status: {err}") from err
+
+    def bind_persist_domain_r_if_unbound(
+        self, challenge_name: str, persist_domain_r: str
+    ) -> bool:
+        """Bind dns-persist domain R on first accept; True if this call stored it."""
+        self.logger.debug(
+            "DatabaseChallengeRepository.bind_persist_domain_r_if_unbound(%s, %s)",
+            challenge_name,
+            persist_domain_r,
+        )
+        try:
+            updated = self.dbstore.challenge_bind_persist_domain_r_if_unbound(
+                challenge_name, persist_domain_r
+            )
+            return updated > 0
+        except Exception as err:
+            self.logger.critical(
+                f"{DB_ERROR_MSG}: failed to bind persist_domain_r: %s", err
+            )
+            raise DatabaseError(f"Failed to bind persist_domain_r: {err}") from err
 
 
 class Challenge:
@@ -795,6 +817,12 @@ class Challenge:
             if tnauthlist_result["code"] != 200:
                 return tnauthlist_result
 
+        binding_error = self._enforce_dns_persist_domain_r_binding(
+            challenge_name, challenge_info, payload or {}
+        )
+        if binding_error:
+            return binding_error
+
         # RFC 8555 §7.1.6: only pending may start validation; invalid is final
         if challenge_info.status == "pending":
             authz_status = self.repository.get_authorization_status(
@@ -818,6 +846,69 @@ class Challenge:
 
         self.logger.debug("Challenge._handle_challenge_validation_request() ended")
         return self._create_success_response(response_dic)
+
+    def _enforce_dns_persist_domain_r_binding(
+        self,
+        challenge_name: str,
+        challenge_info: ChallengeInfo,
+        payload: Dict[str, Any],
+    ) -> Optional[Dict[str, str]]:
+        """Bind or compare dns-persist domain R; return ACME error response or None."""
+        if challenge_info.type != "dns-persist-01":
+            return None
+
+        from acme2certifier.acme_srv.challenge_validators.dns_persist_validator import (
+            _dns_persist_resolve_domain_r,
+        )
+
+        domain_r, resolve_error = _dns_persist_resolve_domain_r(
+            challenge_info.authorization_value,
+            payload,
+        )
+        if resolve_error or not domain_r:
+            detail = resolve_error or "Invalid dns-persist-01 domain binding"
+            self.logger.warning(
+                "dns-persist-01 domain R rejected: challenge=%s detail=%s",
+                challenge_name,
+                detail,
+            )
+            return self._create_error_response(
+                400,
+                self.err_msg_dic["malformed"],
+                detail,
+            )
+
+        stored = challenge_info.persist_domain_r
+        if stored is None and challenge_info.status == "pending":
+            bound = self.repository.bind_persist_domain_r_if_unbound(
+                challenge_name, domain_r
+            )
+            if bound:
+                challenge_info.persist_domain_r = domain_r
+                return None
+            refreshed = self.repository.get_challenge_by_name(challenge_name)
+            stored = refreshed.persist_domain_r if refreshed else None
+
+        if stored is None:
+            # Legacy / already in-flight before binding existed: treat as R = A.
+            stored, _legacy_err = _dns_persist_resolve_domain_r(
+                challenge_info.authorization_value,
+                {},
+            )
+
+        if stored != domain_r:
+            self.logger.warning(
+                "dns-persist-01 domain R mismatch: challenge=%s stored=%s requested=%s",
+                challenge_name,
+                stored,
+                domain_r,
+            )
+            return self._create_error_response(
+                400,
+                self.err_msg_dic["malformed"],
+                "ancestorDomain cannot be changed for this challenge attempt",
+            )
+        return None
 
     def _build_challenge_validation_response(
         self, challenge_info: ChallengeInfo, protected: Dict[str, str]

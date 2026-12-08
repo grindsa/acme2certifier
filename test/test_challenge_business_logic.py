@@ -310,6 +310,18 @@ class MockChallengeRepository:
         self.call_log.append(("get_authorization_status", authorization_name))
         return "pending"
 
+    def bind_persist_domain_r_if_unbound(self, challenge_name: str, persist_domain_r: str):
+        self.call_log.append(
+            ("bind_persist_domain_r_if_unbound", challenge_name, persist_domain_r)
+        )
+        challenge = self.get_challenge_by_name(challenge_name)
+        if challenge is None:
+            return False
+        if getattr(challenge, "persist_domain_r", None) is not None:
+            return False
+        challenge.persist_domain_r = persist_domain_r
+        return True
+
 
 class TestChallengeStateManager(unittest.TestCase):
     """Test cases for ChallengeStateManager"""

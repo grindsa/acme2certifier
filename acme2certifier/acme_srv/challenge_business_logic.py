@@ -45,6 +45,7 @@ class ChallengeInfo:
     url: str
     validated: Optional[str] = None
     validation_error: Optional[str] = None
+    persist_domain_r: Optional[str] = None
 
 
 @dataclass
@@ -134,6 +135,13 @@ class ChallengeRepository(ABC):
     @abstractmethod
     def get_authorization_status(self, authorization_name: str) -> Optional[str]:
         """Get current authorization status name."""
+        pass  # pragma: no cover
+
+    @abstractmethod
+    def bind_persist_domain_r_if_unbound(
+        self, challenge_name: str, persist_domain_r: str
+    ) -> bool:
+        """Bind dns-persist domain R on first accept; True if this call stored it."""
         pass  # pragma: no cover
 
 

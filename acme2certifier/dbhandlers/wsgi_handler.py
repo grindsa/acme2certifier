@@ -446,7 +446,7 @@ class DBstore(object):
         """)
         self.logger.debug("create challenge")
         self.cursor.execute("""
-            CREATE TABLE "challenge" ("id" integer NOT NULL PRIMARY KEY AUTOINCREMENT, "name" varchar(15) NOT NULL UNIQUE, "token" varchar(64), "authorization_id" integer NOT NULL REFERENCES "authorization" ("id"), "expires" integer, "type" varchar(15) NOT NULL, "keyauthorization" varchar(128), "source" varchar(128), "challenge_message_id" varchar(255), "status_id" integer NOT NULL REFERENCES "status" ("id"), "validated" integer DEFAULT 0, "validation_error" text, "created_at" TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL)
+            CREATE TABLE "challenge" ("id" integer NOT NULL PRIMARY KEY AUTOINCREMENT, "name" varchar(15) NOT NULL UNIQUE, "token" varchar(64), "authorization_id" integer NOT NULL REFERENCES "authorization" ("id"), "expires" integer, "type" varchar(15) NOT NULL, "keyauthorization" varchar(128), "source" varchar(128), "challenge_message_id" varchar(255), "persist_domain_r" varchar(253), "status_id" integer NOT NULL REFERENCES "status" ("id"), "validated" integer DEFAULT 0, "validation_error" text, "created_at" TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL)
         """)
         self.logger.debug("create certificate")
         self.cursor.execute("""
@@ -612,6 +612,12 @@ class DBstore(object):
             self.logger.info("alter challenge table - add challenge_message_id")
             self.cursor.execute(
                 """ALTER TABLE challenge ADD COLUMN challenge_message_id varchar(255)"""
+            )
+
+        if "persist_domain_r" not in challenges_column_list:
+            self.logger.info("alter challenge table - add persist_domain_r")
+            self.cursor.execute(
+                """ALTER TABLE challenge ADD COLUMN persist_domain_r varchar(253)"""
             )
 
     def _db_update_cliaccount(self):
@@ -1641,13 +1647,39 @@ class DBstore(object):
         if "challenge_message_id" not in data_dic:
             data_dic["challenge_message_id"] = lookup.get("challenge_message_id")
 
+        if "persist_domain_r" not in data_dic:
+            data_dic["persist_domain_r"] = lookup.get("persist_domain_r")
+
         self._db_open()
         self.cursor.execute(
-            """UPDATE challenge SET status_id = :status, keyauthorization = :keyauthorization, source = :source, challenge_message_id = :challenge_message_id, validated = :validated WHERE name = :name""",
+            """UPDATE challenge SET status_id = :status, keyauthorization = :keyauthorization, source = :source, challenge_message_id = :challenge_message_id, persist_domain_r = :persist_domain_r, validated = :validated WHERE name = :name""",
             data_dic,
         )
         self._db_close()
         self.logger.debug("DBStore.challenge_update() ended")
+
+    def challenge_bind_persist_domain_r_if_unbound(
+        self, name: str, persist_domain_r: str
+    ) -> int:
+        """Set persist_domain_r only when still unbound; return row count."""
+        self.logger.debug(
+            "DBStore.challenge_bind_persist_domain_r_if_unbound(%s, %s)",
+            name,
+            persist_domain_r,
+        )
+        self._db_open()
+        self.cursor.execute(
+            """UPDATE challenge SET persist_domain_r = :persist_domain_r
+               WHERE name = :name AND persist_domain_r IS NULL""",
+            {"name": name, "persist_domain_r": persist_domain_r},
+        )
+        updated = self.cursor.rowcount
+        self._db_close()
+        self.logger.debug(
+            "DBStore.challenge_bind_persist_domain_r_if_unbound() ended with: %s",
+            updated,
+        )
+        return updated
 
     def challenge_update_if_status(
         self, name: str, new_status: str, expected_status: str

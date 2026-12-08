@@ -109,6 +109,13 @@ Clients may POST an optional `ancestorDomain` in the dns-persist-01 challenge re
 
 Without `ancestorDomain`, behavior is unchanged (`R = A`).
 
+### Attempt binding of `R`
+
+The first accepted challenge-response POST fixes `R` for that attempt (stored as `persist_domain_r` on the challenge). While the challenge is `pending`, `processing`, `valid`, or `invalid`:
+
+- A repeated POST with the same binding (`{}` or the same `ancestorDomain`, after normalization) is idempotent.
+- A POST that adds, removes, or changes `ancestorDomain` is rejected with `malformed`.
+
 ## Just-In-Time (JIT) Validation
 
 When `dns_persist_jit_validation` is enabled in the `[Challenge]` section, the server will attempt to validate a dns-persist-01 authorization immediately at authorization creation time:
