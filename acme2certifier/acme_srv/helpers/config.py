@@ -1907,6 +1907,8 @@ def config_dnspersist_load(logger: logging.Logger, config_dic: Any):
         "dns_persist_01_support": False,
         "dns_persist_allow_policy_wildcard": False,
         "dns_persist_draft01_fallback": True,
+        "dns_persist_ancestor_public_suffix_check": False,
+        "dns_persist_public_suffixes": [],
         "issuer_domain_names": [],
     }
 
@@ -1925,10 +1927,43 @@ def config_dnspersist_load(logger: logging.Logger, config_dic: Any):
     cfg_dic["dns_persist_draft01_fallback"] = config_dic["Challenge"].getboolean(
         "dns_persist_draft01_fallback", True
     )
+    cfg_dic["dns_persist_ancestor_public_suffix_check"] = config_dic[
+        "Challenge"
+    ].getboolean("dns_persist_ancestor_public_suffix_check", False)
+    cfg_dic["dns_persist_public_suffixes"] = _config_dnspersist_public_suffixes_load(
+        logger, config_dic
+    )
     _config_dnspersist_issuer_apply(logger, config_dic, cfg_dic)
 
     logger.debug("Helper.config_dnspersist_load() ended")
     return cfg_dic
+
+
+def _config_dnspersist_public_suffixes_load(
+    logger: logging.Logger, config_dic: Any
+) -> List[str]:
+    """Load optional JSON public-suffix denylist for ancestorDomain policy."""
+    if "Challenge" not in config_dic or not config_dic["Challenge"].get(
+        "dns_persist_public_suffixes"
+    ):
+        return []
+    try:
+        loaded = json.loads(config_dic["Challenge"]["dns_persist_public_suffixes"])
+    except Exception as err_:
+        logger.warning(
+            "Failed to parse dns_persist_public_suffixes from configuration: %s",
+            err_,
+        )
+        return []
+    if not isinstance(loaded, list):
+        logger.warning("dns_persist_public_suffixes must be a JSON list")
+        return []
+    suffixes: List[str] = []
+    for entry in loaded:
+        name = str(entry).strip().rstrip(".").lower()
+        if name:
+            suffixes.append(name)
+    return suffixes
 
 
 def dns_persist_issuer_domain_names_resolve(

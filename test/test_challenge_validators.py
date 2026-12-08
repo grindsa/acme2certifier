@@ -32,6 +32,7 @@ from acme2certifier.acme_srv.challenge_validators.dns_validator import (
 from acme2certifier.acme_srv.challenge_validators.dns_persist_validator import (
     DnsPersistChallengeValidator,
     _dns_persist_accountdigest_build,
+    _dns_persist_public_suffix_blocked,
     _dns_persist_resolve_domain_r,
 )
 from acme2certifier.acme_srv.challenge_validators.tls_alpn_validator import (
@@ -3753,6 +3754,46 @@ class TestDnsPersistChallengeValidator(unittest.TestCase):
         self.assertFalse(result.success)
         self.assertIn("malformed", result.error_message)
         self.assertIn("ancestorDomain", result.error_message)
+
+    def test_167_public_suffix_blocks_tld_ancestor(self):
+        """Public-suffix denylist blocks R that is itself a public suffix."""
+        self.assertTrue(
+            _dns_persist_public_suffix_blocked(
+                "com",
+                "app.example.com",
+                {"com", "net", "org"},
+            )
+        )
+
+    def test_168_public_suffix_blocks_ancestor_of_relevant_suffix(self):
+        """R above a public suffix under A is blocked (e.g. uk above co.uk)."""
+        self.assertTrue(
+            _dns_persist_public_suffix_blocked(
+                "uk",
+                "app.example.co.uk",
+                {"co.uk", "uk"},
+            )
+        )
+
+    def test_169_public_suffix_allows_registrable_parent(self):
+        """Registrable parent under a TLD is not blocked."""
+        self.assertFalse(
+            _dns_persist_public_suffix_blocked(
+                "example.com",
+                "app.example.com",
+                {"com", "net", "org"},
+            )
+        )
+
+    def test_170_public_suffix_noop_when_empty(self):
+        """Empty denylist never blocks."""
+        self.assertFalse(
+            _dns_persist_public_suffix_blocked(
+                "com",
+                "app.example.com",
+                set(),
+            )
+        )
 
 
 class TestTlsAlpnFirstResolvedIp(unittest.TestCase):

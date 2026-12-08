@@ -91,6 +91,8 @@ class AuthorizationConfiguration:
     dns_persist_01_support: bool = False
     dns_persist_allow_policy_wildcard: bool = False
     dns_persist_draft01_fallback: bool = True
+    dns_persist_ancestor_public_suffix_check: bool = False
+    dns_persist_public_suffixes: Optional[list] = None
     dns_persist_jit_validation: bool = False
     url_prefix: str = ""
     dns_server_list: Optional[List[str]] = None
@@ -672,6 +674,12 @@ class Authorization(object):
         self.config.dns_persist_draft01_fallback = tmp_config.get(
             "dns_persist_draft01_fallback", True
         )
+        self.config.dns_persist_ancestor_public_suffix_check = tmp_config.get(
+            "dns_persist_ancestor_public_suffix_check", False
+        )
+        self.config.dns_persist_public_suffixes = tmp_config.get(
+            "dns_persist_public_suffixes", []
+        )
         self.config.caaidentities = self._load_directory_caa_identities(config_dic)
         names, support = dns_persist_issuer_domain_names_resolve(
             self.logger,
@@ -780,6 +788,26 @@ class Authorization(object):
     ) -> bool:
         """Run dns-persist JIT validation and return True on successful validation."""
         try:
+            if self.config.dns_persist_ancestor_public_suffix_check:
+                from acme2certifier.acme_srv.challenge_validators.dns_persist_validator import (
+                    _dns_persist_normalize_identifier,
+                    _dns_persist_public_suffix_blocked,
+                )
+
+                identifier_a = _dns_persist_normalize_identifier(id_value or "")
+                if _dns_persist_public_suffix_blocked(
+                    identifier_a,
+                    identifier_a,
+                    set(self.config.dns_persist_public_suffixes or []),
+                ):
+                    self.logger.warning(
+                        "JIT dns-persist-01 skipped: authz=%s host=%s "
+                        "reason=public_suffix_boundary",
+                        authz_name,
+                        id_value,
+                    )
+                    return False
+
             validator_context = self._build_jit_validation_context(
                 authz_name, token, id_value, auth_details, is_wildcard=is_wildcard
             )

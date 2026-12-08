@@ -101,6 +101,8 @@ class ChallengeConfiguration:
     dns_persist_01_support: bool = False
     dns_persist_allow_policy_wildcard: bool = False
     dns_persist_draft01_fallback: bool = True
+    dns_persist_ancestor_public_suffix_check: bool = False
+    dns_persist_public_suffixes: Optional[List[str]] = None
     dns_persist_jit_validation: bool = False
     caaidentities: Optional[List[str]] = None
     issuer_domain_names: Optional[List[str]] = None
@@ -858,6 +860,8 @@ class Challenge:
             return None
 
         from acme2certifier.acme_srv.challenge_validators.dns_persist_validator import (
+            _dns_persist_normalize_identifier,
+            _dns_persist_public_suffix_blocked,
             _dns_persist_resolve_domain_r,
         )
 
@@ -877,6 +881,28 @@ class Challenge:
                 self.err_msg_dic["malformed"],
                 detail,
             )
+
+        if self.config.dns_persist_ancestor_public_suffix_check:
+            identifier_a = _dns_persist_normalize_identifier(
+                challenge_info.authorization_value
+            )
+            if _dns_persist_public_suffix_blocked(
+                domain_r,
+                identifier_a,
+                set(self.config.dns_persist_public_suffixes or []),
+            ):
+                self.logger.warning(
+                    "dns-persist-01 public-suffix policy rejected: challenge=%s "
+                    "domain_r=%s identifier_a=%s",
+                    challenge_name,
+                    domain_r,
+                    identifier_a,
+                )
+                return self._create_error_response(
+                    403,
+                    self.err_msg_dic["unauthorized"],
+                    "ancestorDomain / validation domain crosses a public-suffix boundary",
+                )
 
         stored = challenge_info.persist_domain_r
         if stored is None and challenge_info.status == "pending":
@@ -1127,6 +1153,12 @@ class Challenge:
         )
         self.config.dns_persist_draft01_fallback = tmp_config.get(
             "dns_persist_draft01_fallback", True
+        )
+        self.config.dns_persist_ancestor_public_suffix_check = tmp_config.get(
+            "dns_persist_ancestor_public_suffix_check", False
+        )
+        self.config.dns_persist_public_suffixes = tmp_config.get(
+            "dns_persist_public_suffixes", []
         )
         self.config.dns_persist_jit_validation = config_dic.getboolean(
             "Challenge", "dns_persist_jit_validation", fallback=False

@@ -103,6 +103,49 @@ def _dns_persist_is_proper_ancestor(ancestor: str, child: str) -> bool:
     return child.endswith("." + ancestor)
 
 
+def _dns_persist_normalize_identifier(authorization_value: str) -> str:
+    """Normalize authorization identifier A (strip ``*.``, lowercase, no trailing dot)."""
+    child = str(authorization_value or "").strip().rstrip(".").lower()
+    if child.startswith("*."):
+        child = child[2:]
+    return child
+
+
+def _dns_persist_public_suffix_blocked(
+    domain_r: str,
+    identifier_a: str,
+    public_suffixes: Optional[Set[str]],
+) -> bool:
+    """True when ``domain_r`` crosses a configured public-suffix boundary for ``A``.
+
+    Draft-04 §6.2 item 4/7 (SHOULD): reject R that is a public suffix, or an
+    ancestor of a public suffix that equals A or is an ancestor of A.
+    """
+    if not domain_r or not public_suffixes:
+        return False
+    suffixes = {
+        str(suffix).strip().rstrip(".").lower()
+        for suffix in public_suffixes
+        if str(suffix).strip()
+    }
+    if not suffixes:
+        return False
+
+    if domain_r in suffixes:
+        return True
+
+    relevant = {
+        suffix
+        for suffix in suffixes
+        if suffix == identifier_a
+        or _dns_persist_is_proper_ancestor(suffix, identifier_a)
+    }
+    for suffix in relevant:
+        if domain_r == suffix or _dns_persist_is_proper_ancestor(domain_r, suffix):
+            return True
+    return False
+
+
 def _dns_persist_resolve_domain_r(
     authorization_value: str,
     challenge_response: Optional[Dict[str, Any]],
@@ -112,9 +155,7 @@ def _dns_persist_resolve_domain_r(
     Returns ``(domain_r, error_detail)``. On success ``error_detail`` is ``None``.
     On failure ``domain_r`` is ``None`` and ``error_detail`` explains the reject.
     """
-    child = str(authorization_value or "").strip().rstrip(".").lower()
-    if child.startswith("*."):
-        child = child[2:]
+    child = _dns_persist_normalize_identifier(authorization_value)
     if not _dns_persist_dns_name_ok(child):
         return None, "Invalid DNS authorization value"
 

@@ -116,6 +116,20 @@ The first accepted challenge-response POST fixes `R` for that attempt (stored as
 - A repeated POST with the same binding (`{}` or the same `ancestorDomain`, after normalization) is idempotent.
 - A POST that adds, removes, or changes `ancestorDomain` is rejected with `malformed`.
 
+### Public-suffix boundary (optional)
+
+Draft-04 recommends rejecting validation domains that sit at or above a public suffix (for example `com`, `co.uk`), because a persistent record there could authorize unrelated registrants' names.
+
+This check is **off by default** (typical private-PKI deployment). To enable it:
+
+```config
+[Challenge]
+dns_persist_ancestor_public_suffix_check: True
+dns_persist_public_suffixes: ["com", "net", "org", "co.uk", "uk"]
+```
+
+When enabled, a challenge-response whose resolved `R` is blocked by that denylist is rejected with `unauthorized` (challenge state unchanged). JIT validation also skips auto-valid when `R = A` is blocked. Populate the list yourself; there is no bundled Public Suffix List feed yet.
+
 ## Just-In-Time (JIT) Validation
 
 When `dns_persist_jit_validation` is enabled in the `[Challenge]` section, the server will attempt to validate a dns-persist-01 authorization immediately at authorization creation time:
