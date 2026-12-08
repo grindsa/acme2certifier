@@ -98,6 +98,17 @@ dns_persist_allow_policy_wildcard: True
 
 This allows a single TXT record with `policy=wildcard` to authorize issuance for both the base domain and wildcard certificates (e.g., `acme.foo.bar` and `*.acme.foo.bar`).
 
+## Parent-domain validation (`ancestorDomain`)
+
+Clients may POST an optional `ancestorDomain` in the dns-persist-01 challenge response (draft-04). When set:
+
+- Lookup and digest use domain `R = ancestorDomain` at `_validation-persist.R` (digest input is `R` or `*`, not the child identifier `A`).
+- `ancestorDomain` must be a proper whole-label DNS suffix of `A` (strictly fewer labels; no `*.`; length limits apply).
+- The TXT record **must** include `policy=wildcard`.
+- `dns_persist_allow_policy_wildcard` must be `True`; otherwise the challenge fails `unauthorized` (no silent ignore).
+
+Without `ancestorDomain`, behavior is unchanged (`R = A`).
+
 ## Just-In-Time (JIT) Validation
 
 When `dns_persist_jit_validation` is enabled in the `[Challenge]` section, the server will attempt to validate a dns-persist-01 authorization immediately at authorization creation time:

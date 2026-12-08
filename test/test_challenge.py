@@ -1834,14 +1834,19 @@ class TestChallenge(unittest.TestCase):
         ) as mock_retry:
             mock_retry.return_value = Mock()  # Return some validation result
 
-            # This will execute lines 389-402 where ChallengeContext is created
-            self.challenge._execute_challenge_validation("test_challenge")
+            self.challenge._execute_challenge_validation(
+                "test_challenge",
+                {"ancestorDomain": "example.com"},
+            )
 
-            # Verify that _perform_validation_with_retry was called (which means ChallengeContext was created)
             mock_retry.assert_called_once()
             args = mock_retry.call_args[0]
-            self.assertEqual(args[0], "dns-01")  # challenge_type
-            # We can't easily verify the context object, but we know it was created if this method was called
+            self.assertEqual(args[0], "dns-01")
+            context = args[1]
+            self.assertEqual(
+                context.options.get("challenge_response"),
+                {"ancestorDomain": "example.com"},
+            )
 
     def test_105_handle_challenge_validation_request_email_address_response_building(
         self,

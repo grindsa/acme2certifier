@@ -606,7 +606,11 @@ class Challenge:
         self.logger.debug("Challenge._create_success_response() called")
         return finish_response(self.message, response_dic, 200, None, None)
 
-    def _execute_challenge_validation(self, challenge_name: str) -> ValidationResult:
+    def _execute_challenge_validation(
+        self,
+        challenge_name: str,
+        payload: Optional[Dict[str, Any]] = None,
+    ) -> ValidationResult:
         """Execute challenge validation using registry."""
         self.logger.debug("Challenge._execute_challenge_validation(%s)", challenge_name)
 
@@ -643,6 +647,10 @@ class Challenge:
                         "allow_policy_wildcard": (
                             self.config.dns_persist_allow_policy_wildcard
                         ),
+                        "wildcard_request": bool(
+                            challenge_details.get("wildcard_request")
+                        ),
+                        "challenge_response": payload or {},
                         "http01_block_private_ips": (
                             self.config.http01_block_private_ips
                         ),
@@ -706,6 +714,7 @@ class Challenge:
                     "authorization__name",
                     "authorization__type",
                     "authorization__value",
+                    "authorization__wildcard",
                     "authorization__token",
                     "authorization__order__account__name",
                     "challenge_message_id",
@@ -750,6 +759,9 @@ class Challenge:
                 "token": challenge_dic["token"],
                 "authorization_type": challenge_dic["authorization__type"],
                 "authorization_value": challenge_dic["authorization__value"],
+                "wildcard_request": bool(
+                    challenge_dic.get("authorization__wildcard")
+                ),
                 "jwk_thumbprint": jwk_thumbprint,
                 "keyauthorization": challenge_dic["keyauthorization"],
                 "accounturi": accounturi,
@@ -1405,7 +1417,7 @@ class Challenge:
             )
 
     def _perform_challenge_validation(
-        self, challenge_name: str, _payload: Dict[str, str]
+        self, challenge_name: str, payload: Optional[Dict[str, Any]] = None
     ) -> bool:
         """Perform complete challenge validation process."""
         self.logger.debug("Challenge._perform_challenge_validation(%s)", challenge_name)
@@ -1425,8 +1437,10 @@ class Challenge:
             if self.config.validation_disabled:
                 return self._handle_validation_disabled(challenge_name)
 
-            # Perform actual validation
-            validation_result = self._execute_challenge_validation(challenge_name)
+            # Perform actual validation (payload carries dns-persist ancestorDomain etc.)
+            validation_result = self._execute_challenge_validation(
+                challenge_name, payload or {}
+            )
             result = self._update_challenge_state_from_validation(
                 challenge_name, validation_result
             )

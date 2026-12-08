@@ -18,7 +18,7 @@ from .base import ChallengeValidator, ChallengeContext, ValidationResult
 _HASH_ALG_SHA256 = "sha-256"
 
 
-def dns_persist_account_digest(
+def _dns_persist_account_digest(
     domain_name: str,
     key_thumbprint: str,
     account_url: str,
@@ -36,7 +36,7 @@ def dns_persist_account_digest(
     return hashlib.sha256(preimage).digest()
 
 
-def dns_persist_accountdigest_build(
+def _dns_persist_accountdigest_build(
     domain_name: str,
     key_thumbprint: str,
     account_url: str,
@@ -44,24 +44,24 @@ def dns_persist_accountdigest_build(
     hash_alg: str = _HASH_ALG_SHA256,
 ) -> str:
     """Build ``{hash_alg}/{unpadded_b64url(digest)}`` for TXT ``accountdigest``."""
-    digest = dns_persist_account_digest(domain_name, key_thumbprint, account_url)
+    digest = _dns_persist_account_digest(domain_name, key_thumbprint, account_url)
     digest_b64 = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
     return f"{hash_alg}/{digest_b64}"
 
 
-def dns_persist_expected_accountdigests(
+def _dns_persist_expected_accountdigests(
     domain_r: str,
     key_thumbprint: str,
     account_url: str,
 ) -> Set[str]:
     """Expected ``accountdigest`` values for domain ``R`` and the ``*`` opt-out."""
     return {
-        dns_persist_accountdigest_build(domain_r, key_thumbprint, account_url),
-        dns_persist_accountdigest_build("*", key_thumbprint, account_url),
+        _dns_persist_accountdigest_build(domain_r, key_thumbprint, account_url),
+        _dns_persist_accountdigest_build("*", key_thumbprint, account_url),
     }
 
 
-def dns_persist_accountdigest_validate(value: str) -> Tuple[str, Optional[str]]:
+def _dns_persist_accountdigest_validate(value: str) -> Tuple[str, Optional[str]]:
     """Validate TXT ``accountdigest`` value.
 
     Returns ``(kind, detail)`` where kind is ``digest`` or ``malformed_digest``.
@@ -76,6 +76,69 @@ def dns_persist_accountdigest_validate(value: str) -> Tuple[str, Optional[str]]:
     return "digest", hash_alg
 
 
+def _dns_persist_dns_name_ok(name: str) -> bool:
+    """True when ``name`` is a valid lowercase A-label presentation DNS name."""
+    if not name or len(name) > 253:
+        return False
+    labels = name.split(".")
+    if any(not label or len(label) > 63 for label in labels):
+        return False
+    return bool(re.fullmatch(r"[a-z0-9.-]+", name))
+
+
+def _dns_persist_validation_domain_ok(domain_r: str) -> bool:
+    """True when ``_validation-persist.<domain_r>`` fits DNS label/length limits."""
+    if not domain_r:
+        return False
+    name = f"_validation-persist.{domain_r}"
+    if len(name) > 253:
+        return False
+    return all(label and len(label) <= 63 for label in name.split("."))
+
+
+def _dns_persist_is_proper_ancestor(ancestor: str, child: str) -> bool:
+    """True when ``ancestor`` is a proper whole-label DNS suffix of ``child``."""
+    if not ancestor or not child or ancestor == child:
+        return False
+    return child.endswith("." + ancestor)
+
+
+def _dns_persist_resolve_domain_r(
+    authorization_value: str,
+    challenge_response: Optional[Dict[str, Any]],
+) -> Tuple[Optional[str], Optional[str]]:
+    """Resolve lookup domain ``R`` from identifier ``A`` and optional ``ancestorDomain``.
+
+    Returns ``(domain_r, error_detail)``. On success ``error_detail`` is ``None``.
+    On failure ``domain_r`` is ``None`` and ``error_detail`` explains the reject.
+    """
+    child = str(authorization_value or "").strip().rstrip(".").lower()
+    if child.startswith("*."):
+        child = child[2:]
+    if not _dns_persist_dns_name_ok(child):
+        return None, "Invalid DNS authorization value"
+
+    response = challenge_response or {}
+    if "ancestorDomain" not in response:
+        return child, None
+
+    raw = response.get("ancestorDomain")
+    if not isinstance(raw, str):
+        return None, "ancestorDomain must be a string"
+    ancestor = raw.strip().rstrip(".").lower()
+    if not ancestor:
+        return None, "ancestorDomain must be non-empty"
+    if "*" in ancestor or ancestor.startswith("*."):
+        return None, "ancestorDomain must not contain a wildcard label"
+    if not _dns_persist_dns_name_ok(ancestor):
+        return None, "ancestorDomain is not a valid DNS name"
+    if not _dns_persist_is_proper_ancestor(ancestor, child):
+        return None, "ancestorDomain must be a proper DNS suffix of the identifier"
+    if not _dns_persist_validation_domain_ok(ancestor):
+        return None, "ancestorDomain validation domain name exceeds DNS limits"
+    return ancestor, None
+
+
 class DnsPersistChallengeValidator(ChallengeValidator):
     """Validator for dns-persist-01 challenges."""
 
@@ -85,9 +148,17 @@ class DnsPersistChallengeValidator(ChallengeValidator):
         '{"status": 400, "type": "urn:ietf:params:acme:error:malformed", '
         '"detail": "Malformed dns-persist-01 DNS TXT record"}'
     )
+    _MALFORMED_ANCESTOR_ERROR = (
+        '{"status": 400, "type": "urn:ietf:params:acme:error:malformed", '
+        '"detail": "Invalid ancestorDomain in dns-persist-01 challenge response"}'
+    )
     _UNAUTHORIZED_ERROR = (
         '{"status": 403, "type": "urn:ietf:params:acme:error:unauthorized", '
         '"detail": "dns-persist-01 DNS TXT record did not authorize this request"}'
+    )
+    _UNAUTHORIZED_POLICY_ERROR = (
+        '{"status": 403, "type": "urn:ietf:params:acme:error:unauthorized", '
+        '"detail": "dns-persist-01 policy=wildcard / ancestorDomain not permitted"}'
     )
     _INTERNAL_ERROR = (
         '{"status": 500, "type": "urn:ietf:params:acme:error:serverInternal", '
@@ -126,23 +197,49 @@ class DnsPersistChallengeValidator(ChallengeValidator):
         wildcard_request = bool(options.get("wildcard_request", False)) or bool(
             context.authorization_value and context.authorization_value.startswith("*.")
         )
+        challenge_response = options.get("challenge_response") or {}
+        ancestor_requested = "ancestorDomain" in challenge_response
 
-        fqdn = self._normalize_fqdn_for_dns_query(
-            self._handle_wildcard_domain(context.authorization_value)
+        domain_r, ancestor_error = _dns_persist_resolve_domain_r(
+            context.authorization_value,
+            challenge_response,
         )
-        if not fqdn:
+        if ancestor_error or not domain_r:
+            error_message = (
+                self._MALFORMED_ANCESTOR_ERROR
+                if ancestor_requested
+                else self._MALFORMED_ERROR
+            )
             return ValidationResult(
                 success=False,
                 invalid=True,
-                error_message=self._MALFORMED_ERROR,
-                details={"reason": "Invalid DNS authorization value"},
+                error_message=error_message,
+                details={"reason": ancestor_error or "Invalid DNS authorization value"},
             )
-        dns_record_name = f"{self._DNS_RECORD_LABEL}.{fqdn}"
+
+        if ancestor_requested and not allow_policy_wildcard:
+            self.logger.warning(
+                "dns-persist-01 ancestorDomain rejected: challenge=%s "
+                "reason=allow_policy_wildcard_disabled",
+                context.challenge_name,
+            )
+            return ValidationResult(
+                success=False,
+                invalid=True,
+                error_message=self._UNAUTHORIZED_POLICY_ERROR,
+                details={
+                    "reason": "ancestorDomain requires dns_persist_allow_policy_wildcard",
+                    "ancestorDomain": domain_r,
+                },
+            )
+
+        require_policy_wildcard = wildcard_request or ancestor_requested
+        dns_record_name = f"{self._DNS_RECORD_LABEL}.{domain_r}"
 
         expected_digests: Set[str] = set()
         if context.jwk_thumbprint and accounturi:
-            expected_digests = dns_persist_expected_accountdigests(
-                fqdn,
+            expected_digests = _dns_persist_expected_accountdigests(
+                domain_r,
                 context.jwk_thumbprint,
                 accounturi,
             )
@@ -157,7 +254,7 @@ class DnsPersistChallengeValidator(ChallengeValidator):
             candidate, record_malformed = self._prepare_candidate(
                 record,
                 allowed_issuers,
-                wildcard_request,
+                require_policy_wildcard,
                 allow_policy_wildcard,
                 uts_now,
             )
@@ -172,30 +269,38 @@ class DnsPersistChallengeValidator(ChallengeValidator):
         for candidate in digest_candidates:
             found = candidate["accountdigest"]
             if found in expected_digests:
+                details: Dict[str, Any] = {
+                    "dns_record": dns_record_name,
+                    "matched_issuer": candidate["issuer"],
+                    "matched_accountdigest": found,
+                    "accounturi_mode": "digest",
+                    "domain_r": domain_r,
+                }
+                if ancestor_requested:
+                    details["ancestorDomain"] = domain_r
                 return ValidationResult(
                     success=True,
                     invalid=False,
-                    details={
-                        "dns_record": dns_record_name,
-                        "matched_issuer": candidate["issuer"],
-                        "matched_accountdigest": found,
-                        "accounturi_mode": "digest",
-                    },
+                    details=details,
                 )
 
         if draft01_fallback:
             for candidate in plaintext_candidates:
                 found = candidate["accounturi"]
                 if found == accounturi:
+                    details = {
+                        "dns_record": dns_record_name,
+                        "matched_issuer": candidate["issuer"],
+                        "matched_accounturi": found,
+                        "accounturi_mode": "plaintext",
+                        "domain_r": domain_r,
+                    }
+                    if ancestor_requested:
+                        details["ancestorDomain"] = domain_r
                     return ValidationResult(
                         success=True,
                         invalid=False,
-                        details={
-                            "dns_record": dns_record_name,
-                            "matched_issuer": candidate["issuer"],
-                            "matched_accounturi": found,
-                            "accounturi_mode": "plaintext",
-                        },
+                        details=details,
                     )
 
         if malformed_any:
@@ -264,7 +369,7 @@ class DnsPersistChallengeValidator(ChallengeValidator):
         self,
         record: Any,
         allowed_issuers: Set[str],
-        wildcard_request: bool,
+        require_policy_wildcard: bool,
         allow_policy_wildcard: bool,
         uts_now,
     ) -> Tuple[Optional[Dict[str, Any]], bool]:
@@ -305,7 +410,7 @@ class DnsPersistChallengeValidator(ChallengeValidator):
         accounturi_value: Optional[str] = None
 
         if has_digest:
-            kind, detail = dns_persist_accountdigest_validate(params["accountdigest"])
+            kind, detail = _dns_persist_accountdigest_validate(params["accountdigest"])
             if kind == "malformed_digest":
                 self.logger.warning(
                     "dns-persist-01 accountdigest malformed: record=%s detail=%s",
@@ -333,10 +438,11 @@ class DnsPersistChallengeValidator(ChallengeValidator):
             )
             return None, False
 
-        if wildcard_request:
+        if require_policy_wildcard:
             if not allow_policy_wildcard:
                 self.logger.error(
-                    "Wildcard authorization requested for but policy wildcard support is disabled",
+                    "Wildcard/ancestor authorization requested but policy "
+                    "wildcard support is disabled",
                 )
                 return None, False
 
