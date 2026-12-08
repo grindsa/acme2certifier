@@ -31,9 +31,12 @@ from acme2certifier.acme_srv.challenge_validators.dns_validator import (
 )
 from acme2certifier.acme_srv.challenge_validators.dns_persist_validator import (
     DnsPersistChallengeValidator,
+    _PERSIST_UNTIL_MAX,
     _dns_persist_accountdigest_build,
+    _dns_persist_parse_persist_until,
     _dns_persist_public_suffix_blocked,
     _dns_persist_resolve_domain_r,
+    _dns_persist_select_best_match,
 )
 from acme2certifier.acme_srv.challenge_validators.tls_alpn_validator import (
     TlsAlpnChallengeValidator,
@@ -3794,6 +3797,89 @@ class TestDnsPersistChallengeValidator(unittest.TestCase):
                 set(),
             )
         )
+
+    def test_171_persist_until_overflow_malformed(self):
+        """persistUntil above 2^63-1 is malformed."""
+        value, malformed = _dns_persist_parse_persist_until(str(_PERSIST_UNTIL_MAX + 1))
+        self.assertIsNone(value)
+        self.assertTrue(malformed)
+
+    def test_172_select_best_match_prefers_unbounded(self):
+        """Record without persistUntil beats any bounded match."""
+        best = _dns_persist_select_best_match(
+            [
+                {"issuer": "a", "persist_until": 1800000000},
+                {"issuer": "b", "persist_until": None},
+                {"issuer": "c", "persist_until": 1900000000},
+            ]
+        )
+        self.assertEqual(best["issuer"], "b")
+
+    def test_173_select_best_match_prefers_greatest_timestamp(self):
+        """Among bounded matches, greatest persistUntil wins."""
+        best = _dns_persist_select_best_match(
+            [
+                {"issuer": "a", "persist_until": 1800000000},
+                {"issuer": "c", "persist_until": 1900000000},
+                {"issuer": "b", "persist_until": 1850000000},
+            ]
+        )
+        self.assertEqual(best["issuer"], "c")
+
+    @patch("acme2certifier.acme_srv.helper.uts_now", return_value=1700000000)
+    @patch("acme2certifier.acme_srv.helper.txt_get")
+    def test_174_perform_validation_prefers_later_persistuntil(
+        self, mock_txt_get, _mock_uts_now
+    ):
+        """When multiple digest RRs match, prefer the later persistUntil."""
+        thumb = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"
+        account_url = "https://ca.example/acme/acct/abc"
+        digest = _dns_persist_accountdigest_build("example.com", thumb, account_url)
+        mock_txt_get.return_value = [
+            f"authority.example; accountdigest={digest}; persistUntil=1800000000",
+            f"authority.example; accountdigest={digest}; persistUntil=1900000000",
+        ]
+        context = ChallengeContext(
+            challenge_name="test",
+            token="token",
+            jwk_thumbprint=thumb,
+            authorization_type="dns",
+            authorization_value="example.com",
+            options={
+                "accounturi": account_url,
+                "issuer_domain_names": ["authority.example"],
+                "draft01_fallback": False,
+            },
+        )
+        result = self.validator.perform_validation(context)
+        self.assertTrue(result.success)
+        self.assertEqual(result.details.get("persist_until"), 1900000000)
+
+    @patch("acme2certifier.acme_srv.helper.uts_now", return_value=1700000000)
+    @patch("acme2certifier.acme_srv.helper.txt_get")
+    def test_175_perform_validation_overflow_persistuntil_malformed(
+        self, mock_txt_get, _mock_uts_now
+    ):
+        """Overflowing persistUntil makes the RR malformed."""
+        mock_txt_get.return_value = [
+            "authority.example; accounturi=https://ca.example/acme/acct/abc; "
+            f"persistUntil={_PERSIST_UNTIL_MAX + 1}"
+        ]
+        context = ChallengeContext(
+            challenge_name="test",
+            token="token",
+            jwk_thumbprint="thumb",
+            authorization_type="dns",
+            authorization_value="example.com",
+            options={
+                "accounturi": "https://ca.example/acme/acct/abc",
+                "issuer_domain_names": ["authority.example"],
+            },
+        )
+        result = self.validator.perform_validation(context)
+        self.assertFalse(result.success)
+        self.assertTrue(result.invalid)
+        self.assertIn("malformed", result.error_message)
 
 
 class TestTlsAlpnFirstResolvedIp(unittest.TestCase):

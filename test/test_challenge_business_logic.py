@@ -322,6 +322,12 @@ class MockChallengeRepository:
         challenge.persist_domain_r = persist_domain_r
         return True
 
+    def clamp_authorization_expires(self, challenge_name: str, persist_until: int):
+        self.call_log.append(
+            ("clamp_authorization_expires", challenge_name, persist_until)
+        )
+        return True
+
 
 class TestChallengeStateManager(unittest.TestCase):
     """Test cases for ChallengeStateManager"""

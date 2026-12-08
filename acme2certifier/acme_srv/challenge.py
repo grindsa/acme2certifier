@@ -536,6 +536,54 @@ class DatabaseChallengeRepository(ChallengeRepository):
             )
             raise DatabaseError(f"Failed to bind persist_domain_r: {err}") from err
 
+    def clamp_authorization_expires(
+        self, challenge_name: str, persist_until: int
+    ) -> bool:
+        """Clamp authz expires to ≤ persist_until when the matched TXT requires it."""
+        self.logger.debug(
+            "DatabaseChallengeRepository.clamp_authorization_expires(%s, %s)",
+            challenge_name,
+            persist_until,
+        )
+        try:
+            authz_name = self._authorization_name_for_challenge(challenge_name)
+            if not authz_name:
+                return False
+            authz = self.dbstore.authorization_lookup(
+                "name", authz_name, ["name", "token", "expires"]
+            )
+            if not authz:
+                return False
+            entry = authz[0] if isinstance(authz, list) else authz
+            current = entry.get("expires")
+            try:
+                current_uts = int(current) if current is not None else None
+            except (TypeError, ValueError):
+                current_uts = None
+            if current_uts is not None and current_uts <= persist_until:
+                return True
+            self.dbstore.authorization_update(
+                {
+                    "name": authz_name,
+                    "token": entry.get("token"),
+                    "expires": persist_until,
+                }
+            )
+            self.logger.info(
+                "Clamped authorization expires for challenge=%s authz=%s "
+                "from=%s to persistUntil=%s",
+                challenge_name,
+                authz_name,
+                current_uts,
+                persist_until,
+            )
+            return True
+        except Exception as err:
+            self.logger.critical(
+                f"{DB_ERROR_MSG}: failed to clamp authorization expires: %s", err
+            )
+            raise DatabaseError(f"Failed to clamp authorization expires: {err}") from err
+
 
 class Challenge:
     """Challenge Class"""
@@ -1825,6 +1873,19 @@ class Challenge:
             self.state_manager.transition_to_valid(
                 challenge_name, self.source_address, uts_now()
             )
+            persist_until = (validation_result.details or {}).get("persist_until")
+            if persist_until is not None:
+                try:
+                    self.repository.clamp_authorization_expires(
+                        challenge_name, int(persist_until)
+                    )
+                except Exception as err:
+                    self.logger.error(
+                        "Failed to clamp authorization expires after dns-persist "
+                        "success: challenge=%s err=%s",
+                        challenge_name,
+                        err,
+                    )
             return True
         else:
             # Validation inconclusive - keep in processing state

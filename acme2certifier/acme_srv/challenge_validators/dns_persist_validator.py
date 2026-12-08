@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from .base import ChallengeValidator, ChallengeContext, ValidationResult
 
 _HASH_ALG_SHA256 = "sha-256"
+_PERSIST_UNTIL_MAX = 2**63 - 1
 
 
 def _dns_persist_account_digest(
@@ -109,6 +110,46 @@ def _dns_persist_normalize_identifier(authorization_value: str) -> str:
     if child.startswith("*."):
         child = child[2:]
     return child
+
+
+def _dns_persist_parse_persist_until(
+    raw: Optional[str],
+) -> Tuple[Optional[int], bool]:
+    """Parse TXT ``persistUntil``.
+
+    Returns ``(timestamp, malformed)``. Absent/empty → ``(None, False)``.
+    """
+    if raw is None or raw == "":
+        return None, False
+    if not re.fullmatch(r"\d+", raw):
+        return None, True
+    value = int(raw)
+    if value > _PERSIST_UNTIL_MAX:
+        return None, True
+    return value, False
+
+
+def _dns_persist_candidate_expiry_rank(
+    persist_until: Optional[int],
+) -> Tuple[int, int]:
+    """Sort key for matching RRs: unbounded (no persistUntil) beats any timestamp."""
+    if persist_until is None:
+        return (1, 0)
+    return (0, persist_until)
+
+
+def _dns_persist_select_best_match(
+    matches: List[Dict[str, Any]],
+) -> Optional[Dict[str, Any]]:
+    """Pick the matching RR that permits the latest authorization expiry."""
+    if not matches:
+        return None
+    return max(
+        matches,
+        key=lambda candidate: _dns_persist_candidate_expiry_rank(
+            candidate.get("persist_until")
+        ),
+    )
 
 
 def _dns_persist_public_suffix_blocked(
@@ -307,42 +348,38 @@ class DnsPersistChallengeValidator(ChallengeValidator):
             else:
                 plaintext_candidates.append(candidate)
 
-        for candidate in digest_candidates:
-            found = candidate["accountdigest"]
-            if found in expected_digests:
-                details: Dict[str, Any] = {
-                    "dns_record": dns_record_name,
-                    "matched_issuer": candidate["issuer"],
-                    "matched_accountdigest": found,
-                    "accounturi_mode": "digest",
-                    "domain_r": domain_r,
-                }
-                if ancestor_requested:
-                    details["ancestorDomain"] = domain_r
-                return ValidationResult(
-                    success=True,
-                    invalid=False,
-                    details=details,
-                )
+        digest_matches = [
+            candidate
+            for candidate in digest_candidates
+            if candidate.get("accountdigest") in expected_digests
+        ]
+        best = _dns_persist_select_best_match(digest_matches)
+        if best:
+            details = self._success_details(
+                dns_record_name,
+                domain_r,
+                best,
+                accounturi_mode="digest",
+                ancestor_requested=ancestor_requested,
+            )
+            return ValidationResult(success=True, invalid=False, details=details)
 
         if draft01_fallback:
-            for candidate in plaintext_candidates:
-                found = candidate["accounturi"]
-                if found == accounturi:
-                    details = {
-                        "dns_record": dns_record_name,
-                        "matched_issuer": candidate["issuer"],
-                        "matched_accounturi": found,
-                        "accounturi_mode": "plaintext",
-                        "domain_r": domain_r,
-                    }
-                    if ancestor_requested:
-                        details["ancestorDomain"] = domain_r
-                    return ValidationResult(
-                        success=True,
-                        invalid=False,
-                        details=details,
-                    )
+            plaintext_matches = [
+                candidate
+                for candidate in plaintext_candidates
+                if candidate.get("accounturi") == accounturi
+            ]
+            best = _dns_persist_select_best_match(plaintext_matches)
+            if best:
+                details = self._success_details(
+                    dns_record_name,
+                    domain_r,
+                    best,
+                    accounturi_mode="plaintext",
+                    ancestor_requested=ancestor_requested,
+                )
+                return ValidationResult(success=True, invalid=False, details=details)
 
         if malformed_any:
             self.logger.warning(
@@ -465,14 +502,17 @@ class DnsPersistChallengeValidator(ChallengeValidator):
             # not accepted as digests; they only succeed via exact URL match.
             accounturi_value = params["accounturi"]
 
-        persist_until = params.get("persistuntil")
-        if persist_until and not re.fullmatch(r"\d+", persist_until):
+        persist_until_raw = params.get("persistuntil")
+        persist_until, persist_malformed = _dns_persist_parse_persist_until(
+            persist_until_raw
+        )
+        if persist_malformed:
             self.logger.warning(
                 "dns-persist-01 invalid persistuntil: value=%s",
-                persist_until,
+                persist_until_raw,
             )
             return None, True
-        if persist_until and int(persist_until) < uts_now():
+        if persist_until is not None and persist_until < uts_now():
             self.logger.warning(
                 "dns-persist-01 persistuntil expired: value=%s",
                 persist_until,
@@ -501,9 +541,36 @@ class DnsPersistChallengeValidator(ChallengeValidator):
                 "kind": kind,
                 "accountdigest": accountdigest_value,
                 "accounturi": accounturi_value,
+                "persist_until": persist_until,
             },
             False,
         )
+
+    def _success_details(
+        self,
+        dns_record_name: str,
+        domain_r: str,
+        candidate: Dict[str, Any],
+        *,
+        accounturi_mode: str,
+        ancestor_requested: bool,
+    ) -> Dict[str, Any]:
+        """Build ValidationResult.details for a successful match."""
+        details: Dict[str, Any] = {
+            "dns_record": dns_record_name,
+            "matched_issuer": candidate["issuer"],
+            "accounturi_mode": accounturi_mode,
+            "domain_r": domain_r,
+        }
+        if accounturi_mode == "digest":
+            details["matched_accountdigest"] = candidate.get("accountdigest")
+        else:
+            details["matched_accounturi"] = candidate.get("accounturi")
+        if candidate.get("persist_until") is not None:
+            details["persist_until"] = candidate["persist_until"]
+        if ancestor_requested:
+            details["ancestorDomain"] = domain_r
+        return details
 
     def _parse_issue_value(self, record):
         """Parse issue-value style TXT record content."""

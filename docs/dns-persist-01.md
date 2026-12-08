@@ -87,6 +87,17 @@ authority.example; accounturi=https://acme.example/acme/acct/<id>
 dns_persist_draft01_fallback: True
 ```
 
+## `persistUntil` and authorization expiry
+
+TXT records may include `persistUntil=<unix-timestamp>`:
+
+- Invalid or overflowing values (`> 2^63-1`) make that RR malformed.
+- Expired timestamps cannot satisfy validation.
+- When several RRs match, the CA prefers the one that permits the **latest** expiry (a record **without** `persistUntil` wins over any bounded record; otherwise the greatest timestamp).
+- On successful validation, authorization `expires` is clamped to **not later than** the matched `persistUntil` (already-issued certificates are unaffected).
+
+Draft-04 removed the `-03` `persistExpired` error type; expiry still surfaces as a non-matching / failed validation path.
+
 ## Wildcard Policy Control
 
 By default, wildcard and subdomain authorization via `policy=wildcard` is **disabled**. To enable it, set:

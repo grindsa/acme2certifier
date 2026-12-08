@@ -144,6 +144,13 @@ class ChallengeRepository(ABC):
         """Bind dns-persist domain R on first accept; True if this call stored it."""
         pass  # pragma: no cover
 
+    @abstractmethod
+    def clamp_authorization_expires(
+        self, challenge_name: str, persist_until: int
+    ) -> bool:
+        """Clamp authz expires to ≤ persist_until; True if updated or already ok."""
+        pass  # pragma: no cover
+
 
 class ChallengeStateManager:
     """Manages challenge state transitions and business rules."""

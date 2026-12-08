@@ -268,6 +268,22 @@ class TestDatabaseChallengeRepository(unittest.TestCase):
             self.repo.bind_persist_domain_r_if_unbound("c1", "example.com")
         )
 
+    def test_016c_clamp_authorization_expires(self):
+        self.dbstore.challenge_lookup.return_value = {"authorization": "authz1"}
+        self.dbstore.authorization_lookup.return_value = [
+            {"name": "authz1", "token": "tok", "expires": 2000000000}
+        ]
+        self.assertTrue(self.repo.clamp_authorization_expires("c1", 1800000000))
+        self.dbstore.authorization_update.assert_called_once_with(
+            {"name": "authz1", "token": "tok", "expires": 1800000000}
+        )
+        self.dbstore.authorization_lookup.return_value = [
+            {"name": "authz1", "token": "tok", "expires": 1700000000}
+        ]
+        self.dbstore.authorization_update.reset_mock()
+        self.assertTrue(self.repo.clamp_authorization_expires("c1", 1800000000))
+        self.dbstore.authorization_update.assert_not_called()
+
     def test_017_update_authorization_status_db_error(self):
         self.dbstore.challenge_lookup.side_effect = Exception("db fail")
         with self.assertLogs("test_a2c", level="DEBUG") as log_context:
@@ -4135,6 +4151,24 @@ class TestChallenge(unittest.TestCase):
         self.assertEqual(resp["status"], "ok")
         self.challenge.repository.bind_persist_domain_r_if_unbound.assert_called_once_with(
             "c1", "example.com"
+        )
+
+    def test_192_update_challenge_state_clamps_persist_until(self):
+        """Successful dns-persist validation clamps authz expires to persistUntil."""
+        from acme2certifier.acme_srv.challenge_validators.base import ValidationResult
+
+        self.challenge.state_manager.transition_to_valid = Mock(return_value=True)
+        self.challenge.repository.clamp_authorization_expires = Mock(return_value=True)
+        result = ValidationResult(
+            success=True,
+            invalid=False,
+            details={"persist_until": 1800000000},
+        )
+        self.assertTrue(
+            self.challenge._update_challenge_state_from_validation("c1", result)
+        )
+        self.challenge.repository.clamp_authorization_expires.assert_called_once_with(
+            "c1", 1800000000
         )
 
 
