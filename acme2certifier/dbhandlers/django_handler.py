@@ -563,6 +563,24 @@ class DBstore(object):
 
         self._sqlite_immediate_write(_update_challenge)
 
+    def challenge_bind_persist_domain_r_if_unbound(
+        self, name: str, persist_domain_r: str
+    ) -> int:
+        """Set persist_domain_r only when still unbound; return row count."""
+        self.logger.debug(
+            "DBStore.challenge_bind_persist_domain_r_if_unbound(%s, %s)",
+            name,
+            persist_domain_r,
+        )
+        updated = Challenge.objects.filter(
+            name=name, persist_domain_r__isnull=True
+        ).update(persist_domain_r=persist_domain_r)
+        self.logger.debug(
+            "DBStore.challenge_bind_persist_domain_r_if_unbound() ended with: %s",
+            updated,
+        )
+        return updated
+
     def challenge_update_if_status(
         self, name: str, new_status: str, expected_status: str
     ) -> int:

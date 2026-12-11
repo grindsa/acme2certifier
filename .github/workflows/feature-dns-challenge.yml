@@ -241,6 +241,75 @@ jobs:
           SANITIZE_ARTIFACTS: ${{ inputs.sanitize_artifacts }}
 
   # ---------------------------------------------------------
+  # Posh-ACME dns-persist-01 draft-04 smoke (Slice 1)
+  # ---------------------------------------------------------
+  test-posh-persist:
+    permissions:
+      contents: read
+      actions: write
+    needs: guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    if: github.repository == 'grindsa/acme2certifier'
+
+    steps:
+      - name: "checkout GIT"
+        uses: actions/checkout@v7
+
+      - name: "Channel setup"
+        uses: ./.github/actions/channel_container_setup
+        with:
+          RUN_ID: ${{ inputs.run_id }}
+          WEB_SRV: nginx
+          DB_HANDLER: wsgi
+          TOKEN: ${{ secrets.GH_WF_TOKEN }}
+          REPO: ${{ github.repository }}
+          NAME_SPACE: acme
+
+      - name: "Setup openssl ca_handler"
+        uses: ./.github/actions/setup_openssl_cahandler
+        with:
+          VOLUME_DIR: "examples/Docker/data"
+
+      - name: "Configure openssl ca_handler + dns_persist"
+        run: |
+          set -euo pipefail
+          sudo chmod 777 examples/Docker/data/acme_srv.cfg
+          sudo sed -i "s/challenge_validation_disable: False/challenge_validation_disable: False\ndns_server_list: [\"DNS-IP\"]\ndns_persist_01_support: True/g" examples/Docker/data/acme_srv.cfg
+          echo -e "[Directory]\ncaaidentities: [\"acme.local\", \"acme-srv.acme\"]" >> examples/Docker/data/acme_srv.cfg
+
+      - name: "Bring up a2c container"
+        uses: ./.github/actions/container_up
+        with:
+          DB_HANDLER: wsgi
+          WEB_SRV: nginx
+
+      - name: "Prepare acme.sh container and set DNS server in acme_srv.cfg"
+        uses: ./.github/actions/wf_specific/dns/acmesh_prep
+        with:
+          DEPLOYMENT_TYPE: container
+          ACME_SRV_CFG: data/acme_srv.cfg
+
+      - name: "Posh-ACME account + publish dns-persist TXT"
+        uses: ./.github/actions/wf_specific/dns/posh_persist_prep
+        with:
+          HOST_NAME: posh-01.acme
+
+      - name: "Enroll via Posh-ACME dns-persist-01"
+        uses: ./.github/actions/wf_specific/dns/enroll_posh_persist
+        with:
+          HOST_NAME: posh-01.acme
+          CA_PATH: examples/Docker/data/acme_ca/
+
+      - name: "Channel teardown"
+        if: ${{ always() }}
+        uses: ./.github/actions/channel_teardown
+        with:
+          DEPLOYMENT_TYPE: container
+          ARTIFACT_NAME: posh-persist-nginx-wsgi.tar.gz
+          SANITIZE_ARTIFACTS: ${{ inputs.sanitize_artifacts }}
+
+  # ---------------------------------------------------------
   # Test RPMs (EL8 & EL9) downloaded from the producer run
   # ---------------------------------------------------------
 

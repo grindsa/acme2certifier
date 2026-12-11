@@ -1556,6 +1556,19 @@ class TestConfig(unittest.TestCase):
         cfg = config_dnspersist_load(self.logger, parser)
         assert cfg['dns_persist_draft01_fallback'] is False
 
+    def test_707b_dns_persist_public_suffix_config(self) -> None:
+        parser = configparser.ConfigParser()
+        parser['Challenge'] = {'dns_persist_01_support': 'True'}
+        parser['Directory'] = {'caaidentities': '["ca.example"]'}
+        cfg = config_dnspersist_load(self.logger, parser)
+        assert cfg['dns_persist_ancestor_public_suffix_check'] is False
+        assert cfg['dns_persist_public_suffixes'] == []
+        parser['Challenge']['dns_persist_ancestor_public_suffix_check'] = 'True'
+        parser['Challenge']['dns_persist_public_suffixes'] = '["com", "CO.UK"]'
+        cfg = config_dnspersist_load(self.logger, parser)
+        assert cfg['dns_persist_ancestor_public_suffix_check'] is True
+        assert cfg['dns_persist_public_suffixes'] == ['com', 'co.uk']
+
     def test_708_dns_persist_issuer_resolve_disabled_noop(self) -> None:
         names, support = dns_persist_issuer_domain_names_resolve(
             self.logger,

@@ -255,6 +255,35 @@ class TestDatabaseChallengeRepository(unittest.TestCase):
         self.dbstore.authorization_lookup.return_value = [{"status__name": "pending"}]
         self.assertEqual(self.repo.get_authorization_status("authz1"), "pending")
 
+    def test_016b_bind_persist_domain_r_if_unbound(self):
+        self.dbstore.challenge_bind_persist_domain_r_if_unbound.return_value = 1
+        self.assertTrue(
+            self.repo.bind_persist_domain_r_if_unbound("c1", "example.com")
+        )
+        self.dbstore.challenge_bind_persist_domain_r_if_unbound.assert_called_once_with(
+            "c1", "example.com"
+        )
+        self.dbstore.challenge_bind_persist_domain_r_if_unbound.return_value = 0
+        self.assertFalse(
+            self.repo.bind_persist_domain_r_if_unbound("c1", "example.com")
+        )
+
+    def test_016c_clamp_authorization_expires(self):
+        self.dbstore.challenge_lookup.return_value = {"authorization": "authz1"}
+        self.dbstore.authorization_lookup.return_value = [
+            {"name": "authz1", "token": "tok", "expires": 2000000000}
+        ]
+        self.assertTrue(self.repo.clamp_authorization_expires("c1", 1800000000))
+        self.dbstore.authorization_update.assert_called_once_with(
+            {"name": "authz1", "token": "tok", "expires": 1800000000}
+        )
+        self.dbstore.authorization_lookup.return_value = [
+            {"name": "authz1", "token": "tok", "expires": 1700000000}
+        ]
+        self.dbstore.authorization_update.reset_mock()
+        self.assertTrue(self.repo.clamp_authorization_expires("c1", 1800000000))
+        self.dbstore.authorization_update.assert_not_called()
+
     def test_017_update_authorization_status_db_error(self):
         self.dbstore.challenge_lookup.side_effect = Exception("db fail")
         with self.assertLogs("test_a2c", level="DEBUG") as log_context:
@@ -437,6 +466,7 @@ class TestChallenge(unittest.TestCase):
         self.challenge.dbstore = Mock()
         self.challenge.repository = Mock()
         self.challenge.repository.get_authorization_status.return_value = "pending"
+        self.challenge.repository.bind_persist_domain_r_if_unbound.return_value = True
         self.challenge.message = Mock()
         self.challenge.error_handler = Mock()
         self.challenge.state_manager = Mock()
@@ -1834,14 +1864,19 @@ class TestChallenge(unittest.TestCase):
         ) as mock_retry:
             mock_retry.return_value = Mock()  # Return some validation result
 
-            # This will execute lines 389-402 where ChallengeContext is created
-            self.challenge._execute_challenge_validation("test_challenge")
+            self.challenge._execute_challenge_validation(
+                "test_challenge",
+                {"ancestorDomain": "example.com"},
+            )
 
-            # Verify that _perform_validation_with_retry was called (which means ChallengeContext was created)
             mock_retry.assert_called_once()
             args = mock_retry.call_args[0]
-            self.assertEqual(args[0], "dns-01")  # challenge_type
-            # We can't easily verify the context object, but we know it was created if this method was called
+            self.assertEqual(args[0], "dns-01")
+            context = args[1]
+            self.assertEqual(
+                context.options.get("challenge_response"),
+                {"ancestorDomain": "example.com"},
+            )
 
     def test_105_handle_challenge_validation_request_email_address_response_building(
         self,
@@ -3910,6 +3945,9 @@ class TestChallenge(unittest.TestCase):
         self.challenge.repository.get_authorization_account_name = Mock(
             return_value="acc1"
         )
+        self.challenge.repository.bind_persist_domain_r_if_unbound = Mock(
+            return_value=True
+        )
         self.challenge._start_async_validation = Mock()
 
         def capture_response_dic(response_dict):
@@ -3923,6 +3961,215 @@ class TestChallenge(unittest.TestCase):
         self.assertEqual(captured_data["issuerDomainNames"], ["acme.local"])
         self.assertNotIn("issuer-domain-names", captured_data)
         self.assertNotIn("accounturi", captured_data)
+
+    def test_186_dns_persist_binds_domain_r_on_first_post(self):
+        """First accepted dns-persist POST stores resolved domain R."""
+        self.challenge.path_dic = {
+            "chall_path": "/acme/chall/",
+            "authz_path": "/acme/authz/",
+            "acct_path": "/acme/acct/",
+        }
+        info = self.ChallengeInfo(
+            "c1",
+            "dns-persist-01",
+            "tok",
+            "pending",
+            "authz",
+            "dns",
+            "app.example.com",
+            "url",
+        )
+        self.challenge.repository.bind_persist_domain_r_if_unbound = Mock(
+            return_value=True
+        )
+        self.challenge.repository.get_challenge_by_name = Mock(return_value=info)
+        self.challenge.repository.get_authorization_account_name = Mock(
+            return_value="acc1"
+        )
+        self.challenge._start_async_validation = Mock()
+        self.challenge._create_success_response = Mock(return_value={"status": "ok"})
+        resp = self.challenge._handle_challenge_validation_request(
+            200,
+            {"ancestorDomain": "example.com"},
+            {"url": "u"},
+            "c1",
+            info,
+        )
+        self.assertEqual(resp["status"], "ok")
+        self.challenge.repository.bind_persist_domain_r_if_unbound.assert_called_once_with(
+            "c1", "example.com"
+        )
+        self.assertEqual(info.persist_domain_r, "example.com")
+        self.challenge._start_async_validation.assert_called_once()
+
+    def test_187_dns_persist_rejects_changed_ancestor_domain(self):
+        """Changing ancestorDomain after bind returns malformed."""
+        info = self.ChallengeInfo(
+            "c1",
+            "dns-persist-01",
+            "tok",
+            "processing",
+            "authz",
+            "dns",
+            "app.example.com",
+            "url",
+            persist_domain_r="example.com",
+        )
+        self.challenge._start_async_validation = Mock()
+        self.challenge._create_error_response = Mock(
+            return_value={"code": 400, "detail": "changed"}
+        )
+        resp = self.challenge._handle_challenge_validation_request(
+            200, {}, {"url": "u"}, "c1", info
+        )
+        self.assertEqual(resp["code"], 400)
+        self.challenge._create_error_response.assert_called_once()
+        self.challenge._start_async_validation.assert_not_called()
+
+    def test_188_dns_persist_identical_ancestor_is_idempotent(self):
+        """Identical ancestorDomain while processing does not restart validation."""
+        self.challenge.path_dic = {
+            "chall_path": "/acme/chall/",
+            "authz_path": "/acme/authz/",
+            "acct_path": "/acme/acct/",
+        }
+        info = self.ChallengeInfo(
+            "c1",
+            "dns-persist-01",
+            "tok",
+            "processing",
+            "authz",
+            "dns",
+            "app.example.com",
+            "url",
+            persist_domain_r="example.com",
+        )
+        self.challenge.repository.get_challenge_by_name = Mock(return_value=info)
+        self.challenge.repository.get_authorization_account_name = Mock(
+            return_value="acc1"
+        )
+        self.challenge._start_async_validation = Mock()
+        self.challenge._create_success_response = Mock(return_value={"status": "ok"})
+        resp = self.challenge._handle_challenge_validation_request(
+            200,
+            {"ancestorDomain": "Example.COM"},
+            {"url": "u"},
+            "c1",
+            info,
+        )
+        self.assertEqual(resp["status"], "ok")
+        self.challenge._start_async_validation.assert_not_called()
+
+    def test_189_dns_persist_rejects_added_ancestor_after_empty_bind(self):
+        """Adding ancestorDomain after an empty {} bind returns malformed."""
+        info = self.ChallengeInfo(
+            "c1",
+            "dns-persist-01",
+            "tok",
+            "valid",
+            "authz",
+            "dns",
+            "app.example.com",
+            "url",
+            persist_domain_r="app.example.com",
+        )
+        self.challenge._start_async_validation = Mock()
+        self.challenge._create_error_response = Mock(
+            return_value={"code": 400, "detail": "added"}
+        )
+        resp = self.challenge._handle_challenge_validation_request(
+            200,
+            {"ancestorDomain": "example.com"},
+            {"url": "u"},
+            "c1",
+            info,
+        )
+        self.assertEqual(resp["code"], 400)
+        self.challenge._start_async_validation.assert_not_called()
+
+    def test_190_dns_persist_public_suffix_check_rejects_before_bind(self):
+        """Enabled public-suffix policy rejects TLD ancestor with unauthorized."""
+        self.challenge.config.dns_persist_ancestor_public_suffix_check = True
+        self.challenge.config.dns_persist_public_suffixes = ["com", "net"]
+        info = self.ChallengeInfo(
+            "c1",
+            "dns-persist-01",
+            "tok",
+            "pending",
+            "authz",
+            "dns",
+            "app.example.com",
+            "url",
+        )
+        self.challenge._start_async_validation = Mock()
+        self.challenge._create_error_response = Mock(
+            return_value={"code": 403, "detail": "public-suffix"}
+        )
+        resp = self.challenge._handle_challenge_validation_request(
+            200,
+            {"ancestorDomain": "com"},
+            {"url": "u"},
+            "c1",
+            info,
+        )
+        self.assertEqual(resp["code"], 403)
+        self.challenge.repository.bind_persist_domain_r_if_unbound.assert_not_called()
+        self.challenge._start_async_validation.assert_not_called()
+
+    def test_191_dns_persist_public_suffix_check_allows_registrable_parent(self):
+        """Enabled policy still allows a registrable parent ancestorDomain."""
+        self.challenge.path_dic = {
+            "chall_path": "/acme/chall/",
+            "authz_path": "/acme/authz/",
+            "acct_path": "/acme/acct/",
+        }
+        self.challenge.config.dns_persist_ancestor_public_suffix_check = True
+        self.challenge.config.dns_persist_public_suffixes = ["com", "net"]
+        info = self.ChallengeInfo(
+            "c1",
+            "dns-persist-01",
+            "tok",
+            "pending",
+            "authz",
+            "dns",
+            "app.example.com",
+            "url",
+        )
+        self.challenge.repository.get_challenge_by_name = Mock(return_value=info)
+        self.challenge.repository.get_authorization_account_name = Mock(
+            return_value="acc1"
+        )
+        self.challenge._start_async_validation = Mock()
+        self.challenge._create_success_response = Mock(return_value={"status": "ok"})
+        resp = self.challenge._handle_challenge_validation_request(
+            200,
+            {"ancestorDomain": "example.com"},
+            {"url": "u"},
+            "c1",
+            info,
+        )
+        self.assertEqual(resp["status"], "ok")
+        self.challenge.repository.bind_persist_domain_r_if_unbound.assert_called_once_with(
+            "c1", "example.com"
+        )
+
+    def test_192_update_challenge_state_clamps_persist_until(self):
+        """Successful dns-persist validation clamps authz expires to persistUntil."""
+        from acme2certifier.acme_srv.challenge_validators.base import ValidationResult
+
+        self.challenge.state_manager.transition_to_valid = Mock(return_value=True)
+        self.challenge.repository.clamp_authorization_expires = Mock(return_value=True)
+        result = ValidationResult(
+            success=True,
+            invalid=False,
+            details={"persist_until": 1800000000},
+        )
+        self.assertTrue(
+            self.challenge._update_challenge_state_from_validation("c1", result)
+        )
+        self.challenge.repository.clamp_authorization_expires.assert_called_once_with(
+            "c1", 1800000000
+        )
 
 
 if __name__ == "__main__":

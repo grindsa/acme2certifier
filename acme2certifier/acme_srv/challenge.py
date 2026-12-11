@@ -101,6 +101,8 @@ class ChallengeConfiguration:
     dns_persist_01_support: bool = False
     dns_persist_allow_policy_wildcard: bool = False
     dns_persist_draft01_fallback: bool = True
+    dns_persist_ancestor_public_suffix_check: bool = False
+    dns_persist_public_suffixes: Optional[List[str]] = None
     dns_persist_jit_validation: bool = False
     caaidentities: Optional[List[str]] = None
     issuer_domain_names: Optional[List[str]] = None
@@ -214,6 +216,7 @@ class DatabaseChallengeRepository(ChallengeRepository):
                     "authorization__value",
                     "validated",
                     "validation_error",
+                    "persist_domain_r",
                 ),
             )
 
@@ -243,6 +246,7 @@ class DatabaseChallengeRepository(ChallengeRepository):
                     if "validation_error" in challenge_dic
                     else None
                 ),
+                persist_domain_r=challenge_dic.get("persist_domain_r"),
             )
         except Exception as err:
             self.logger.critical(f"{DB_ERROR_MSG}: failed to lookup challenge: %s", err)
@@ -512,6 +516,74 @@ class DatabaseChallengeRepository(ChallengeRepository):
             )
             raise DatabaseError(f"Failed to get authorization status: {err}") from err
 
+    def bind_persist_domain_r_if_unbound(
+        self, challenge_name: str, persist_domain_r: str
+    ) -> bool:
+        """Bind dns-persist domain R on first accept; True if this call stored it."""
+        self.logger.debug(
+            "DatabaseChallengeRepository.bind_persist_domain_r_if_unbound(%s, %s)",
+            challenge_name,
+            persist_domain_r,
+        )
+        try:
+            updated = self.dbstore.challenge_bind_persist_domain_r_if_unbound(
+                challenge_name, persist_domain_r
+            )
+            return updated > 0
+        except Exception as err:
+            self.logger.critical(
+                f"{DB_ERROR_MSG}: failed to bind persist_domain_r: %s", err
+            )
+            raise DatabaseError(f"Failed to bind persist_domain_r: {err}") from err
+
+    def clamp_authorization_expires(
+        self, challenge_name: str, persist_until: int
+    ) -> bool:
+        """Clamp authz expires to ≤ persist_until when the matched TXT requires it."""
+        self.logger.debug(
+            "DatabaseChallengeRepository.clamp_authorization_expires(%s, %s)",
+            challenge_name,
+            persist_until,
+        )
+        try:
+            authz_name = self._authorization_name_for_challenge(challenge_name)
+            if not authz_name:
+                return False
+            authz = self.dbstore.authorization_lookup(
+                "name", authz_name, ["name", "token", "expires"]
+            )
+            if not authz:
+                return False
+            entry = authz[0] if isinstance(authz, list) else authz
+            current = entry.get("expires")
+            try:
+                current_uts = int(current) if current is not None else None
+            except (TypeError, ValueError):
+                current_uts = None
+            if current_uts is not None and current_uts <= persist_until:
+                return True
+            self.dbstore.authorization_update(
+                {
+                    "name": authz_name,
+                    "token": entry.get("token"),
+                    "expires": persist_until,
+                }
+            )
+            self.logger.info(
+                "Clamped authorization expires for challenge=%s authz=%s "
+                "from=%s to persistUntil=%s",
+                challenge_name,
+                authz_name,
+                current_uts,
+                persist_until,
+            )
+            return True
+        except Exception as err:
+            self.logger.critical(
+                f"{DB_ERROR_MSG}: failed to clamp authorization expires: %s", err
+            )
+            raise DatabaseError(f"Failed to clamp authorization expires: {err}") from err
+
 
 class Challenge:
     """Challenge Class"""
@@ -606,7 +678,11 @@ class Challenge:
         self.logger.debug("Challenge._create_success_response() called")
         return finish_response(self.message, response_dic, 200, None, None)
 
-    def _execute_challenge_validation(self, challenge_name: str) -> ValidationResult:
+    def _execute_challenge_validation(
+        self,
+        challenge_name: str,
+        payload: Optional[Dict[str, Any]] = None,
+    ) -> ValidationResult:
         """Execute challenge validation using registry."""
         self.logger.debug("Challenge._execute_challenge_validation(%s)", challenge_name)
 
@@ -643,6 +719,10 @@ class Challenge:
                         "allow_policy_wildcard": (
                             self.config.dns_persist_allow_policy_wildcard
                         ),
+                        "wildcard_request": bool(
+                            challenge_details.get("wildcard_request")
+                        ),
+                        "challenge_response": payload or {},
                         "http01_block_private_ips": (
                             self.config.http01_block_private_ips
                         ),
@@ -706,6 +786,7 @@ class Challenge:
                     "authorization__name",
                     "authorization__type",
                     "authorization__value",
+                    "authorization__wildcard",
                     "authorization__token",
                     "authorization__order__account__name",
                     "challenge_message_id",
@@ -750,6 +831,9 @@ class Challenge:
                 "token": challenge_dic["token"],
                 "authorization_type": challenge_dic["authorization__type"],
                 "authorization_value": challenge_dic["authorization__value"],
+                "wildcard_request": bool(
+                    challenge_dic.get("authorization__wildcard")
+                ),
                 "jwk_thumbprint": jwk_thumbprint,
                 "keyauthorization": challenge_dic["keyauthorization"],
                 "accounturi": accounturi,
@@ -783,6 +867,12 @@ class Challenge:
             if tnauthlist_result["code"] != 200:
                 return tnauthlist_result
 
+        binding_error = self._enforce_dns_persist_domain_r_binding(
+            challenge_name, challenge_info, payload or {}
+        )
+        if binding_error:
+            return binding_error
+
         # RFC 8555 §7.1.6: only pending may start validation; invalid is final
         if challenge_info.status == "pending":
             authz_status = self.repository.get_authorization_status(
@@ -806,6 +896,93 @@ class Challenge:
 
         self.logger.debug("Challenge._handle_challenge_validation_request() ended")
         return self._create_success_response(response_dic)
+
+    def _enforce_dns_persist_domain_r_binding(
+        self,
+        challenge_name: str,
+        challenge_info: ChallengeInfo,
+        payload: Dict[str, Any],
+    ) -> Optional[Dict[str, str]]:
+        """Bind or compare dns-persist domain R; return ACME error response or None."""
+        if challenge_info.type != "dns-persist-01":
+            return None
+
+        from acme2certifier.acme_srv.challenge_validators.dns_persist_validator import (
+            _dns_persist_normalize_identifier,
+            _dns_persist_public_suffix_blocked,
+            _dns_persist_resolve_domain_r,
+        )
+
+        domain_r, resolve_error = _dns_persist_resolve_domain_r(
+            challenge_info.authorization_value,
+            payload,
+        )
+        if resolve_error or not domain_r:
+            detail = resolve_error or "Invalid dns-persist-01 domain binding"
+            self.logger.warning(
+                "dns-persist-01 domain R rejected: challenge=%s detail=%s",
+                challenge_name,
+                detail,
+            )
+            return self._create_error_response(
+                400,
+                self.err_msg_dic["malformed"],
+                detail,
+            )
+
+        if self.config.dns_persist_ancestor_public_suffix_check:
+            identifier_a = _dns_persist_normalize_identifier(
+                challenge_info.authorization_value
+            )
+            if _dns_persist_public_suffix_blocked(
+                domain_r,
+                identifier_a,
+                set(self.config.dns_persist_public_suffixes or []),
+            ):
+                self.logger.warning(
+                    "dns-persist-01 public-suffix policy rejected: challenge=%s "
+                    "domain_r=%s identifier_a=%s",
+                    challenge_name,
+                    domain_r,
+                    identifier_a,
+                )
+                return self._create_error_response(
+                    403,
+                    self.err_msg_dic["unauthorized"],
+                    "ancestorDomain / validation domain crosses a public-suffix boundary",
+                )
+
+        stored = challenge_info.persist_domain_r
+        if stored is None and challenge_info.status == "pending":
+            bound = self.repository.bind_persist_domain_r_if_unbound(
+                challenge_name, domain_r
+            )
+            if bound:
+                challenge_info.persist_domain_r = domain_r
+                return None
+            refreshed = self.repository.get_challenge_by_name(challenge_name)
+            stored = refreshed.persist_domain_r if refreshed else None
+
+        if stored is None:
+            # Legacy / already in-flight before binding existed: treat as R = A.
+            stored, _legacy_err = _dns_persist_resolve_domain_r(
+                challenge_info.authorization_value,
+                {},
+            )
+
+        if stored != domain_r:
+            self.logger.warning(
+                "dns-persist-01 domain R mismatch: challenge=%s stored=%s requested=%s",
+                challenge_name,
+                stored,
+                domain_r,
+            )
+            return self._create_error_response(
+                400,
+                self.err_msg_dic["malformed"],
+                "ancestorDomain cannot be changed for this challenge attempt",
+            )
+        return None
 
     def _build_challenge_validation_response(
         self, challenge_info: ChallengeInfo, protected: Dict[str, str]
@@ -1024,6 +1201,12 @@ class Challenge:
         )
         self.config.dns_persist_draft01_fallback = tmp_config.get(
             "dns_persist_draft01_fallback", True
+        )
+        self.config.dns_persist_ancestor_public_suffix_check = tmp_config.get(
+            "dns_persist_ancestor_public_suffix_check", False
+        )
+        self.config.dns_persist_public_suffixes = tmp_config.get(
+            "dns_persist_public_suffixes", []
         )
         self.config.dns_persist_jit_validation = config_dic.getboolean(
             "Challenge", "dns_persist_jit_validation", fallback=False
@@ -1405,7 +1588,7 @@ class Challenge:
             )
 
     def _perform_challenge_validation(
-        self, challenge_name: str, _payload: Dict[str, str]
+        self, challenge_name: str, payload: Optional[Dict[str, Any]] = None
     ) -> bool:
         """Perform complete challenge validation process."""
         self.logger.debug("Challenge._perform_challenge_validation(%s)", challenge_name)
@@ -1425,8 +1608,10 @@ class Challenge:
             if self.config.validation_disabled:
                 return self._handle_validation_disabled(challenge_name)
 
-            # Perform actual validation
-            validation_result = self._execute_challenge_validation(challenge_name)
+            # Perform actual validation (payload carries dns-persist ancestorDomain etc.)
+            validation_result = self._execute_challenge_validation(
+                challenge_name, payload or {}
+            )
             result = self._update_challenge_state_from_validation(
                 challenge_name, validation_result
             )
@@ -1688,6 +1873,19 @@ class Challenge:
             self.state_manager.transition_to_valid(
                 challenge_name, self.source_address, uts_now()
             )
+            persist_until = (validation_result.details or {}).get("persist_until")
+            if persist_until is not None:
+                try:
+                    self.repository.clamp_authorization_expires(
+                        challenge_name, int(persist_until)
+                    )
+                except Exception as err:
+                    self.logger.error(
+                        "Failed to clamp authorization expires after dns-persist "
+                        "success: challenge=%s err=%s",
+                        challenge_name,
+                        err,
+                    )
             return True
         else:
             # Validation inconclusive - keep in processing state

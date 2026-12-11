@@ -99,6 +99,7 @@ class Challenge(models.Model):
     keyauthorization = models.CharField(max_length=128, blank=True)
     source = models.CharField(max_length=128, blank=True)
     challenge_message_id = models.CharField(max_length=255, blank=True)
+    persist_domain_r = models.CharField(max_length=253, blank=True, null=True)
     validated = models.IntegerField(default=0)
     validation_error = models.TextField(blank=True)
 

@@ -31,7 +31,12 @@ from acme2certifier.acme_srv.challenge_validators.dns_validator import (
 )
 from acme2certifier.acme_srv.challenge_validators.dns_persist_validator import (
     DnsPersistChallengeValidator,
-    dns_persist_accountdigest_build,
+    _PERSIST_UNTIL_MAX,
+    _dns_persist_accountdigest_build,
+    _dns_persist_parse_persist_until,
+    _dns_persist_public_suffix_blocked,
+    _dns_persist_resolve_domain_r,
+    _dns_persist_select_best_match,
 )
 from acme2certifier.acme_srv.challenge_validators.tls_alpn_validator import (
     TlsAlpnChallengeValidator,
@@ -3220,7 +3225,7 @@ class TestDnsPersistChallengeValidator(unittest.TestCase):
             candidate, record_malformed = self.validator._prepare_candidate(
                 record="bad-record",
                 allowed_issuers={"authority.example"},
-                wildcard_request=False,
+                require_policy_wildcard=False,
                 allow_policy_wildcard=False,
                 uts_now=lambda: 1700000000,
             )
@@ -3246,7 +3251,7 @@ class TestDnsPersistChallengeValidator(unittest.TestCase):
             candidate, record_malformed = self.validator._prepare_candidate(
                 record="other.example; accounturi=https://ca.example/acme/acct/abc",
                 allowed_issuers={"authority.example"},
-                wildcard_request=False,
+                require_policy_wildcard=False,
                 allow_policy_wildcard=False,
                 uts_now=lambda: 1700000000,
             )
@@ -3273,7 +3278,7 @@ class TestDnsPersistChallengeValidator(unittest.TestCase):
             candidate, record_malformed = self.validator._prepare_candidate(
                 record="authority.example",
                 allowed_issuers={"authority.example"},
-                wildcard_request=False,
+                require_policy_wildcard=False,
                 allow_policy_wildcard=False,
                 uts_now=lambda: 1700000000,
             )
@@ -3433,7 +3438,7 @@ class TestDnsPersistChallengeValidator(unittest.TestCase):
         """draft-04 accountdigest validates when digest matches."""
         thumb = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"
         account_url = "https://ca.example/acme/acct/abc"
-        digest = dns_persist_accountdigest_build("example.com", thumb, account_url)
+        digest = _dns_persist_accountdigest_build("example.com", thumb, account_url)
         mock_txt_get.return_value = [
             f"authority.example; accountdigest={digest}"
         ]
@@ -3461,7 +3466,7 @@ class TestDnsPersistChallengeValidator(unittest.TestCase):
         """accountdigest with domain_name=* is accepted."""
         thumb = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"
         account_url = "https://ca.example/acme/acct/abc"
-        digest = dns_persist_accountdigest_build("*", thumb, account_url)
+        digest = _dns_persist_accountdigest_build("*", thumb, account_url)
         mock_txt_get.return_value = [
             f"authority.example; accountdigest={digest}"
         ]
@@ -3513,7 +3518,7 @@ class TestDnsPersistChallengeValidator(unittest.TestCase):
         """When both TXT forms exist, accountdigest match is preferred."""
         thumb = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"
         account_url = "https://ca.example/acme/acct/abc"
-        digest = dns_persist_accountdigest_build("example.com", thumb, account_url)
+        digest = _dns_persist_accountdigest_build("example.com", thumb, account_url)
         mock_txt_get.return_value = [
             f"authority.example; accounturi={account_url}",
             f"authority.example; accountdigest={digest}",
@@ -3565,7 +3570,7 @@ class TestDnsPersistChallengeValidator(unittest.TestCase):
         """draft-03 hashed accounturi is not accepted as a digest path."""
         thumb = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"
         account_url = "https://ca.example/acme/acct/abc"
-        digest = dns_persist_accountdigest_build("example.com", thumb, account_url)
+        digest = _dns_persist_accountdigest_build("example.com", thumb, account_url)
         hashed_uri = f"https://ca.example/acme/account-hash/{digest}"
         mock_txt_get.return_value = [
             f"authority.example; accounturi={hashed_uri}"
@@ -3585,6 +3590,296 @@ class TestDnsPersistChallengeValidator(unittest.TestCase):
         result = self.validator.perform_validation(context)
         self.assertFalse(result.success)
         self.assertIn("unauthorized", result.error_message)
+
+    def test_158_resolve_domain_r_omitted_uses_identifier(self):
+        """Without ancestorDomain, R equals the identifier A."""
+        domain_r, err = _dns_persist_resolve_domain_r("Child.Example.COM.", {})
+        self.assertEqual(domain_r, "child.example.com")
+        self.assertIsNone(err)
+
+    def test_159_resolve_domain_r_proper_ancestor(self):
+        """Proper whole-label ancestor is accepted as R."""
+        domain_r, err = _dns_persist_resolve_domain_r(
+            "app.child.example.com",
+            {"ancestorDomain": "Example.COM"},
+        )
+        self.assertEqual(domain_r, "example.com")
+        self.assertIsNone(err)
+
+    def test_160_resolve_domain_r_rejects_same_domain(self):
+        """ancestorDomain equal to A is not a proper ancestor."""
+        domain_r, err = _dns_persist_resolve_domain_r(
+            "example.com",
+            {"ancestorDomain": "example.com"},
+        )
+        self.assertIsNone(domain_r)
+        self.assertIn("proper DNS suffix", err)
+
+    def test_161_resolve_domain_r_rejects_partial_label(self):
+        """Partial-label suffix (ample.com for example.com) is rejected."""
+        domain_r, err = _dns_persist_resolve_domain_r(
+            "example.com",
+            {"ancestorDomain": "ample.com"},
+        )
+        self.assertIsNone(domain_r)
+        self.assertIn("proper DNS suffix", err)
+
+    @patch("acme2certifier.acme_srv.helper.uts_now", return_value=1700000000)
+    @patch("acme2certifier.acme_srv.helper.txt_get")
+    def test_162_ancestor_domain_digest_success(self, mock_txt_get, _):
+        """ancestorDomain looks up R and digests over R with policy=wildcard."""
+        thumb = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"
+        account_url = "https://ca.example/acme/acct/abc"
+        digest = _dns_persist_accountdigest_build("example.com", thumb, account_url)
+        mock_txt_get.return_value = [
+            f"authority.example; accountdigest={digest}; policy=wildcard"
+        ]
+        context = ChallengeContext(
+            challenge_name="test",
+            token="token",
+            jwk_thumbprint=thumb,
+            authorization_type="dns",
+            authorization_value="app.child.example.com",
+            options={
+                "accounturi": account_url,
+                "issuer_domain_names": ["authority.example"],
+                "allow_policy_wildcard": True,
+                "draft01_fallback": False,
+                "challenge_response": {"ancestorDomain": "example.com"},
+            },
+        )
+        result = self.validator.perform_validation(context)
+        self.assertTrue(result.success)
+        self.assertEqual(result.details.get("domain_r"), "example.com")
+        self.assertEqual(result.details.get("ancestorDomain"), "example.com")
+        mock_txt_get.assert_called_once()
+        self.assertEqual(
+            mock_txt_get.call_args[0][1],
+            "_validation-persist.example.com",
+        )
+
+    @patch("acme2certifier.acme_srv.helper.uts_now", return_value=1700000000)
+    @patch("acme2certifier.acme_srv.helper.txt_get")
+    def test_163_ancestor_domain_digest_for_child_fails(self, mock_txt_get, _):
+        """Digest bound to child A must not satisfy parent R lookup."""
+        thumb = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"
+        account_url = "https://ca.example/acme/acct/abc"
+        child_digest = _dns_persist_accountdigest_build(
+            "app.child.example.com", thumb, account_url
+        )
+        mock_txt_get.return_value = [
+            f"authority.example; accountdigest={child_digest}; policy=wildcard"
+        ]
+        context = ChallengeContext(
+            challenge_name="test",
+            token="token",
+            jwk_thumbprint=thumb,
+            authorization_type="dns",
+            authorization_value="app.child.example.com",
+            options={
+                "accounturi": account_url,
+                "issuer_domain_names": ["authority.example"],
+                "allow_policy_wildcard": True,
+                "draft01_fallback": False,
+                "challenge_response": {"ancestorDomain": "example.com"},
+            },
+        )
+        result = self.validator.perform_validation(context)
+        self.assertFalse(result.success)
+        self.assertIn("unauthorized", result.error_message)
+
+    @patch("acme2certifier.acme_srv.helper.uts_now", return_value=1700000000)
+    @patch("acme2certifier.acme_srv.helper.txt_get")
+    def test_164_ancestor_domain_requires_policy_wildcard(self, mock_txt_get, _):
+        """ancestorDomain requires TXT policy=wildcard even for non-wildcard A."""
+        thumb = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"
+        account_url = "https://ca.example/acme/acct/abc"
+        digest = _dns_persist_accountdigest_build("example.com", thumb, account_url)
+        mock_txt_get.return_value = [
+            f"authority.example; accountdigest={digest}"
+        ]
+        context = ChallengeContext(
+            challenge_name="test",
+            token="token",
+            jwk_thumbprint=thumb,
+            authorization_type="dns",
+            authorization_value="app.example.com",
+            options={
+                "accounturi": account_url,
+                "issuer_domain_names": ["authority.example"],
+                "allow_policy_wildcard": True,
+                "draft01_fallback": False,
+                "challenge_response": {"ancestorDomain": "example.com"},
+            },
+        )
+        result = self.validator.perform_validation(context)
+        self.assertFalse(result.success)
+        self.assertIn("unauthorized", result.error_message)
+
+    @patch("acme2certifier.acme_srv.helper.uts_now", return_value=1700000000)
+    @patch("acme2certifier.acme_srv.helper.txt_get")
+    def test_165_ancestor_domain_disabled_without_allow_flag(self, mock_txt_get, _):
+        """ancestorDomain fails closed when allow_policy_wildcard is off."""
+        context = ChallengeContext(
+            challenge_name="test",
+            token="token",
+            jwk_thumbprint="abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG",
+            authorization_type="dns",
+            authorization_value="app.example.com",
+            options={
+                "accounturi": "https://ca.example/acme/acct/abc",
+                "issuer_domain_names": ["authority.example"],
+                "allow_policy_wildcard": False,
+                "challenge_response": {"ancestorDomain": "example.com"},
+            },
+        )
+        result = self.validator.perform_validation(context)
+        self.assertFalse(result.success)
+        self.assertIn("unauthorized", result.error_message)
+        mock_txt_get.assert_not_called()
+
+    def test_166_ancestor_domain_malformed_non_string(self):
+        """Non-string ancestorDomain is malformed before DNS."""
+        context = ChallengeContext(
+            challenge_name="test",
+            token="token",
+            jwk_thumbprint="abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG",
+            authorization_type="dns",
+            authorization_value="app.example.com",
+            options={
+                "accounturi": "https://ca.example/acme/acct/abc",
+                "issuer_domain_names": ["authority.example"],
+                "allow_policy_wildcard": True,
+                "challenge_response": {"ancestorDomain": ["example.com"]},
+            },
+        )
+        result = self.validator.perform_validation(context)
+        self.assertFalse(result.success)
+        self.assertIn("malformed", result.error_message)
+        self.assertIn("ancestorDomain", result.error_message)
+
+    def test_167_public_suffix_blocks_tld_ancestor(self):
+        """Public-suffix denylist blocks R that is itself a public suffix."""
+        self.assertTrue(
+            _dns_persist_public_suffix_blocked(
+                "com",
+                "app.example.com",
+                {"com", "net", "org"},
+            )
+        )
+
+    def test_168_public_suffix_blocks_ancestor_of_relevant_suffix(self):
+        """R above a public suffix under A is blocked (e.g. uk above co.uk)."""
+        self.assertTrue(
+            _dns_persist_public_suffix_blocked(
+                "uk",
+                "app.example.co.uk",
+                {"co.uk", "uk"},
+            )
+        )
+
+    def test_169_public_suffix_allows_registrable_parent(self):
+        """Registrable parent under a TLD is not blocked."""
+        self.assertFalse(
+            _dns_persist_public_suffix_blocked(
+                "example.com",
+                "app.example.com",
+                {"com", "net", "org"},
+            )
+        )
+
+    def test_170_public_suffix_noop_when_empty(self):
+        """Empty denylist never blocks."""
+        self.assertFalse(
+            _dns_persist_public_suffix_blocked(
+                "com",
+                "app.example.com",
+                set(),
+            )
+        )
+
+    def test_171_persist_until_overflow_malformed(self):
+        """persistUntil above 2^63-1 is malformed."""
+        value, malformed = _dns_persist_parse_persist_until(str(_PERSIST_UNTIL_MAX + 1))
+        self.assertIsNone(value)
+        self.assertTrue(malformed)
+
+    def test_172_select_best_match_prefers_unbounded(self):
+        """Record without persistUntil beats any bounded match."""
+        best = _dns_persist_select_best_match(
+            [
+                {"issuer": "a", "persist_until": 1800000000},
+                {"issuer": "b", "persist_until": None},
+                {"issuer": "c", "persist_until": 1900000000},
+            ]
+        )
+        self.assertEqual(best["issuer"], "b")
+
+    def test_173_select_best_match_prefers_greatest_timestamp(self):
+        """Among bounded matches, greatest persistUntil wins."""
+        best = _dns_persist_select_best_match(
+            [
+                {"issuer": "a", "persist_until": 1800000000},
+                {"issuer": "c", "persist_until": 1900000000},
+                {"issuer": "b", "persist_until": 1850000000},
+            ]
+        )
+        self.assertEqual(best["issuer"], "c")
+
+    @patch("acme2certifier.acme_srv.helper.uts_now", return_value=1700000000)
+    @patch("acme2certifier.acme_srv.helper.txt_get")
+    def test_174_perform_validation_prefers_later_persistuntil(
+        self, mock_txt_get, _mock_uts_now
+    ):
+        """When multiple digest RRs match, prefer the later persistUntil."""
+        thumb = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"
+        account_url = "https://ca.example/acme/acct/abc"
+        digest = _dns_persist_accountdigest_build("example.com", thumb, account_url)
+        mock_txt_get.return_value = [
+            f"authority.example; accountdigest={digest}; persistUntil=1800000000",
+            f"authority.example; accountdigest={digest}; persistUntil=1900000000",
+        ]
+        context = ChallengeContext(
+            challenge_name="test",
+            token="token",
+            jwk_thumbprint=thumb,
+            authorization_type="dns",
+            authorization_value="example.com",
+            options={
+                "accounturi": account_url,
+                "issuer_domain_names": ["authority.example"],
+                "draft01_fallback": False,
+            },
+        )
+        result = self.validator.perform_validation(context)
+        self.assertTrue(result.success)
+        self.assertEqual(result.details.get("persist_until"), 1900000000)
+
+    @patch("acme2certifier.acme_srv.helper.uts_now", return_value=1700000000)
+    @patch("acme2certifier.acme_srv.helper.txt_get")
+    def test_175_perform_validation_overflow_persistuntil_malformed(
+        self, mock_txt_get, _mock_uts_now
+    ):
+        """Overflowing persistUntil makes the RR malformed."""
+        mock_txt_get.return_value = [
+            "authority.example; accounturi=https://ca.example/acme/acct/abc; "
+            f"persistUntil={_PERSIST_UNTIL_MAX + 1}"
+        ]
+        context = ChallengeContext(
+            challenge_name="test",
+            token="token",
+            jwk_thumbprint="thumb",
+            authorization_type="dns",
+            authorization_value="example.com",
+            options={
+                "accounturi": "https://ca.example/acme/acct/abc",
+                "issuer_domain_names": ["authority.example"],
+            },
+        )
+        result = self.validator.perform_validation(context)
+        self.assertFalse(result.success)
+        self.assertTrue(result.invalid)
+        self.assertIn("malformed", result.error_message)
 
 
 class TestTlsAlpnFirstResolvedIp(unittest.TestCase):

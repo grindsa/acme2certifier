@@ -87,6 +87,17 @@ authority.example; accounturi=https://acme.example/acme/acct/<id>
 dns_persist_draft01_fallback: True
 ```
 
+## `persistUntil` and authorization expiry
+
+TXT records may include `persistUntil=<unix-timestamp>`:
+
+- Invalid or overflowing values (`> 2^63-1`) make that RR malformed.
+- Expired timestamps cannot satisfy validation.
+- When several RRs match, the CA prefers the one that permits the **latest** expiry (a record **without** `persistUntil` wins over any bounded record; otherwise the greatest timestamp).
+- On successful validation, authorization `expires` is clamped to **not later than** the matched `persistUntil` (already-issued certificates are unaffected).
+
+Draft-04 removed the `-03` `persistExpired` error type; expiry still surfaces as a non-matching / failed validation path.
+
 ## Wildcard Policy Control
 
 By default, wildcard and subdomain authorization via `policy=wildcard` is **disabled**. To enable it, set:
@@ -97,6 +108,38 @@ dns_persist_allow_policy_wildcard: True
 ```
 
 This allows a single TXT record with `policy=wildcard` to authorize issuance for both the base domain and wildcard certificates (e.g., `acme.foo.bar` and `*.acme.foo.bar`).
+
+## Parent-domain validation (`ancestorDomain`)
+
+Clients may POST an optional `ancestorDomain` in the dns-persist-01 challenge response (draft-04). When set:
+
+- Lookup and digest use domain `R = ancestorDomain` at `_validation-persist.R` (digest input is `R` or `*`, not the child identifier `A`).
+- `ancestorDomain` must be a proper whole-label DNS suffix of `A` (strictly fewer labels; no `*.`; length limits apply).
+- The TXT record **must** include `policy=wildcard`.
+- `dns_persist_allow_policy_wildcard` must be `True`; otherwise the challenge fails `unauthorized` (no silent ignore).
+
+Without `ancestorDomain`, behavior is unchanged (`R = A`).
+
+### Attempt binding of `R`
+
+The first accepted challenge-response POST fixes `R` for that attempt (stored as `persist_domain_r` on the challenge). While the challenge is `pending`, `processing`, `valid`, or `invalid`:
+
+- A repeated POST with the same binding (`{}` or the same `ancestorDomain`, after normalization) is idempotent.
+- A POST that adds, removes, or changes `ancestorDomain` is rejected with `malformed`.
+
+### Public-suffix boundary (optional)
+
+Draft-04 recommends rejecting validation domains that sit at or above a public suffix (for example `com`, `co.uk`), because a persistent record there could authorize unrelated registrants' names.
+
+This check is **off by default** (typical private-PKI deployment). To enable it:
+
+```config
+[Challenge]
+dns_persist_ancestor_public_suffix_check: True
+dns_persist_public_suffixes: ["com", "net", "org", "co.uk", "uk"]
+```
+
+When enabled, a challenge-response whose resolved `R` is blocked by that denylist is rejected with `unauthorized` (challenge state unchanged). JIT validation also skips auto-valid when `R = A` is blocked. Populate the list yourself; there is no bundled Public Suffix List feed yet.
 
 ## Just-In-Time (JIT) Validation
 

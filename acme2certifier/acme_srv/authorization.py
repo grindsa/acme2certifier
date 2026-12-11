@@ -91,6 +91,8 @@ class AuthorizationConfiguration:
     dns_persist_01_support: bool = False
     dns_persist_allow_policy_wildcard: bool = False
     dns_persist_draft01_fallback: bool = True
+    dns_persist_ancestor_public_suffix_check: bool = False
+    dns_persist_public_suffixes: Optional[list] = None
     dns_persist_jit_validation: bool = False
     url_prefix: str = ""
     dns_server_list: Optional[List[str]] = None
@@ -672,6 +674,12 @@ class Authorization(object):
         self.config.dns_persist_draft01_fallback = tmp_config.get(
             "dns_persist_draft01_fallback", True
         )
+        self.config.dns_persist_ancestor_public_suffix_check = tmp_config.get(
+            "dns_persist_ancestor_public_suffix_check", False
+        )
+        self.config.dns_persist_public_suffixes = tmp_config.get(
+            "dns_persist_public_suffixes", []
+        )
         self.config.caaidentities = self._load_directory_caa_identities(config_dic)
         names, support = dns_persist_issuer_domain_names_resolve(
             self.logger,
@@ -777,9 +785,33 @@ class Authorization(object):
         id_value: Optional[str],
         auth_details: Optional[Dict[str, str]],
         is_wildcard: bool = False,
-    ) -> bool:
-        """Run dns-persist JIT validation and return True on successful validation."""
+    ) -> Tuple[bool, Optional[int]]:
+        """Run dns-persist JIT validation.
+
+        Returns ``(success, persist_until)`` where ``persist_until`` is the
+        matched TXT bound when present.
+        """
         try:
+            if self.config.dns_persist_ancestor_public_suffix_check:
+                from acme2certifier.acme_srv.challenge_validators.dns_persist_validator import (
+                    _dns_persist_normalize_identifier,
+                    _dns_persist_public_suffix_blocked,
+                )
+
+                identifier_a = _dns_persist_normalize_identifier(id_value or "")
+                if _dns_persist_public_suffix_blocked(
+                    identifier_a,
+                    identifier_a,
+                    set(self.config.dns_persist_public_suffixes or []),
+                ):
+                    self.logger.warning(
+                        "JIT dns-persist-01 skipped: authz=%s host=%s "
+                        "reason=public_suffix_boundary",
+                        authz_name,
+                        id_value,
+                    )
+                    return False, None
+
             validator_context = self._build_jit_validation_context(
                 authz_name, token, id_value, auth_details, is_wildcard=is_wildcard
             )
@@ -794,7 +826,10 @@ class Authorization(object):
                     "Authorization.get_authorization_details(): JIT dns-persist-01 validation result: %s",
                     result,
                 )
-                return True
+                persist_until = (result.details or {}).get("persist_until")
+                return True, (
+                    int(persist_until) if persist_until is not None else None
+                )
 
             reason = result.error_message or "validation failed"
             self.logger.warning(
@@ -807,21 +842,53 @@ class Authorization(object):
         except Exception as err:
             self.logger.error("JIT dns-persist-01 validation failed: %s", err)
 
-        return False
+        return False, None
 
     def _apply_jit_validation_success(
         self,
         authz_name: str,
         auth_details: Optional[Dict[str, str]],
         authz_info: Dict[str, Any],
+        persist_until: Optional[int] = None,
     ) -> None:
         """Apply state updates when JIT validation succeeds."""
         authz_info["status"] = "valid"
         self.repository.mark_authorization_as_valid(authz_name)
         if auth_details is not None:
             self.repository.mark_order_as_ready(auth_details.get("order__name"))
+            if persist_until is not None:
+                self._clamp_authorization_expires_for_jit(
+                    authz_name, auth_details, persist_until, authz_info
+                )
         authz_info["challenges"] = []
         self.logger.info("JIT dns-persist-01 validation succeeded for %s", authz_name)
+
+    def _clamp_authorization_expires_for_jit(
+        self,
+        authz_name: str,
+        auth_details: Dict[str, str],
+        persist_until: int,
+        authz_info: Dict[str, Any],
+    ) -> None:
+        """Clamp authz expires to matched persistUntil after JIT success."""
+        try:
+            current = auth_details.get("expires")
+            current_uts = int(current) if current is not None else None
+        except (TypeError, ValueError):
+            current_uts = None
+        if current_uts is not None and current_uts <= persist_until:
+            return
+        token = auth_details.get("token") or ""
+        self.repository.update_authorization_expiry(
+            authz_name, token, persist_until
+        )
+        authz_info["expires"] = uts_to_date_utc(persist_until)
+        self.logger.info(
+            "Clamped JIT authorization expires: authz=%s from=%s to persistUntil=%s",
+            authz_name,
+            current_uts,
+            persist_until,
+        )
 
     def get_authorization_details(self, url: str) -> Optional[Dict[str, str]]:
         """Get detailed authorization information"""
@@ -884,17 +951,23 @@ class Authorization(object):
 
         # JIT dns-persist-01 validation if enabled and applicable
         jit_valid = False
+        jit_persist_until: Optional[int] = None
         if (
             id_type == "dns"
             and getattr(self.config, "dns_persist_01_support", False)
             and getattr(self.config, "dns_persist_jit_validation", False)
         ):
-            jit_valid = self._run_jit_dns_validation(
+            jit_valid, jit_persist_until = self._run_jit_dns_validation(
                 authz_name, token, id_value, auth_details, is_wildcard=is_wildcard
             )
 
         if jit_valid:
-            self._apply_jit_validation_success(authz_name, auth_details, authz_info)
+            self._apply_jit_validation_success(
+                authz_name,
+                auth_details,
+                authz_info,
+                persist_until=jit_persist_until,
+            )
         else:
             if auth_details:
                 # Apply EAB profile and prevalidation whitelist logic
