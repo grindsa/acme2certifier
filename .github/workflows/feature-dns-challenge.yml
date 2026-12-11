@@ -241,7 +241,7 @@ jobs:
           SANITIZE_ARTIFACTS: ${{ inputs.sanitize_artifacts }}
 
   # ---------------------------------------------------------
-  # Posh-ACME dns-persist-01 draft-04 smoke (Slice 1)
+  # Posh-ACME dns-persist-01 draft-04 (leaf smoke + wildcard/ancestorDomain)
   # ---------------------------------------------------------
   test-posh-persist:
     permissions:
@@ -299,6 +299,21 @@ jobs:
         uses: ./.github/actions/wf_specific/dns/enroll_posh_persist
         with:
           HOST_NAME: posh-01.acme
+          CA_PATH: examples/Docker/data/acme_ca/
+
+      - name: "Enable dns_persist_allow_policy_wildcard"
+        run: |
+          set -euo pipefail
+          sudo sed -i "s/dns_persist_01_support: True/dns_persist_01_support: True\ndns_persist_allow_policy_wildcard: True/g" examples/Docker/data/acme_srv.cfg
+          cd examples/Docker/
+          docker compose restart
+
+      - name: "Posh enroll wildcard + ancestorDomain"
+        uses: ./.github/actions/wf_specific/dns/posh_persist_wildcard_ancestor
+        with:
+          WILDCARD_NAME: "*.posh-wc.acme"
+          ANCESTOR_NAME: posh-anc.acme
+          CHILD_NAME: child.posh-anc.acme
           CA_PATH: examples/Docker/data/acme_ca/
 
       - name: "Channel teardown"

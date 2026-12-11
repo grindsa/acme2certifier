@@ -1,0 +1,230 @@
+name: "posh_persist_wildcard_ancestor"
+description: "Posh dns-persist: policy=wildcard enroll + ancestorDomain child enroll"
+
+inputs:
+  WILDCARD_NAME:
+    description: "Wildcard FQDN to enroll (e.g. *.posh-wc.acme)"
+    required: false
+    default: "*.posh-wc.acme"
+  ANCESTOR_NAME:
+    description: "Parent FQDN whose TXT carries policy=wildcard"
+    required: false
+    default: "posh-anc.acme"
+  CHILD_NAME:
+    description: "Child FQDN validated via ancestorDomain"
+    required: false
+    default: "child.posh-anc.acme"
+  CA_PATH:
+    description: "Directory with root-ca-cert.pem and sub-ca-cert.pem"
+    required: false
+    default: "examples/Docker/data/acme_ca/"
+  ACME_SERVER:
+    description: "ACME server hostname (without namespace)"
+    required: false
+    default: "acme-srv"
+  NAME_SPACE:
+    description: "Docker network name / domain suffix"
+    required: false
+    default: "acme"
+
+runs:
+  using: "composite"
+  steps:
+  - name: "Refresh ACME server /etc/hosts mapping"
+    shell: bash
+    env:
+      ACME_SERVER: ${{ inputs.ACME_SERVER }}
+      NAME_SPACE: ${{ inputs.NAME_SPACE }}
+    run: |
+      set -euo pipefail
+      ACME_IP="$(docker inspect -f '{{range.NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$ACME_SERVER")"
+      if [ -z "$ACME_IP" ]; then
+        echo "Could not resolve IP for container $ACME_SERVER" >&2
+        exit 1
+      fi
+      FQDN="${ACME_SERVER}.${NAME_SPACE}"
+      sudo sed -i "/[[:space:]]${FQDN}\$/d" /etc/hosts || true
+      sudo sed -i "/[[:space:]]${ACME_SERVER}\$/d" /etc/hosts || true
+      echo "$ACME_IP $FQDN $ACME_SERVER" | sudo tee -a /etc/hosts
+      getent hosts "$FQDN"
+
+  - name: "Wait for ACME directory"
+    uses: ./.github/actions/wait_for_directory
+    with:
+      NAME_SPACE: ${{ inputs.NAME_SPACE }}
+      ACME_SERVER: ${{ inputs.ACME_SERVER }}.${{ inputs.NAME_SPACE }}
+
+  - name: "Compute wildcard + ancestor digests"
+    shell: pwsh
+    env:
+      WILDCARD_NAME: ${{ inputs.WILDCARD_NAME }}
+      ANCESTOR_NAME: ${{ inputs.ANCESTOR_NAME }}
+      CHILD_NAME: ${{ inputs.CHILD_NAME }}
+      ACME_SERVER: ${{ inputs.ACME_SERVER }}
+      NAME_SPACE: ${{ inputs.NAME_SPACE }}
+    run: |
+      $ErrorActionPreference = 'Stop'
+      Import-Module Posh-ACME -Force
+
+      $account = Get-PAAccount
+      if (-not $account -or $account.status -ne 'valid') {
+        throw "Expected an existing valid PA account (run posh_persist_prep first)"
+      }
+
+      $fqdnServer = "$env:ACME_SERVER.$env:NAME_SPACE"
+      $server = Get-PAServer
+      $issuer = $null
+      if ($server.meta.issuerDomainNames) {
+        $issuer = @($server.meta.issuerDomainNames)[0]
+      }
+      elseif ($server.meta.caaIdentities) {
+        $issuer = @($server.meta.caaIdentities)[0]
+      }
+      if (-not $issuer) {
+        $issuer = $fqdnServer
+      }
+
+      $wcName = $env:WILDCARD_NAME
+      $wcDigest = Get-DnsPersistAccountDigest -Domain $wcName -Account $account
+      if (-not $wcDigest.AccountDigest) {
+        throw "Empty AccountDigest for wildcard $wcName"
+      }
+      $wcOwner = $wcDigest.Domain
+      if ($wcOwner.StartsWith('*.')) {
+        $wcOwner = $wcOwner.Substring(2)
+      }
+      $wcRecordName = "_validation-persist.$wcOwner"
+      $wcRecordValue = "$issuer; accountdigest=$($wcDigest.AccountDigest); policy=wildcard"
+      Write-Host "Wildcard TXT name=$wcRecordName value=$wcRecordValue"
+
+      $ancName = $env:ANCESTOR_NAME
+      $ancDigest = Get-DnsPersistAccountDigest -Domain $ancName -Account $account
+      if (-not $ancDigest.AccountDigest) {
+        throw "Empty AccountDigest for ancestor $ancName"
+      }
+      $ancRecordName = "_validation-persist.$ancName"
+      $ancRecordValue = "$issuer; accountdigest=$($ancDigest.AccountDigest); policy=wildcard"
+      Write-Host "Ancestor TXT name=$ancRecordName value=$ancRecordValue"
+
+      "POSH_WC_NAME=$wcName" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      "POSH_WC_OWNER=$wcOwner" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      "POSH_WC_RECORD_NAME=$wcRecordName" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      "POSH_WC_RECORD_VALUE=$wcRecordValue" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      "POSH_ANC_NAME=$ancName" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      "POSH_ANC_RECORD_NAME=$ancRecordName" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      "POSH_ANC_RECORD_VALUE=$ancRecordValue" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      "POSH_CHILD_NAME=$($env:CHILD_NAME)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+  - name: "Publish wildcard + ancestor DNS records"
+    shell: bash
+    env:
+      WILDCARD_NAME: ${{ inputs.WILDCARD_NAME }}
+      ANCESTOR_NAME: ${{ inputs.ANCESTOR_NAME }}
+      CHILD_NAME: ${{ inputs.CHILD_NAME }}
+    run: |
+      set -euo pipefail
+      : "${POSH_WC_OWNER:?missing POSH_WC_OWNER}"
+      : "${POSH_WC_RECORD_NAME:?missing POSH_WC_RECORD_NAME}"
+      : "${POSH_WC_RECORD_VALUE:?missing POSH_WC_RECORD_VALUE}"
+      : "${POSH_ANC_RECORD_NAME:?missing POSH_ANC_RECORD_NAME}"
+      : "${POSH_ANC_RECORD_VALUE:?missing POSH_ANC_RECORD_VALUE}"
+
+      publish_a() {
+        local name="$1"
+        docker exec -t \
+          -e HOST_NAME="$name" \
+          acme-sh sh -lc '
+            _info(){ echo "$*"; }
+            _sleep(){ sleep "$1"; }
+            _debug(){ :; }
+            . /acmebin/dnsapi/dns_test.sh
+            dns_test_add "$HOST_NAME" "10.0.0.1"
+          '
+      }
+
+      publish_txt() {
+        local name="$1"
+        local value="$2"
+        docker exec -t \
+          -e HOST_RECORD_NAME="$name" \
+          -e HOST_RECORD_VALUE="$value" \
+          acme-sh sh -lc '
+            _info(){ echo "$*"; }
+            _sleep(){ sleep "$1"; }
+            _debug(){ :; }
+            . /acmebin/dnsapi/dns_test.sh
+            dns_test_add "$HOST_RECORD_NAME" "$HOST_RECORD_VALUE"
+          '
+      }
+
+      # A for wildcard base + child; TXT for persist owners
+      publish_a "$POSH_WC_OWNER"
+      publish_a "$WILDCARD_NAME"
+      publish_a "$ANCESTOR_NAME"
+      publish_a "$CHILD_NAME"
+      publish_txt "$POSH_WC_RECORD_NAME" "$POSH_WC_RECORD_VALUE"
+      publish_txt "$POSH_ANC_RECORD_NAME" "$POSH_ANC_RECORD_VALUE"
+
+      DNS_IP="$(docker inspect -f '{{range.NetworkSettings.Networks}}{{.IPAddress}}{{end}}' acme-sh)"
+      host -t TXT "$POSH_WC_RECORD_NAME" "$DNS_IP"
+      host -t TXT "$POSH_ANC_RECORD_NAME" "$DNS_IP"
+
+  - name: "Enroll wildcard via dns-persist-01"
+    shell: pwsh
+    env:
+      WILDCARD_NAME: ${{ inputs.WILDCARD_NAME }}
+    run: |
+      $ErrorActionPreference = 'Stop'
+      Import-Module Posh-ACME -Force
+
+      $wcName = if ($env:POSH_WC_NAME) { $env:POSH_WC_NAME } else { $env:WILDCARD_NAME }
+      Write-Host "New-PACertificate Domain=$wcName DnsVariant=dns-persist-01 (wildcard)"
+      $cert = New-PACertificate -Domain $wcName -DnsVariant 'dns-persist-01' -Force
+      if (-not $cert) {
+        throw "Wildcard New-PACertificate returned no certificate object"
+      }
+      Write-Host "Wildcard cert Subject=$($cert.Subject) CertFile=$($cert.CertFile)"
+      "POSH_WC_CERT_FILE=$($cert.CertFile)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+  - name: "openssl verify wildcard leaf"
+    shell: bash
+    env:
+      CA_PATH: ${{ inputs.CA_PATH }}
+    run: |
+      set -euo pipefail
+      : "${POSH_WC_CERT_FILE:?missing POSH_WC_CERT_FILE}"
+      openssl x509 -in "$POSH_WC_CERT_FILE" -noout -subject -issuer -dates
+      openssl verify -CAfile "$CA_PATH/root-ca-cert.pem" -untrusted "$CA_PATH/sub-ca-cert.pem" "$POSH_WC_CERT_FILE"
+      echo "openssl verify OK for wildcard ${POSH_WC_NAME:-}"
+
+  - name: "Enroll child via ancestorDomain (PersistAncestor)"
+    shell: pwsh
+    env:
+      ANCESTOR_NAME: ${{ inputs.ANCESTOR_NAME }}
+      CHILD_NAME: ${{ inputs.CHILD_NAME }}
+    run: |
+      $ErrorActionPreference = 'Stop'
+      Import-Module Posh-ACME -Force
+
+      $child = if ($env:POSH_CHILD_NAME) { $env:POSH_CHILD_NAME } else { $env:CHILD_NAME }
+      $ancestor = if ($env:POSH_ANC_NAME) { $env:POSH_ANC_NAME } else { $env:ANCESTOR_NAME }
+      $pArgs = @{ PersistAncestor = $ancestor }
+
+      Write-Host "New-PACertificate Domain=$child PersistAncestor=$ancestor"
+      $cert = New-PACertificate -Domain $child -DnsVariant 'dns-persist-01' -PluginArgs $pArgs -Force
+      if (-not $cert) {
+        throw "Ancestor-domain New-PACertificate returned no certificate object"
+      }
+      Write-Host "Child cert Subject=$($cert.Subject) CertFile=$($cert.CertFile)"
+      "POSH_CHILD_CERT_FILE=$($cert.CertFile)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+  - name: "openssl verify ancestor-domain child leaf"
+    shell: bash
+    env:
+      CA_PATH: ${{ inputs.CA_PATH }}
+    run: |
+      set -euo pipefail
+      : "${POSH_CHILD_CERT_FILE:?missing POSH_CHILD_CERT_FILE}"
+      openssl x509 -in "$POSH_CHILD_CERT_FILE" -noout -subject -issuer -dates
+      openssl verify -CAfile "$CA_PATH/root-ca-cert.pem" -untrusted "$CA_PATH/sub-ca-cert.pem" "$POSH_CHILD_CERT_FILE"
+      echo "openssl verify OK for child ${POSH_CHILD_NAME:-}"
