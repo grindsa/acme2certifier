@@ -237,8 +237,12 @@ runs:
 
       Write-Host "Submit-OrderFinalize for $child"
       Submit-OrderFinalize | Out-Null
-      Write-Host "Complete-PAOrder (download cert) for $child"
-      $cert = Complete-PAOrder
+      $order = Get-PAOrder -Refresh
+      if ($order.status -ne 'valid') {
+        throw "Expected order valid after finalize, got status=$($order.status)"
+      }
+      Write-Host "Complete-PAOrder (download cert) for $child status=$($order.status)"
+      $cert = $order | Complete-PAOrder
       if (-not $cert) {
         throw "Ancestor-domain enrollment returned no certificate object"
       }
