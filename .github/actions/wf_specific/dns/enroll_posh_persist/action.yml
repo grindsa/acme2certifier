@@ -1,0 +1,65 @@
+name: "enroll_posh_persist"
+description: "Issue certificate via Posh-ACME dns-persist-01 and verify with openssl"
+
+inputs:
+  HOST_NAME:
+    description: "Leaf FQDN to enroll"
+    required: false
+    default: "posh-01.acme"
+  CA_PATH:
+    description: "Directory with root-ca-cert.pem and sub-ca-cert.pem"
+    required: false
+    default: "examples/Docker/data/acme_ca/"
+  ACME_SERVER:
+    description: "ACME server hostname (without namespace)"
+    required: false
+    default: "acme-srv"
+  NAME_SPACE:
+    description: "Docker network name / domain suffix"
+    required: false
+    default: "acme"
+
+runs:
+  using: "composite"
+  steps:
+  - name: "Wait for ACME directory"
+    uses: ./.github/actions/wait_for_directory
+    with:
+      NAME_SPACE: ${{ inputs.NAME_SPACE }}
+      ACME_SERVER: ${{ inputs.ACME_SERVER }}.${{ inputs.NAME_SPACE }}
+
+  - name: "Issue certificate with New-PACertificate dns-persist-01"
+    shell: pwsh
+    env:
+      HOST_NAME: ${{ inputs.HOST_NAME }}
+    run: |
+      $ErrorActionPreference = 'Stop'
+      Import-Module Posh-ACME -Force
+
+      $hostName = if ($env:POSH_HOST_NAME) { $env:POSH_HOST_NAME } else { $env:HOST_NAME }
+      Write-Host "New-PACertificate Domain=$hostName DnsVariant=dns-persist-01"
+
+      $cert = New-PACertificate -Domain $hostName -DnsVariant 'dns-persist-01' -Force
+      if (-not $cert) {
+        throw "New-PACertificate returned no certificate object"
+      }
+      Write-Host "Certificate issued: $($cert.Subject)"
+      Write-Host "CertFile=$($cert.CertFile) FullChainFile=$($cert.FullChainFile)"
+
+      "POSH_CERT_FILE=$($cert.CertFile)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      "POSH_FULLCHAIN_FILE=$($cert.FullChainFile)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+  - name: "openssl verify leaf against CA"
+    shell: bash
+    env:
+      CA_PATH: ${{ inputs.CA_PATH }}
+      HOST_NAME: ${{ inputs.HOST_NAME }}
+    run: |
+      set -euo pipefail
+      : "${POSH_CERT_FILE:?missing POSH_CERT_FILE}"
+      test -f "$POSH_CERT_FILE"
+      test -f "$CA_PATH/root-ca-cert.pem"
+      test -f "$CA_PATH/sub-ca-cert.pem"
+      openssl x509 -in "$POSH_CERT_FILE" -noout -subject -issuer -dates
+      openssl verify -CAfile "$CA_PATH/root-ca-cert.pem" -untrusted "$CA_PATH/sub-ca-cert.pem" "$POSH_CERT_FILE"
+      echo "openssl verify OK for ${POSH_HOST_NAME:-$HOST_NAME}"
