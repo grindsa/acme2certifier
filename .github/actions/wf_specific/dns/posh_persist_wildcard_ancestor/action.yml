@@ -197,7 +197,7 @@ runs:
       openssl verify -CAfile "$CA_PATH/root-ca-cert.pem" -untrusted "$CA_PATH/sub-ca-cert.pem" "$POSH_WC_CERT_FILE"
       echo "openssl verify OK for wildcard ${POSH_WC_NAME:-}"
 
-  - name: "Enroll child via ancestorDomain (PersistAncestor)"
+  - name: "Enroll child via ancestorDomain (Send-ChallengeAck)"
     shell: pwsh
     env:
       ANCESTOR_NAME: ${{ inputs.ANCESTOR_NAME }}
@@ -208,12 +208,38 @@ runs:
 
       $child = if ($env:POSH_CHILD_NAME) { $env:POSH_CHILD_NAME } else { $env:CHILD_NAME }
       $ancestor = if ($env:POSH_ANC_NAME) { $env:POSH_ANC_NAME } else { $env:ANCESTOR_NAME }
-      $pArgs = @{ PersistAncestor = $ancestor }
 
-      Write-Host "New-PACertificate Domain=$child PersistAncestor=$ancestor Plugin=Manual"
-      $cert = New-PACertificate -Domain $child -DnsVariant 'dns-persist-01' -Plugin Manual -PluginArgs $pArgs -Force
+      Write-Host "New-PAOrder Domain=$child DnsVariant=dns-persist-01"
+      New-PAOrder -Domain $child -DnsVariant 'dns-persist-01' | Out-Null
+
+      $auth = Get-PAOrder | Get-PAAuthorization
+      $chal = @($auth.challenges | Where-Object { $_.type -eq 'dns-persist-01' })[0]
+      if (-not $chal -or -not $chal.url) {
+        throw "No dns-persist-01 challenge on authz for $child"
+      }
+      Write-Host "Send-ChallengeAck url=$($chal.url) AncestorDomain=$ancestor"
+      Send-ChallengeAck -ChallengeUrl $chal.url -AncestorDomain $ancestor
+
+      $deadline = (Get-Date).AddSeconds(90)
+      do {
+        Start-Sleep -Seconds 2
+        $order = Get-PAOrder -Refresh
+        $auth = Get-PAOrder | Get-PAAuthorization
+        Write-Host "order=$($order.status) auth=$($auth.status)"
+        if ($order.status -eq 'invalid' -or $auth.status -eq 'invalid') {
+          throw "Ancestor-domain authz/order invalid: order=$($order.status) auth=$($auth.status)"
+        }
+      } while ((Get-Date) -lt $deadline -and $order.status -eq 'pending')
+
+      if ($order.status -ne 'ready') {
+        throw "Expected order ready after ancestorDomain ack, got status=$($order.status)"
+      }
+
+      Write-Host "Submit-OrderFinalize for $child"
+      Submit-OrderFinalize | Out-Null
+      $cert = Get-PACertificate
       if (-not $cert) {
-        throw "Ancestor-domain New-PACertificate returned no certificate object"
+        throw "Ancestor-domain enrollment returned no certificate object"
       }
       Write-Host "Child cert Subject=$($cert.Subject) CertFile=$($cert.CertFile)"
       "POSH_CHILD_CERT_FILE=$($cert.CertFile)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
