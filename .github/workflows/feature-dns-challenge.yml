@@ -241,7 +241,7 @@ jobs:
           SANITIZE_ARTIFACTS: ${{ inputs.sanitize_artifacts }}
 
   # ---------------------------------------------------------
-  # Posh-ACME dns-persist-01 draft-04 (leaf smoke + wildcard/ancestorDomain)
+  # Posh-ACME dns-persist-01 draft-04 (leaf + wildcard/ancestor + negatives)
   # ---------------------------------------------------------
   test-posh-persist:
     permissions:
@@ -315,6 +315,15 @@ jobs:
           ANCESTOR_NAME: posh-anc.acme
           CHILD_NAME: child.posh-anc.acme
           CA_PATH: examples/Docker/data/acme_ca/
+
+      - name: "Posh negatives (wrong digest / expired persistUntil / fallback-off)"
+        uses: ./.github/actions/wf_specific/dns/posh_persist_negatives
+        with:
+          BAD_HOST_NAME: posh-bad.acme
+          EXPIRED_HOST_NAME: posh-exp.acme
+          FALLBACK_OFF_HOST_NAME: posh-fb04.acme
+          CA_PATH: examples/Docker/data/acme_ca/
+          CFG_FILE: examples/Docker/data/acme_srv.cfg
 
       - name: "Channel teardown"
         if: ${{ always() }}

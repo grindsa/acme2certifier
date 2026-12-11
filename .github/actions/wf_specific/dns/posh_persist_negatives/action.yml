@@ -1,0 +1,316 @@
+name: "posh_persist_negatives"
+description: "Posh dns-persist negatives: wrong digest + expired persistUntil fail; fallback-off digest success"
+
+inputs:
+  BAD_HOST_NAME:
+    description: "FQDN with deliberately wrong accountdigest (expect fail)"
+    required: false
+    default: "posh-bad.acme"
+  EXPIRED_HOST_NAME:
+    description: "FQDN with expired persistUntil (expect fail)"
+    required: false
+    default: "posh-exp.acme"
+  FALLBACK_OFF_HOST_NAME:
+    description: "FQDN with valid digest after draft01 fallback disabled (expect success)"
+    required: false
+    default: "posh-fb04.acme"
+  CA_PATH:
+    description: "Directory with root-ca-cert.pem and sub-ca-cert.pem"
+    required: false
+    default: "examples/Docker/data/acme_ca/"
+  CFG_FILE:
+    description: "Path to acme_srv.cfg on the runner"
+    required: false
+    default: "examples/Docker/data/acme_srv.cfg"
+  ACME_SERVER:
+    description: "ACME server hostname (without namespace)"
+    required: false
+    default: "acme-srv"
+  NAME_SPACE:
+    description: "Docker network name / domain suffix"
+    required: false
+    default: "acme"
+
+runs:
+  using: "composite"
+  steps:
+  - name: "Refresh ACME server /etc/hosts mapping"
+    shell: bash
+    env:
+      ACME_SERVER: ${{ inputs.ACME_SERVER }}
+      NAME_SPACE: ${{ inputs.NAME_SPACE }}
+    run: |
+      set -euo pipefail
+      ACME_IP="$(docker inspect -f '{{range.NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$ACME_SERVER")"
+      if [ -z "$ACME_IP" ]; then
+        echo "Could not resolve IP for container $ACME_SERVER" >&2
+        exit 1
+      fi
+      FQDN="${ACME_SERVER}.${NAME_SPACE}"
+      sudo sed -i "/[[:space:]]${FQDN}\$/d" /etc/hosts || true
+      sudo sed -i "/[[:space:]]${ACME_SERVER}\$/d" /etc/hosts || true
+      echo "$ACME_IP $FQDN $ACME_SERVER" | sudo tee -a /etc/hosts
+      getent hosts "$FQDN"
+
+  - name: "Wait for ACME directory"
+    uses: ./.github/actions/wait_for_directory
+    with:
+      NAME_SPACE: ${{ inputs.NAME_SPACE }}
+      ACME_SERVER: ${{ inputs.ACME_SERVER }}.${{ inputs.NAME_SPACE }}
+
+  - name: "Publish wrong-digest + expired-persistUntil TXT records"
+    shell: pwsh
+    env:
+      BAD_HOST_NAME: ${{ inputs.BAD_HOST_NAME }}
+      EXPIRED_HOST_NAME: ${{ inputs.EXPIRED_HOST_NAME }}
+      ACME_SERVER: ${{ inputs.ACME_SERVER }}
+      NAME_SPACE: ${{ inputs.NAME_SPACE }}
+    run: |
+      $ErrorActionPreference = 'Stop'
+      Import-Module Posh-ACME -Force
+
+      $account = Get-PAAccount
+      if (-not $account -or $account.status -ne 'valid') {
+        throw "Expected an existing valid PA account (run posh_persist_prep first)"
+      }
+
+      $fqdnServer = "$env:ACME_SERVER.$env:NAME_SPACE"
+      $server = Get-PAServer
+      $issuer = $null
+      if ($server.meta.issuerDomainNames) {
+        $issuer = @($server.meta.issuerDomainNames)[0]
+      }
+      elseif ($server.meta.caaIdentities) {
+        $issuer = @($server.meta.caaIdentities)[0]
+      }
+      if (-not $issuer) {
+        $issuer = $fqdnServer
+      }
+
+      $badHost = $env:BAD_HOST_NAME
+      $badRecordName = "_validation-persist.$badHost"
+      # Valid shape, wrong digest payload (not derived from this account/domain).
+      $badRecordValue = "$issuer; accountdigest=sha-256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      Write-Host "Wrong-digest TXT name=$badRecordName value=$badRecordValue"
+
+      $expHost = $env:EXPIRED_HOST_NAME
+      $expDigest = Get-DnsPersistAccountDigest -Domain $expHost -Account $account
+      if (-not $expDigest.AccountDigest) {
+        throw "Empty AccountDigest for expired-host $expHost"
+      }
+      $expRecordName = "_validation-persist.$expHost"
+      # persistUntil far in the past (2001-09-09) — record must not authorize.
+      $expRecordValue = "$issuer; accountdigest=$($expDigest.AccountDigest); persistUntil=1000000000"
+      Write-Host "Expired TXT name=$expRecordName value=$expRecordValue"
+
+      "POSH_BAD_NAME=$badHost" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      "POSH_BAD_RECORD_NAME=$badRecordName" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      "POSH_BAD_RECORD_VALUE=$badRecordValue" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      "POSH_EXP_NAME=$expHost" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      "POSH_EXP_RECORD_NAME=$expRecordName" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      "POSH_EXP_RECORD_VALUE=$expRecordValue" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+  - name: "Publish negative-case DNS records into CI DNS"
+    shell: bash
+    run: |
+      set -euo pipefail
+      : "${POSH_BAD_NAME:?}"
+      : "${POSH_BAD_RECORD_NAME:?}"
+      : "${POSH_BAD_RECORD_VALUE:?}"
+      : "${POSH_EXP_NAME:?}"
+      : "${POSH_EXP_RECORD_NAME:?}"
+      : "${POSH_EXP_RECORD_VALUE:?}"
+
+      publish_pair() {
+        local host_name="$1"
+        local record_name="$2"
+        local record_value="$3"
+        docker exec -t \
+          -e HOST_NAME="$host_name" \
+          acme-sh sh -lc '
+            _info(){ echo "$*"; }
+            _sleep(){ sleep "$1"; }
+            _debug(){ :; }
+            . /acmebin/dnsapi/dns_test.sh
+            dns_test_add "$HOST_NAME" "10.0.0.1"
+          '
+        docker exec -t \
+          -e HOST_RECORD_NAME="$record_name" \
+          -e HOST_RECORD_VALUE="$record_value" \
+          acme-sh sh -lc '
+            _info(){ echo "$*"; }
+            _sleep(){ sleep "$1"; }
+            _debug(){ :; }
+            . /acmebin/dnsapi/dns_test.sh
+            dns_test_add "$HOST_RECORD_NAME" "$HOST_RECORD_VALUE"
+          '
+      }
+
+      publish_pair "$POSH_BAD_NAME" "$POSH_BAD_RECORD_NAME" "$POSH_BAD_RECORD_VALUE"
+      publish_pair "$POSH_EXP_NAME" "$POSH_EXP_RECORD_NAME" "$POSH_EXP_RECORD_VALUE"
+
+      DNS_IP="$(docker inspect -f '{{range.NetworkSettings.Networks}}{{.IPAddress}}{{end}}' acme-sh)"
+      host -t TXT "$POSH_BAD_RECORD_NAME" "$DNS_IP"
+      host -t TXT "$POSH_EXP_RECORD_NAME" "$DNS_IP"
+
+  - name: "Enroll wrong-digest host (expect fail)"
+    id: enroll_wrong_digest
+    continue-on-error: true
+    shell: pwsh
+    run: |
+      $ErrorActionPreference = 'Stop'
+      Import-Module Posh-ACME -Force
+      $hostName = $env:POSH_BAD_NAME
+      Write-Host "New-PACertificate Domain=$hostName DnsVariant=dns-persist-01 (expect fail: wrong digest)"
+      New-PACertificate -Domain $hostName -DnsVariant 'dns-persist-01' -Force | Out-Null
+      throw "Wrong-digest enroll unexpectedly succeeded for $hostName"
+
+  - name: "Assert wrong-digest enroll failed"
+    if: ${{ steps.enroll_wrong_digest.outcome != 'failure' }}
+    shell: bash
+    run: |
+      echo "expected wrong-digest enroll to fail; outcome=${{ steps.enroll_wrong_digest.outcome }}"
+      exit 1
+
+  - name: "Enroll expired-persistUntil host (expect fail)"
+    id: enroll_expired
+    continue-on-error: true
+    shell: pwsh
+    run: |
+      $ErrorActionPreference = 'Stop'
+      Import-Module Posh-ACME -Force
+      $hostName = $env:POSH_EXP_NAME
+      Write-Host "New-PACertificate Domain=$hostName DnsVariant=dns-persist-01 (expect fail: expired persistUntil)"
+      New-PACertificate -Domain $hostName -DnsVariant 'dns-persist-01' -Force | Out-Null
+      throw "Expired-persistUntil enroll unexpectedly succeeded for $hostName"
+
+  - name: "Assert expired-persistUntil enroll failed"
+    if: ${{ steps.enroll_expired.outcome != 'failure' }}
+    shell: bash
+    run: |
+      echo "expected expired-persistUntil enroll to fail; outcome=${{ steps.enroll_expired.outcome }}"
+      exit 1
+
+  - name: "Disable dns_persist_draft01_fallback"
+    shell: bash
+    env:
+      CFG_FILE: ${{ inputs.CFG_FILE }}
+      ACME_SERVER: ${{ inputs.ACME_SERVER }}
+      NAME_SPACE: ${{ inputs.NAME_SPACE }}
+    run: |
+      set -euo pipefail
+      sudo chmod 777 "$CFG_FILE"
+      if grep -q '^dns_persist_draft01_fallback:' "$CFG_FILE"; then
+        sudo sed -i 's/^dns_persist_draft01_fallback:.*/dns_persist_draft01_fallback: False/' "$CFG_FILE"
+      else
+        sudo sed -i 's/^dns_persist_01_support: True/dns_persist_01_support: True\ndns_persist_draft01_fallback: False/' "$CFG_FILE"
+      fi
+      cd examples/Docker/
+      docker compose restart
+      ACME_IP="$(docker inspect -f '{{range.NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$ACME_SERVER")"
+      FQDN="${ACME_SERVER}.${NAME_SPACE}"
+      sudo sed -i "/[[:space:]]${FQDN}\$/d" /etc/hosts || true
+      sudo sed -i "/[[:space:]]${ACME_SERVER}\$/d" /etc/hosts || true
+      echo "$ACME_IP $FQDN $ACME_SERVER" | sudo tee -a /etc/hosts
+      getent hosts "$FQDN"
+
+  - name: "Wait for ACME directory after fallback-off"
+    uses: ./.github/actions/wait_for_directory
+    with:
+      NAME_SPACE: ${{ inputs.NAME_SPACE }}
+      ACME_SERVER: ${{ inputs.ACME_SERVER }}.${{ inputs.NAME_SPACE }}
+
+  - name: "Publish valid digest for fallback-off success host"
+    shell: pwsh
+    env:
+      FALLBACK_OFF_HOST_NAME: ${{ inputs.FALLBACK_OFF_HOST_NAME }}
+      ACME_SERVER: ${{ inputs.ACME_SERVER }}
+      NAME_SPACE: ${{ inputs.NAME_SPACE }}
+    run: |
+      $ErrorActionPreference = 'Stop'
+      Import-Module Posh-ACME -Force
+
+      $account = Get-PAAccount
+      if (-not $account -or $account.status -ne 'valid') {
+        throw "Expected an existing valid PA account"
+      }
+
+      $fqdnServer = "$env:ACME_SERVER.$env:NAME_SPACE"
+      $server = Get-PAServer
+      $issuer = $null
+      if ($server.meta.issuerDomainNames) {
+        $issuer = @($server.meta.issuerDomainNames)[0]
+      }
+      elseif ($server.meta.caaIdentities) {
+        $issuer = @($server.meta.caaIdentities)[0]
+      }
+      if (-not $issuer) {
+        $issuer = $fqdnServer
+      }
+
+      $hostName = $env:FALLBACK_OFF_HOST_NAME
+      $digest = Get-DnsPersistAccountDigest -Domain $hostName -Account $account
+      if (-not $digest.AccountDigest) {
+        throw "Empty AccountDigest for $hostName"
+      }
+      $recordName = "_validation-persist.$hostName"
+      $recordValue = "$issuer; accountdigest=$($digest.AccountDigest)"
+      Write-Host "Fallback-off TXT name=$recordName value=$recordValue"
+
+      "POSH_FB_NAME=$hostName" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      "POSH_FB_RECORD_NAME=$recordName" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      "POSH_FB_RECORD_VALUE=$recordValue" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+  - name: "Publish fallback-off success DNS records"
+    shell: bash
+    run: |
+      set -euo pipefail
+      : "${POSH_FB_NAME:?}"
+      : "${POSH_FB_RECORD_NAME:?}"
+      : "${POSH_FB_RECORD_VALUE:?}"
+      docker exec -t \
+        -e HOST_NAME="$POSH_FB_NAME" \
+        acme-sh sh -lc '
+          _info(){ echo "$*"; }
+          _sleep(){ sleep "$1"; }
+          _debug(){ :; }
+          . /acmebin/dnsapi/dns_test.sh
+          dns_test_add "$HOST_NAME" "10.0.0.1"
+        '
+      docker exec -t \
+        -e HOST_RECORD_NAME="$POSH_FB_RECORD_NAME" \
+        -e HOST_RECORD_VALUE="$POSH_FB_RECORD_VALUE" \
+        acme-sh sh -lc '
+          _info(){ echo "$*"; }
+          _sleep(){ sleep "$1"; }
+          _debug(){ :; }
+          . /acmebin/dnsapi/dns_test.sh
+          dns_test_add "$HOST_RECORD_NAME" "$HOST_RECORD_VALUE"
+        '
+      DNS_IP="$(docker inspect -f '{{range.NetworkSettings.Networks}}{{.IPAddress}}{{end}}' acme-sh)"
+      host -t TXT "$POSH_FB_RECORD_NAME" "$DNS_IP"
+
+  - name: "Enroll fallback-off host via Posh digest (expect success)"
+    shell: pwsh
+    run: |
+      $ErrorActionPreference = 'Stop'
+      Import-Module Posh-ACME -Force
+      $hostName = $env:POSH_FB_NAME
+      Write-Host "New-PACertificate Domain=$hostName DnsVariant=dns-persist-01 (fallback off)"
+      $cert = New-PACertificate -Domain $hostName -DnsVariant 'dns-persist-01' -Force
+      if (-not $cert) {
+        throw "Fallback-off New-PACertificate returned no certificate object"
+      }
+      Write-Host "Fallback-off cert Subject=$($cert.Subject) CertFile=$($cert.CertFile)"
+      "POSH_FB_CERT_FILE=$($cert.CertFile)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+  - name: "openssl verify fallback-off leaf"
+    shell: bash
+    env:
+      CA_PATH: ${{ inputs.CA_PATH }}
+    run: |
+      set -euo pipefail
+      : "${POSH_FB_CERT_FILE:?missing POSH_FB_CERT_FILE}"
+      openssl x509 -in "$POSH_FB_CERT_FILE" -noout -subject -issuer -dates
+      openssl verify -CAfile "$CA_PATH/root-ca-cert.pem" -untrusted "$CA_PATH/sub-ca-cert.pem" "$POSH_FB_CERT_FILE"
+      echo "openssl verify OK for fallback-off ${POSH_FB_NAME:-}"
