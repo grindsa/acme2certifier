@@ -41,8 +41,27 @@ runs:
       set -euo pipefail
       docker run -i -v "$PWD/lego:/.lego/" --rm --name lego --network acme goacme/lego accounts register --tls-skip-verify -s "https://$ACME_SERVER.$NAME_SPACE" -a --email "lego@example.com"
       sudo chmod -R a+rX "$PWD/lego/accounts"
-      ACCOUNT_URL=$(jq -r '.registration.accountURL' "$PWD/lego/accounts/$ACME_SERVER.$NAME_SPACE/lego@example.com/account.json")
-      KEY_FILE="$PWD/lego/accounts/$ACME_SERVER.$NAME_SPACE/lego@example.com/keys/lego@example.com.key"
+      ACCT_DIR="$PWD/lego/accounts/$ACME_SERVER.$NAME_SPACE/lego@example.com"
+      ACCOUNT_URL=$(jq -r '.registration.accountURL' "$ACCT_DIR/account.json")
+      # lego v5: <acct>/<id>.key next to account.json; older layouts used keys/<id>.key
+      KEY_FILE=""
+      for candidate in \
+        "$ACCT_DIR/lego@example.com.key" \
+        "$ACCT_DIR/keys/lego@example.com.key"
+      do
+        if [ -f "$candidate" ]; then
+          KEY_FILE="$candidate"
+          break
+        fi
+      done
+      if [ -z "$KEY_FILE" ]; then
+        KEY_FILE=$(find "$ACCT_DIR" -type f -name '*.key' | head -n1 || true)
+      fi
+      if [ -z "$KEY_FILE" ] || [ ! -f "$KEY_FILE" ]; then
+        echo "No lego account private key under $ACCT_DIR" >&2
+        find "$ACCT_DIR" -print >&2 || true
+        exit 1
+      fi
       SRV_NAME="$ACME_SERVER.$NAME_SPACE"
       HOST_NAME="lego-01.$NAME_SPACE"
       HOST_RECORD_NAME="_validation-persist.lego-01.$NAME_SPACE"
