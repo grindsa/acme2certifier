@@ -786,7 +786,6 @@ class Challenge:
                     "authorization__name",
                     "authorization__type",
                     "authorization__value",
-                    "authorization__wildcard",
                     "authorization__token",
                     "authorization__order__account__name",
                     "challenge_message_id",
@@ -825,15 +824,14 @@ class Challenge:
             accounturi = (
                 f"{self.server_name}{acct_path}{account_name}" if account_name else None
             )
+            authz_value = challenge_dic.get("authorization__value") or ""
             self.logger.debug("Challenge._get_challenge_validation_details() ended")
             return {
                 "type": challenge_dic["type"],
                 "token": challenge_dic["token"],
                 "authorization_type": challenge_dic["authorization__type"],
                 "authorization_value": challenge_dic["authorization__value"],
-                "wildcard_request": bool(
-                    challenge_dic.get("authorization__wildcard")
-                ),
+                "wildcard_request": bool(authz_value.startswith("*.")),
                 "jwk_thumbprint": jwk_thumbprint,
                 "keyauthorization": challenge_dic["keyauthorization"],
                 "accounturi": accounturi,
