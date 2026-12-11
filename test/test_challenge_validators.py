@@ -3881,6 +3881,50 @@ class TestDnsPersistChallengeValidator(unittest.TestCase):
         self.assertTrue(result.invalid)
         self.assertIn("malformed", result.error_message)
 
+    def test_176_resolve_domain_r_accepts_lowercased_key(self):
+        """decode_message dkeys_lower yields ancestordomain; still resolve R."""
+        domain_r, err = _dns_persist_resolve_domain_r(
+            "app.child.example.com",
+            {"ancestordomain": "Example.COM"},
+        )
+        self.assertEqual(domain_r, "example.com")
+        self.assertIsNone(err)
+
+    @patch("acme2certifier.acme_srv.helper.uts_now", return_value=1700000000)
+    @patch("acme2certifier.acme_srv.helper.txt_get")
+    def test_177_ancestor_domain_lowercased_key_digest_success(
+        self, mock_txt_get, _
+    ):
+        """Lowercased ancestorDomain key still looks up R with policy=wildcard."""
+        thumb = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"
+        account_url = "https://ca.example/acme/acct/abc"
+        digest = _dns_persist_accountdigest_build("example.com", thumb, account_url)
+        mock_txt_get.return_value = [
+            f"authority.example; accountdigest={digest}; policy=wildcard"
+        ]
+        context = ChallengeContext(
+            challenge_name="test",
+            token="token",
+            jwk_thumbprint=thumb,
+            authorization_type="dns",
+            authorization_value="app.child.example.com",
+            options={
+                "accounturi": account_url,
+                "issuer_domain_names": ["authority.example"],
+                "allow_policy_wildcard": True,
+                "draft01_fallback": False,
+                "challenge_response": {"ancestordomain": "example.com"},
+            },
+        )
+        result = self.validator.perform_validation(context)
+        self.assertTrue(result.success)
+        self.assertEqual(result.details.get("domain_r"), "example.com")
+        mock_txt_get.assert_called_once()
+        self.assertEqual(
+            mock_txt_get.call_args[0][1],
+            "_validation-persist.example.com",
+        )
+
 
 class TestTlsAlpnFirstResolvedIp(unittest.TestCase):
     """Coverage for TlsAlpnChallengeValidator._first_resolved_ip"""
