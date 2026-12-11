@@ -187,6 +187,22 @@ def _dns_persist_public_suffix_blocked(
     return False
 
 
+def _dns_persist_ancestor_domain_raw(
+    challenge_response: Optional[Dict[str, Any]],
+) -> Tuple[bool, Any]:
+    """Return ``(present, value)`` for ``ancestorDomain`` in a challenge response.
+
+    ``decode_message`` lowercases payload keys via ``dkeys_lower``, so wire-format
+    ``ancestorDomain`` arrives as ``ancestordomain``. Accept both spellings.
+    """
+    response = challenge_response or {}
+    if "ancestorDomain" in response:
+        return True, response.get("ancestorDomain")
+    if "ancestordomain" in response:
+        return True, response.get("ancestordomain")
+    return False, None
+
+
 def _dns_persist_resolve_domain_r(
     authorization_value: str,
     challenge_response: Optional[Dict[str, Any]],
@@ -200,11 +216,10 @@ def _dns_persist_resolve_domain_r(
     if not _dns_persist_dns_name_ok(child):
         return None, "Invalid DNS authorization value"
 
-    response = challenge_response or {}
-    if "ancestorDomain" not in response:
+    present, raw = _dns_persist_ancestor_domain_raw(challenge_response)
+    if not present:
         return child, None
 
-    raw = response.get("ancestorDomain")
     if not isinstance(raw, str):
         return None, "ancestorDomain must be a string"
     ancestor = raw.strip().rstrip(".").lower()
@@ -280,7 +295,7 @@ class DnsPersistChallengeValidator(ChallengeValidator):
             context.authorization_value and context.authorization_value.startswith("*.")
         )
         challenge_response = options.get("challenge_response") or {}
-        ancestor_requested = "ancestorDomain" in challenge_response
+        ancestor_requested, _ = _dns_persist_ancestor_domain_raw(challenge_response)
 
         domain_r, ancestor_error = _dns_persist_resolve_domain_r(
             context.authorization_value,

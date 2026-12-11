@@ -237,7 +237,8 @@ runs:
 
       Write-Host "Submit-OrderFinalize for $child"
       Submit-OrderFinalize | Out-Null
-      $cert = Get-PACertificate
+      Write-Host "Complete-PAOrder (download cert) for $child"
+      $cert = Complete-PAOrder
       if (-not $cert) {
         throw "Ancestor-domain enrollment returned no certificate object"
       }
