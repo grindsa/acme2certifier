@@ -210,8 +210,8 @@ runs:
       $ancestor = if ($env:POSH_ANC_NAME) { $env:POSH_ANC_NAME } else { $env:ANCESTOR_NAME }
       $pArgs = @{ PersistAncestor = $ancestor }
 
-      Write-Host "New-PACertificate Domain=$child PersistAncestor=$ancestor"
-      $cert = New-PACertificate -Domain $child -DnsVariant 'dns-persist-01' -PluginArgs $pArgs -Force
+      Write-Host "New-PACertificate Domain=$child PersistAncestor=$ancestor Plugin=Manual"
+      $cert = New-PACertificate -Domain $child -DnsVariant 'dns-persist-01' -Plugin Manual -PluginArgs $pArgs -Force
       if (-not $cert) {
         throw "Ancestor-domain New-PACertificate returned no certificate object"
       }
