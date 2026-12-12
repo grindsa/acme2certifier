@@ -3,6 +3,8 @@
 
 from __future__ import print_function
 import base64
+import math
+from copy import copy
 from typing import Dict, Optional, Tuple, Any, Callable
 from dataclasses import dataclass
 from acme2certifier.acme_srv.db_handler import DBstore
@@ -20,16 +22,44 @@ from acme2certifier.acme_srv.helper import (
     b64_url_recode,
     duration_to_seconds,
     parse_url,
+    config_eab_profile_load,
+    eab_profile_as_bool,
 )
 from acme2certifier.acme_srv.helpers.cahandler_registry import (
     CAHandlerRegistry,
     resolve_default_ca_handler,
 )
 from acme2certifier.acme_srv.helpers.global_variables import DB_ERROR_MSG
+from acme2certifier.acme_srv.helpers.eab_profile import eab_profile_kid_entry_get
 from acme2certifier.acme_srv.helpers.resource_ownership import (
     ResourceOwnershipLookupError,
     check_resource_ownership,
     ownership_lookup_failed,
+)
+
+# Per-certificate ARI options a kid profile may set. Process-wide switches stay
+# on [Renewalinfo] / [CAhandler].
+_EAB_RENEWALINFO_KEYS = frozenset(
+    {
+        "renewal_force",
+        "renewalthreshold_pctg",
+        "renewal_window_duration",
+        "retry_after_timeout",
+    }
+)
+_EAB_RENEWALINFO_BOOL_VALUES = frozenset(
+    {"1", "true", "yes", "on", "0", "false", "no", "off"}
+)
+_CERTIFICATE_FIELDS = (
+    "id",
+    "name",
+    "cert",
+    "cert_raw",
+    "expire_uts",
+    "issue_uts",
+    "created_at",
+    "order__account__name",
+    "order__account__eab_kid",
 )
 
 
@@ -61,16 +91,7 @@ class RenewalinfoRepository:
             return self.dbstore.certificate_lookup(
                 "renewal_info",
                 certid_hex,
-                (
-                    "id",
-                    "name",
-                    "cert",
-                    "cert_raw",
-                    "expire_uts",
-                    "issue_uts",
-                    "created_at",
-                    "order__account__name",
-                ),
+                _CERTIFICATE_FIELDS,
             )
         except Exception as err_:
             self.logger.critical(
@@ -101,6 +122,7 @@ class RenewalinfoRepository:
                     "aki",
                     "created_at",
                     "order__account__name",
+                    "order__account__eab_kid",
                 ],
             )
         except Exception as err_:
@@ -154,6 +176,9 @@ class Renewalinfo(object):
         )
         self.err_msg_dic = error_dic_get(self.logger)
         self.config = RenewalinfoConfig()
+        self._effective_config = self.config
+        self.eab_profiling = False
+        self.eab_handler = None
         self.repository = RenewalinfoRepository(self.dbstore, self.logger)
         self.cahandler = None
 
@@ -234,9 +259,22 @@ class Renewalinfo(object):
         self.logger.debug("Renewalinfo._load_configuration()")
         config_dic = self.config_dic if self.config_dic is not None else load_config()
         self._parse_renewalinfo_section(config_dic)
+        self._load_eab_profile(config_dic)
         self._load_ca_handler(config_dic)
         self._parse_cahandler_section(config_dic)
         self.logger.debug("Renewalinfo._load_configuration() ended.")
+
+    def _load_eab_profile(self, config_dic: object) -> None:
+        """Load the EAB handler used to overlay per-kid ARI settings."""
+        self.logger.debug("Renewalinfo._load_eab_profile()")
+        try:
+            self.eab_profiling, self.eab_handler = config_eab_profile_load(
+                self.logger, config_dic
+            )
+        except Exception as err_:
+            self.logger.error("Failed to load EAB profile for renewalinfo: %s", err_)
+            self.eab_profiling = False
+            self.eab_handler = None
 
     def _parse_cahandler_section(self, config_dic: object) -> None:
         """Parse the [CAHandler] section for ACME URL and profile sync settings."""
@@ -355,12 +393,157 @@ class Renewalinfo(object):
         )
         return cert_dic
 
-    def _generate_renewalinfo_window(self, cert_dic: Dict[str, str]) -> Dict[str, str]:
+    def _parse_eab_bool(self, value: Any) -> bool:
+        """Accept bool and ``eab_profile_as_bool`` tokens. Reject anything else."""
+        if isinstance(value, bool):
+            return eab_profile_as_bool(value)
+        if isinstance(value, int) and value in (0, 1):
+            return eab_profile_as_bool(value)
+        if (
+            isinstance(value, str)
+            and value.strip().lower() in _EAB_RENEWALINFO_BOOL_VALUES
+        ):
+            return eab_profile_as_bool(value)
+        raise ValueError("unsupported boolean")
+
+    def _assign_eab_renewalinfo_value(
+        self, config: RenewalinfoConfig, key: str, value: Any
+    ) -> None:
+        """Set one overlay value. Raise ValueError when *value* is invalid."""
+        if key == "renewal_force":
+            config.renewal_force = self._parse_eab_bool(value)
+            return
+        if key == "renewalthreshold_pctg":
+            if isinstance(value, bool):
+                raise ValueError("unsupported threshold")
+            parsed = float(value)
+            if not math.isfinite(parsed):
+                raise ValueError("unsupported threshold")
+            config.renewalthreshold_pctg = parsed
+            return
+        if key == "retry_after_timeout":
+            if isinstance(value, bool):
+                raise ValueError("unsupported retry_after")
+            config.retry_after_timeout = int(value)
+            return
+        if key == "renewal_window_duration":
+            config.renewal_window_duration = duration_to_seconds(value)
+            return
+        raise ValueError(key)
+
+    def _apply_eab_renewalinfo_block(
+        self, config: RenewalinfoConfig, block: Dict[str, Any], eab_kid: str
+    ) -> None:
+        """Apply present keys from a kid ``renewalinfo`` block onto *config*."""
+        for key, value in block.items():
+            if key not in _EAB_RENEWALINFO_KEYS:
+                self.logger.warning(
+                    "EAB profile: ignoring renewalinfo attribute: key: %s", key
+                )
+                continue
+            try:
+                self._assign_eab_renewalinfo_value(config, key, value)
+            except (TypeError, ValueError) as err_:
+                self.logger.error(
+                    "EAB profile: ignoring invalid renewalinfo %s for kid %s: %s",
+                    key,
+                    eab_kid,
+                    err_,
+                )
+                continue
+            self.logger.info(
+                "%s is set to %s via EAB profiling (eab_kid: %s).",
+                key,
+                getattr(config, key),
+                eab_kid,
+            )
+
+    def _load_eab_renewalinfo_block(self, eab_kid: str) -> Dict[str, Any]:
+        """Return the kid's renewalinfo mapping, or {} when the block is absent."""
+        with self.eab_handler(self.logger) as eab_handler:
+            entry = eab_profile_kid_entry_get(eab_handler.key_file_load(), eab_kid)
+        block = entry.get("renewalinfo", {})
+        if not block:
+            return {}
+        if not isinstance(block, dict):
+            self.logger.warning(
+                "EAB profile: ignoring renewalinfo block for kid %s", eab_kid
+            )
+            return {}
+        return block
+
+    def _renewalinfo_config_for_certificate(
+        self, cert_dic: Optional[Dict[str, Any]]
+    ) -> RenewalinfoConfig:
+        """Copy the process config and overlay the issuing account's kid profile."""
+        config = copy(self.config)
+        if not (self.eab_profiling and self.eab_handler):
+            return config
+        eab_kid = (cert_dic or {}).get("order__account__eab_kid")
+        if not eab_kid:
+            return config
+        try:
+            block = self._load_eab_renewalinfo_block(eab_kid)
+        except Exception as err_:
+            self.logger.error(
+                "Failed to process EAB renewalinfo profile (kid: %s): %s",
+                eab_kid,
+                err_,
+            )
+            return config
+        self._apply_eab_renewalinfo_block(config, block, eab_kid)
+        return config
+
+    def _safe_certificate(self, renewalinfo_string: str) -> Dict[str, Any]:
+        """Look up the local certificate for an EAB overlay. Errors yield {}."""
+        try:
+            return self._lookup_certificate_by_renewalinfo(renewalinfo_string) or {}
+        except Exception as err_:
+            self.logger.error(
+                "Failed to look up certificate for EAB renewalinfo overlay: %s",
+                err_,
+            )
+            return {}
+
+    def _apply_eab_to_upstream(
+        self,
+        renewalinfo_string: str,
+        rc_code: int,
+        renewalinfo_dic: Dict[str, Any],
+    ) -> Tuple[int, Dict[str, Any]]:
+        """Overlay kid ARI settings onto an upstream renewalInfo document."""
+        self._effective_config = self.config
+        if not (self.eab_profiling and self.eab_handler):
+            return rc_code, renewalinfo_dic
+        cert_dic = self._safe_certificate(renewalinfo_string)
+        self._effective_config = self._renewalinfo_config_for_certificate(cert_dic)
+        if not self._effective_config.renewal_force or not cert_dic:
+            return rc_code, renewalinfo_dic
+        forced = self._generate_renewalinfo_window(cert_dic, self._effective_config)
+        window = forced.get("suggestedWindow")
+        if not window:
+            return rc_code, renewalinfo_dic
+        if isinstance(renewalinfo_dic, dict):
+            renewalinfo_dic = dict(renewalinfo_dic)
+            renewalinfo_dic["suggestedWindow"] = window
+        else:
+            renewalinfo_dic = forced
+        if not rc_code or rc_code >= 400:
+            rc_code = 200
+        return rc_code, renewalinfo_dic
+
+    def _generate_renewalinfo_window(
+        self,
+        cert_dic: Dict[str, str],
+        config: Optional[RenewalinfoConfig] = None,
+    ) -> Dict[str, str]:
         self.logger.debug("Renewalinfo._generate_renewalinfo_window()")
+        config = self.config if config is None else config
+        cert_dic = dict(cert_dic)
         if "expire_uts" in cert_dic and cert_dic["expire_uts"]:
             if "issue_uts" not in cert_dic or not cert_dic["issue_uts"]:
                 cert_dic["issue_uts"] = uts_now()
-            if self.config.renewal_force:
+            if config.renewal_force:
                 self.logger.debug("Renewalinfo.get() - force renewal")
                 cert_dic["expire_uts"] = uts_now() + 86400
                 start_uts = int(cert_dic["expire_uts"] - (365 * 86400))
@@ -368,14 +551,14 @@ class Renewalinfo(object):
                 start_uts = (
                     int(
                         (cert_dic["expire_uts"] - cert_dic["issue_uts"])
-                        * self.config.renewalthreshold_pctg
+                        * config.renewalthreshold_pctg
                         / 100
                     )
                     + cert_dic["issue_uts"]
                 )
             end_uts = cert_dic["expire_uts"]
-            if not self.config.renewal_force and self.config.renewal_window_duration:
-                end_uts = min(end_uts, start_uts + self.config.renewal_window_duration)
+            if not config.renewal_force and config.renewal_window_duration:
+                end_uts = min(end_uts, start_uts + config.renewal_window_duration)
             renewalinfo_dic = {
                 "suggestedWindow": {
                     "start": uts_to_date_utc(start_uts),
@@ -390,7 +573,10 @@ class Renewalinfo(object):
     def _get_renewalinfo_data(self, renewalinfo_string: str) -> Dict[str, str]:
         self.logger.debug("Renewalinfo._get_renewalinfo_data()")
         cert_dic = self._lookup_certificate_by_renewalinfo(renewalinfo_string)
-        renewalinfo_dic = self._generate_renewalinfo_window(cert_dic)
+        self._effective_config = self._renewalinfo_config_for_certificate(cert_dic)
+        renewalinfo_dic = self._generate_renewalinfo_window(
+            cert_dic, self._effective_config
+        )
         self.logger.debug(
             "Renewalinfo._get_renewalinfo_data() ended with: %s", renewalinfo_dic
         )
@@ -442,6 +628,7 @@ class Renewalinfo(object):
             return {"code": 404, "data": {}}
 
         renewalinfo_string = self._parse_renewalinfo_string_from_url(url)
+        self._effective_config = self.config
         if self.config.renewalinfo_lookup and hasattr(
             self.cahandler, "lookup_renewalinfo"
         ):
@@ -450,6 +637,9 @@ class Renewalinfo(object):
                 rc_code, renewalinfo_dic = ca_handler.lookup_renewalinfo(
                     self.config.acme_url, renewalinfo_string
                 )
+            rc_code, renewalinfo_dic = self._apply_eab_to_upstream(
+                renewalinfo_string, rc_code, renewalinfo_dic
+            )
         else:
             # ensure serial and aki fields are populated in certificate table
             if not self.repository.get_housekeeping_param("cert_aki_serial_update"):
@@ -470,7 +660,9 @@ class Renewalinfo(object):
             return {
                 "code": rc_code,
                 "data": renewalinfo_dic,
-                "header": {"Retry-After": f"{self.config.retry_after_timeout}"},
+                "header": {
+                    "Retry-After": f"{self._effective_config.retry_after_timeout}"
+                },
             }
         if not rc_code or rc_code < 400:
             rc_code = 404
