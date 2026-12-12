@@ -4,6 +4,14 @@
 
 This is a high-level summary of the most important changes. For a full list of changes, see the [git commit log](https://github.com/grindsa/acme2certifier/commits) and pick the appropriate release branch.
 
+## Changes in 0.47.2
+
+**New Features**:
+
+- Warn when a successful `newAccount` or `newOrder` is signed with a P-256 account key (`kty` `EC`, `crv` `P-256`). The log line is `P-256 account key signed request account=%s crv=P-256`.
+- Warn once per finalize when the CSR public key is P-256 (`CSR public key is P-256 order=%s`).
+- Optional `[Account] p256_account_key_deny` (default `False`). When `True`, a new account key, a key rollover onto P-256, and `newOrder` signed by an existing P-256 account key are rejected with `badPublicKey`. The `newOrder` detail tells the client to rotate the account key. `newAccount` still returns an existing account, and both `newAccount` and `newOrder` still log the warning. See [`docs/acme_srv.md`](docs/acme_srv.md).
+
 ## Changes in 0.47.1
 
 **New Features**:
