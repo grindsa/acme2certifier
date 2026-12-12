@@ -2271,6 +2271,94 @@ class TestAccount(unittest.TestCase):
         self.assertEqual(detail, "Database error")
         self.assertIn("db down", log_cm.output[0])
 
+    def test_129_create_account_warns_on_p256(self):
+        """newAccount with a P-256 key logs a warning and still succeeds."""
+        content = {"protected": {}, "payload": {}}
+        protected = {"jwk": {"kty": "EC", "crv": "P-256", "x": "aa", "y": "bb"}}
+        with patch.object(self.account, "message") as mock_message:
+            mock_message.check.return_value = (200, None, None, protected, {}, None)
+            with patch.object(
+                self.account,
+                "_create_account",
+                return_value=(201, "test_account", None),
+            ):
+                with patch.object(
+                    self.account, "_build_response", return_value="build_response"
+                ):
+                    with self.assertLogs("test_a2c", level="WARNING") as log_cm:
+                        self.assertEqual(
+                            self.account.create_account(content), "build_response"
+                        )
+        self.assertIn(
+            "WARNING:test_a2c:P-256 account key signed request account=test_account crv=P-256",
+            log_cm.output,
+        )
+
+    def test_130_create_account_silent_on_p384(self):
+        """newAccount with a P-384 key does not log the P-256 warning."""
+        content = {"protected": {}, "payload": {}}
+        protected = {"jwk": {"kty": "EC", "crv": "P-384", "x": "aa", "y": "bb"}}
+        with patch.object(self.account, "message") as mock_message:
+            mock_message.check.return_value = (200, None, None, protected, {}, None)
+            with patch.object(
+                self.account,
+                "_create_account",
+                return_value=(201, "test_account", None),
+            ):
+                with patch.object(
+                    self.account, "_build_response", return_value="build_response"
+                ):
+                    with patch.object(self.account.logger, "warning") as mock_warning:
+                        self.assertEqual(
+                            self.account.create_account(content), "build_response"
+                        )
+        mock_warning.assert_not_called()
+
+    def test_131_create_account_silent_when_signature_fails(self):
+        """a failed newAccount signature check does not log the P-256 warning."""
+        content = {"protected": {}, "payload": {}}
+        protected = {"jwk": {"kty": "EC", "crv": "P-256", "x": "aa", "y": "bb"}}
+        with patch.object(self.account, "message") as mock_message:
+            mock_message.check.return_value = (
+                400,
+                "error",
+                "detail",
+                protected,
+                {},
+                None,
+            )
+            with patch.object(
+                self.account, "_build_response", return_value="build_response"
+            ):
+                with patch.object(self.account.logger, "warning") as mock_warning:
+                    self.assertEqual(
+                        self.account.create_account(content), "build_response"
+                    )
+        mock_warning.assert_not_called()
+
+    def test_132_create_account_warns_when_later_check_rejects(self):
+        """a P-256 key still warns when contact, ToS, or EAB rejects the create."""
+        content = {"protected": {}, "payload": {}}
+        protected = {"jwk": {"kty": "EC", "crv": "P-256", "x": "aa", "y": "bb"}}
+        with patch.object(self.account, "message") as mock_message:
+            mock_message.check.return_value = (200, None, None, protected, {}, None)
+            with patch.object(
+                self.account,
+                "_create_account",
+                return_value=(400, "urn:ietf:params:acme:error:malformed", "detail"),
+            ):
+                with patch.object(
+                    self.account, "_build_response", return_value="build_response"
+                ):
+                    with self.assertLogs("test_a2c", level="WARNING") as log_cm:
+                        self.assertEqual(
+                            self.account.create_account(content), "build_response"
+                        )
+        self.assertIn(
+            "WARNING:test_a2c:P-256 account key signed request account= crv=P-256",
+            log_cm.output,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

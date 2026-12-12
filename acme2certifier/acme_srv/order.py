@@ -29,6 +29,7 @@ from acme2certifier.acme_srv.helper import (
     config_eab_profile_load,
     config_dryrun_load,
     is_ip_whitelisted,
+    warn_p256_account_key,
 )
 from acme2certifier.acme_srv.certificate import Certificate
 from acme2certifier.acme_srv.db_handler import DBstore
@@ -1927,6 +1928,26 @@ class Order(object):
         )
         return (field_list, output_list)
 
+    def _warn_p256_account_key(self, account_name: Optional[str]) -> None:
+        """Warn when the account that signed newOrder uses a P-256 key."""
+        self.logger.debug("Order._warn_p256_account_key(%s)", account_name)
+        if not account_name:
+            return
+        try:
+            account_dic = self.repository.account_lookup("name", account_name)
+        except Exception as err_:
+            self.logger.debug("Order._warn_p256_account_key() lookup failed: %s", err_)
+            return
+        if not isinstance(account_dic, dict):
+            return
+        jwk = account_dic.get("jwk")
+        if isinstance(jwk, str):
+            try:
+                jwk = json.loads(jwk)
+            except (TypeError, ValueError):
+                return
+        warn_p256_account_key(self.logger, jwk, account_name)
+
     def create_from_content(self, content: str) -> Dict[str, str]:
         """new order request (renamed from new)"""
         self.logger.debug("Order.create_from_content()")
@@ -1938,6 +1959,7 @@ class Order(object):
         )
 
         if code == 200:
+            self._warn_p256_account_key(account_name)
             error, detail, order_name, auth_dic, expires = self.create_order(
                 payload, account_name
             )

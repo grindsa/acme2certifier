@@ -16,6 +16,7 @@ from acme2certifier.acme_srv.helper import (
     uts_to_date_utc,
     uts_now,
     protected_url_matches_request,
+    warn_p256_account_key,
 )
 from acme2certifier.acme_srv.db_handler import DBstore
 from acme2certifier.acme_srv.message import Message, finish_response
@@ -1091,6 +1092,9 @@ class Account:
                 if code in (200, 201) and message:
                     active.set_attribute(ATTR_ACCOUNT_NAME, str(message))
 
+        account_name = message if code in (200, 201) and isinstance(message, str) else ""
+        jwk = protected.get("jwk") if isinstance(protected, dict) else None
+        warn_p256_account_key(self.logger, jwk, account_name)
         self.logger.debug("Account.create_account() ended with: %s, %s", code, message)
         return self._build_response(code, message, detail, payload)
 
