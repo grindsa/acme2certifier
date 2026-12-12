@@ -4243,6 +4243,27 @@ class TestOrderClass(unittest.TestCase):
         self.assertEqual("pending", result["data"]["status"])
         mock_create.assert_called_once()
 
+    def test_245_process_csr_warns_once_before_enroll(self):
+        """finalize warns once for the CSR and still enrolls."""
+        self.order._get_order_info = MagicMock(return_value={"name": "order1"})
+        cert_mock = MagicMock()
+        cert_mock.store_csr.return_value = "cert1"
+        cert_mock.enroll_and_store.return_value = (None, None)
+        with (
+            patch(
+                "acme2certifier.acme_srv.order.b64_url_recode", return_value="csrval"
+            ),
+            patch(
+                "acme2certifier.acme_srv.order.warn_p256_csr_public_key"
+            ) as mock_warn,
+            patch("acme2certifier.acme_srv.order.Certificate") as cert_class,
+        ):
+            cert_class.return_value.__enter__.return_value = cert_mock
+            code, message, _detail = self.order._process_csr("order1", "csr", "header")
+        self.assertEqual((200, "cert1"), (code, message))
+        mock_warn.assert_called_once_with(self.order.logger, "csr", "order1")
+        cert_mock.enroll_and_store.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

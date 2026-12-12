@@ -62,6 +62,7 @@ from .helpers.csr import (
     csr_unbound_san_types,
     san_general_names_acme_bound,
     san_list_to_bound_names,
+    warn_p256_csr_public_key,
 )
 
 # Cryptographic operations

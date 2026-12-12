@@ -22,6 +22,7 @@ from acme2certifier.acme_srv.helper import (
     uts_to_date_utc,
     uts_now,
     validate_identifier,
+    warn_p256_csr_public_key,
     is_domain_whitelisted,
     is_single_label_name,
     is_shortname_denied,
@@ -1782,6 +1783,7 @@ class Order(object):
             detail = f"order: {order_name} not found"
         else:
             self._apply_finalize_eab_profile(order_name)
+            warn_p256_csr_public_key(self.logger, csr, order_name)
             csr = b64_url_recode(self.logger, csr)
             code, message, detail = self._enroll_certificate_for_order(
                 order_name, csr, header_info
