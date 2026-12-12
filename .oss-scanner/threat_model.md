@@ -1,5 +1,7 @@
 # Threat model — acme2certifier
 
+> Keep aligned with `.cursor/threat-model.md` and `.cursor/skills/a2c-securityreview/threat-model.md`.
+
 acme2certifier is an ACME v2 server/proxy (RFC 8555 and related extensions). It accepts
 certificate lifecycle requests from ACME clients and fulfills them via pluggable CA backends
 (`cahandlers`), optional External Account Binding handlers (`eabhandlers`), challenge validators,
