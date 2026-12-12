@@ -15,7 +15,9 @@ from acme2certifier.acme_srv.helper import (
     error_dic_get,
     uts_to_date_utc,
     uts_now,
+    is_p256_account_jwk,
     protected_url_matches_request,
+    warn_p256_account_key,
 )
 from acme2certifier.acme_srv.db_handler import DBstore
 from acme2certifier.acme_srv.message import Message, finish_response
@@ -30,6 +32,8 @@ from acme2certifier.acme_srv.helpers.otel import (
     set_span_outcome,
     span,
 )
+
+P256_ACCOUNT_KEY_DENIED_DETAIL = "P-256 account keys are not accepted"
 
 
 class ExternalAccountBinding:
@@ -306,6 +310,7 @@ class AccountConfiguration:
     """Configuration for the Account class."""
 
     ecc_only: bool = False
+    p256_account_key_deny: bool = False
     contact_check_disable: bool = False
     tos_check_disable: bool = False
     inner_header_nonce_allow: bool = False
@@ -368,6 +373,9 @@ class Account:
         )
         self.config.ecc_only = config_dic.getboolean(
             "Account", "ecc_only", fallback=False
+        )
+        self.config.p256_account_key_deny = config_dic.getboolean(
+            "Account", "p256_account_key_deny", fallback=False
         )
         self.config.tos_check_disable = config_dic.getboolean(
             "Account", "tos_check_disable", fallback=False
@@ -548,6 +556,14 @@ class Account:
                 400,
                 self.err_msg_dic["malformed"],
                 "jwk and alg required in protected header",
+            )
+
+        if self._new_p256_key_forbidden(protected["jwk"]):
+            self.logger.warning("Account create rejected: P-256 account key")
+            return (
+                400,
+                self.err_msg_dic["badpubkey"],
+                P256_ACCOUNT_KEY_DENIED_DETAIL,
             )
 
         # Prepare account data
@@ -843,6 +859,23 @@ class Account:
                 return 500, self.err_msg_dic["serverinternal"], DB_ERROR_MSG
         return code, message, detail
 
+    def _key_change_jwk_rejection(
+        self, inner_protected: Dict[str, str]
+    ) -> Optional[Tuple[int, str, str]]:
+        """Reject a keyChange whose inner JWK is missing, forbidden, or in use."""
+        self.logger.debug("Account._key_change_jwk_rejection()")
+        if "jwk" not in inner_protected:
+            return (400, self.err_msg_dic["malformed"], "Inner JWS is missing JWK")
+        if self._new_p256_key_forbidden(inner_protected["jwk"]):
+            return (
+                400,
+                self.err_msg_dic["badpubkey"],
+                P256_ACCOUNT_KEY_DENIED_DETAIL,
+            )
+        if self._lookup_account_by_field(json.dumps(inner_protected["jwk"]), "jwk"):
+            return (400, self.err_msg_dic["badpubkey"], "Public key already exists")
+        return None
+
     def _validate_key_change(
         self,
         account_name: str,
@@ -861,18 +894,9 @@ class Account:
             )
             return code, message, detail
 
-        if "jwk" not in inner_protected:
-            return _reject(
-                400, self.err_msg_dic["malformed"], "Inner JWS is missing JWK"
-            )
-
-        key_exists = self._lookup_account_by_field(
-            json.dumps(inner_protected["jwk"]), "jwk"
-        )
-        if key_exists:
-            return _reject(
-                400, self.err_msg_dic["badpubkey"], "Public key already exists"
-            )
+        jwk_rejection = self._key_change_jwk_rejection(inner_protected)
+        if jwk_rejection:
+            return _reject(*jwk_rejection)
 
         if "url" in protected and "url" in inner_protected:
             if protected["url"] != inner_protected["url"]:
@@ -970,6 +994,21 @@ class Account:
                 "%s during account lookup by name: %s", DB_ERROR_MSG, err
             )
             return None
+
+    def _new_p256_key_forbidden(self, jwk: Any) -> bool:
+        """True when this JWK is a new P-256 key and the server rejects those.
+
+        An account that already stores this exact JWK string is left alone so
+        newAccount can still return that account.
+        """
+        self.logger.debug("Account._new_p256_key_forbidden()")
+        if not self.config.p256_account_key_deny or not is_p256_account_jwk(jwk):
+            return False
+        if isinstance(jwk, dict) and self._lookup_account_by_field(
+            json.dumps(jwk), "jwk"
+        ):
+            return False
+        return True
 
     def _lookup_account_by_field(
         self, value: str, field: str
@@ -1105,6 +1144,9 @@ class Account:
                 if code in (200, 201) and message:
                     active.set_attribute(ATTR_ACCOUNT_NAME, str(message))
 
+        account_name = message if code in (200, 201) and isinstance(message, str) else ""
+        jwk = protected.get("jwk") if isinstance(protected, dict) else None
+        warn_p256_account_key(self.logger, jwk, account_name)
         self.logger.debug("Account.create_account() ended with: %s, %s", code, message)
         return self._build_response(code, message, detail, payload)
 

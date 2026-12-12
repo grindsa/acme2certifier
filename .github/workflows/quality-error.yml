@@ -124,6 +124,9 @@ jobs:
       - name: "Test for Challenge Resource"
         uses: ./.github/actions/wf_specific/error_tests/challenge_checks
 
+      - name: "Test P-256 account key warnings and deny"
+        uses: ./.github/actions/wf_specific/error_tests/p256_account_key_checks
+
       - name: "Configure DNS-only RFC 8555 challenges"
         run: |
           sudo sed -i '/^\[Challenge\]/a http_01_support: False\ntls_alpn_01_support: False' examples/Docker/data/acme_srv.cfg

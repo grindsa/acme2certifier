@@ -7,6 +7,7 @@ import logging
 from typing import Dict, List, Optional, Set, Tuple
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 from .encoding import (
     convert_string_to_byte,
     convert_byte_to_string,
@@ -49,6 +50,23 @@ def csr_unbound_san_types(logger: logging.Logger, csr: str) -> List[str]:
 
     logger.debug("Helper.csr_unbound_san_types() ended with: %s", unbound)
     return unbound
+
+
+def warn_p256_csr_public_key(
+    logger: logging.Logger, csr: str, order_name: str
+) -> None:
+    """Warn when a CSR public key is P-256. Issuance is unchanged."""
+    logger.debug("Helper.warn_p256_csr_public_key(%s)", order_name)
+    if not csr:
+        return
+    try:
+        public_key = csr_load(logger, csr).public_key()
+    except Exception as err:
+        logger.debug("Helper.warn_p256_csr_public_key() skipped: %s", err)
+        return
+    curve = getattr(public_key, "curve", None)
+    if isinstance(curve, ec.SECP256R1):
+        logger.warning("CSR public key is P-256 order=%s", order_name)
 
 
 def csr_load(logger: logging.Logger, csr: str) -> x509.CertificateSigningRequest:

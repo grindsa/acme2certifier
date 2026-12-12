@@ -17,12 +17,14 @@ from acme2certifier.acme_srv.helpers.crypto import (
     decode_deserialize,
     decode_message,
     generate_random_string,
+    is_p256_account_jwk,
     jwk_thumbprint_get,
     sha256_hash,
     sha256_hash_hex,
     signature_check,
     string_sanitize,
     unsupported_jwk_detail,
+    warn_p256_account_key,
 )
 from acme2certifier.acme_srv.helpers.encoding import b64_url_encode
 
@@ -395,3 +397,36 @@ class TestCrypto:
             assert crypto_mod._AKP_SUPPORTED is False
         finally:
             crypto_mod._AKP_SUPPORTED = None
+    with patch(
+        "acme2certifier.acme_srv.helpers.crypto.secrets.choice",
+        side_effect=lambda seq: seq[0],
+    ) as mock_choice:
+        result = generate_random_string(logger, 8)
+    assert 8 == mock_choice.call_count
+    assert result == "0" * 8
+    for char in generate_random_string(logger, 64):
+        assert char in digits + ascii_letters
+
+
+def test_629_is_p256_account_jwk(logger: logging.Logger) -> None:
+    """P-256 is EC with crv P-256 only."""
+    del logger
+    assert is_p256_account_jwk({"kty": "EC", "crv": "P-256", "x": "aa", "y": "bb"})
+    assert not is_p256_account_jwk({"kty": "EC", "crv": "P-384", "x": "aa", "y": "bb"})
+    assert not is_p256_account_jwk({"kty": "EC", "x": "aa", "y": "bb"})
+    assert not is_p256_account_jwk({"kty": "RSA", "n": "aa", "e": "AQAB"})
+    assert not is_p256_account_jwk("P-256")
+
+
+def test_630_warn_p256_account_key(logger: logging.Logger) -> None:
+    """warn_p256_account_key logs only for a P-256 JWK."""
+    with patch.object(logger, "warning") as mock_warning:
+        warn_p256_account_key(
+            logger, {"kty": "EC", "crv": "P-256", "x": "aa", "y": "bb"}, "acct"
+        )
+    mock_warning.assert_called_once_with(
+        "P-256 account key signed request account=%s crv=P-256", "acct"
+    )
+    with patch.object(logger, "warning") as mock_warning:
+        warn_p256_account_key(logger, {"kty": "EC", "crv": "P-384"}, "acct")
+    mock_warning.assert_not_called()

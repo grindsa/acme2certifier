@@ -62,6 +62,7 @@ from .helpers.csr import (
     csr_unbound_san_types,
     san_general_names_acme_bound,
     san_list_to_bound_names,
+    warn_p256_csr_public_key,
 )
 
 # Cryptographic operations
@@ -70,12 +71,14 @@ from .helpers.crypto import (
     decode_deserialize,
     decode_message,
     generate_random_string,
+    is_p256_account_jwk,
     jwk_thumbprint_get,
     sha256_hash,
     sha256_hash_hex,
     signature_check,
     string_sanitize,
     unsupported_jwk_detail,
+    warn_p256_account_key,
 )
 
 # Date/time utilities

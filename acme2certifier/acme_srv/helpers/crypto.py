@@ -137,6 +137,27 @@ def sha256_hash_hex(logger: logging.Logger, string: str) -> str:
     return result
 
 
+P256_ACCOUNT_KEY_LOG = "P-256 account key signed request account=%s crv=P-256"
+
+
+def is_p256_account_jwk(pub_key: Any) -> bool:
+    """Return True when pub_key is an EC JWK on curve P-256."""
+    return (
+        isinstance(pub_key, dict)
+        and pub_key.get("kty") == "EC"
+        and pub_key.get("crv") == "P-256"
+    )
+
+
+def warn_p256_account_key(
+    logger: logging.Logger, pub_key: Any, account_name: Optional[str]
+) -> None:
+    """Warn when an account JWK is P-256. The ACME response is unchanged."""
+    logger.debug("Helper.warn_p256_account_key()")
+    if is_p256_account_jwk(pub_key):
+        logger.warning(P256_ACCOUNT_KEY_LOG, account_name or "")
+
+
 def signature_check(
     logger: logging.Logger, message: str, pub_key: Any, json_: bool = False
 ) -> Tuple[bool, Optional[str]]:

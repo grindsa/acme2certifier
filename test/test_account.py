@@ -1380,6 +1380,7 @@ class TestAccount(unittest.TestCase):
         config_mock.getboolean.side_effect = lambda section, key, fallback=False: {
             ("Account", "inner_header_nonce_allow"): True,
             ("Account", "ecc_only"): True,
+            ("Account", "p256_account_key_deny"): True,
             ("Account", "tos_check_disable"): True,
             ("Account", "contact_check_disable"): True,
             ("EABhandler", "eab_strict_mode"): False,
@@ -1410,6 +1411,7 @@ class TestAccount(unittest.TestCase):
             account._load_configuration()
             self.assertTrue(account.config.inner_header_nonce_allow)
             self.assertTrue(account.config.ecc_only)
+            self.assertTrue(account.config.p256_account_key_deny)
             self.assertTrue(account.config.tos_check_disable)
             self.assertTrue(account.config.contact_check_disable)
             self.assertEqual(account.config.tos_url, "http://tos.url")
@@ -2337,6 +2339,236 @@ class TestAccount(unittest.TestCase):
         """no algorithm when protected alg is absent and jwk is not an object"""
         self.assertIsNone(self.account._key_change_alg({"jwk": "not-a-jwk"}))
         self.assertIsNone(self.account._key_change_alg({}))
+    def test_129_create_account_warns_on_p256(self):
+        """newAccount with a P-256 key logs a warning and still succeeds."""
+        content = {"protected": {}, "payload": {}}
+        protected = {"jwk": {"kty": "EC", "crv": "P-256", "x": "aa", "y": "bb"}}
+        with patch.object(self.account, "message") as mock_message:
+            mock_message.check.return_value = (200, None, None, protected, {}, None)
+            with patch.object(
+                self.account,
+                "_create_account",
+                return_value=(201, "test_account", None),
+            ):
+                with patch.object(
+                    self.account, "_build_response", return_value="build_response"
+                ):
+                    with self.assertLogs("test_a2c", level="WARNING") as log_cm:
+                        self.assertEqual(
+                            self.account.create_account(content), "build_response"
+                        )
+        self.assertIn(
+            "WARNING:test_a2c:P-256 account key signed request account=test_account crv=P-256",
+            log_cm.output,
+        )
+
+    def test_130_create_account_silent_on_p384(self):
+        """newAccount with a P-384 key does not log the P-256 warning."""
+        content = {"protected": {}, "payload": {}}
+        protected = {"jwk": {"kty": "EC", "crv": "P-384", "x": "aa", "y": "bb"}}
+        with patch.object(self.account, "message") as mock_message:
+            mock_message.check.return_value = (200, None, None, protected, {}, None)
+            with patch.object(
+                self.account,
+                "_create_account",
+                return_value=(201, "test_account", None),
+            ):
+                with patch.object(
+                    self.account, "_build_response", return_value="build_response"
+                ):
+                    with patch.object(self.account.logger, "warning") as mock_warning:
+                        self.assertEqual(
+                            self.account.create_account(content), "build_response"
+                        )
+        mock_warning.assert_not_called()
+
+    def test_131_create_account_silent_when_signature_fails(self):
+        """a failed newAccount signature check does not log the P-256 warning."""
+        content = {"protected": {}, "payload": {}}
+        protected = {"jwk": {"kty": "EC", "crv": "P-256", "x": "aa", "y": "bb"}}
+        with patch.object(self.account, "message") as mock_message:
+            mock_message.check.return_value = (
+                400,
+                "error",
+                "detail",
+                protected,
+                {},
+                None,
+            )
+            with patch.object(
+                self.account, "_build_response", return_value="build_response"
+            ):
+                with patch.object(self.account.logger, "warning") as mock_warning:
+                    self.assertEqual(
+                        self.account.create_account(content), "build_response"
+                    )
+        mock_warning.assert_not_called()
+
+    def test_132_create_account_warns_when_later_check_rejects(self):
+        """a P-256 key still warns when contact, ToS, or EAB rejects the create."""
+        content = {"protected": {}, "payload": {}}
+        protected = {"jwk": {"kty": "EC", "crv": "P-256", "x": "aa", "y": "bb"}}
+        with patch.object(self.account, "message") as mock_message:
+            mock_message.check.return_value = (200, None, None, protected, {}, None)
+            with patch.object(
+                self.account,
+                "_create_account",
+                return_value=(400, "urn:ietf:params:acme:error:malformed", "detail"),
+            ):
+                with patch.object(
+                    self.account, "_build_response", return_value="build_response"
+                ):
+                    with self.assertLogs("test_a2c", level="WARNING") as log_cm:
+                        self.assertEqual(
+                            self.account.create_account(content), "build_response"
+                        )
+        self.assertIn(
+            "WARNING:test_a2c:P-256 account key signed request account= crv=P-256",
+            log_cm.output,
+        )
+
+    def _p256_jwk(self) -> dict:
+        return {"kty": "EC", "crv": "P-256", "x": "aa", "y": "bb"}
+
+    def _prepare_create(self) -> None:
+        self.account.config.tos_url = None
+        self.account.config.eab_check = False
+        self.account.config.contact_check_disable = True
+
+    def test_133_create_account_denies_new_p256(self):
+        """p256_account_key_deny rejects a P-256 key that is not already stored."""
+        self._prepare_create()
+        self.account.config.p256_account_key_deny = True
+        protected = {"alg": "ES256", "jwk": self._p256_jwk()}
+        with (
+            patch.object(self.account, "_lookup_account_by_field", return_value=None),
+            patch.object(self.account, "_add_account_to_db") as mock_add,
+            self.assertLogs("test_a2c", level="WARNING") as log_cm,
+        ):
+            code, message, detail = self.account._create_account({}, protected)
+        self.assertEqual(400, code)
+        self.assertEqual(self.account.err_msg_dic["badpubkey"], message)
+        self.assertEqual("P-256 account keys are not accepted", detail)
+        mock_add.assert_not_called()
+        self.assertIn(
+            "WARNING:test_a2c:Account create rejected: P-256 account key",
+            log_cm.output,
+        )
+
+    def test_134_create_account_allows_existing_p256_when_denied(self):
+        """an account that already has this P-256 key still gets newAccount."""
+        self._prepare_create()
+        self.account.config.p256_account_key_deny = True
+        protected = {"alg": "ES256", "jwk": self._p256_jwk()}
+        with (
+            patch.object(
+                self.account,
+                "_lookup_account_by_field",
+                return_value={"name": "existing"},
+            ),
+            patch.object(
+                self.account,
+                "_add_account_to_db",
+                return_value=(200, "existing", None),
+            ) as mock_add,
+        ):
+            code, message, detail = self.account._create_account({}, protected)
+        self.assertEqual((200, "existing", None), (code, message, detail))
+        mock_add.assert_called_once()
+
+    def test_135_create_account_allows_p256_when_flag_off(self):
+        """with the flag off, a new P-256 account is stored."""
+        self._prepare_create()
+        self.account.config.p256_account_key_deny = False
+        protected = {"alg": "ES256", "jwk": self._p256_jwk()}
+        with (
+            patch.object(self.account, "_lookup_account_by_field") as mock_lookup,
+            patch.object(
+                self.account,
+                "_add_account_to_db",
+                return_value=(201, "test_account", None),
+            ) as mock_add,
+        ):
+            code, message, _detail = self.account._create_account({}, protected)
+        self.assertEqual((201, "test_account"), (code, message))
+        mock_add.assert_called_once()
+        mock_lookup.assert_not_called()
+
+    def test_136_create_account_allows_p384_when_denied(self):
+        """the deny flag does not apply to P-384."""
+        self._prepare_create()
+        self.account.config.p256_account_key_deny = True
+        protected = {
+            "alg": "ES384",
+            "jwk": {"kty": "EC", "crv": "P-384", "x": "aa", "y": "bb"},
+        }
+        with patch.object(
+            self.account,
+            "_add_account_to_db",
+            return_value=(201, "test_account", None),
+        ) as mock_add:
+            code, message, _detail = self.account._create_account({}, protected)
+        self.assertEqual((201, "test_account"), (code, message))
+        mock_add.assert_called_once()
+
+    def test_137_key_change_denies_p256(self):
+        """a rollover onto P-256 is rejected when the flag is on."""
+        self.account.config.p256_account_key_deny = True
+        protected = {"url": "test", "kid": "kid"}
+        inner_protected = {"jwk": self._p256_jwk(), "url": "test"}
+        inner_payload = {"account": "kid", "oldkey": {"kty": "RSA"}}
+        with (
+            patch.object(self.account, "_lookup_account_by_field", return_value=None),
+            self.assertLogs("test_a2c", level="WARNING") as log_cm,
+        ):
+            code, message, detail = self.account._validate_key_change(
+                "test_account", protected, inner_protected, inner_payload
+            )
+        self.assertEqual(400, code)
+        self.assertEqual(self.account.err_msg_dic["badpubkey"], message)
+        self.assertEqual("P-256 account keys are not accepted", detail)
+        self.assertIn(
+            "WARNING:test_a2c:Key-change validation failed account=test_account detail=P-256 account keys are not accepted",
+            log_cm.output,
+        )
+
+    def test_138_key_change_allows_p256_when_flag_off(self):
+        """with the flag off, a P-256 rollover is not rejected for the curve."""
+        self.account.config.p256_account_key_deny = False
+        protected = {"url": "test", "kid": "kid"}
+        inner_protected = {"jwk": self._p256_jwk(), "url": "test"}
+        inner_payload = {"account": "kid"}
+        with (
+            patch.object(self.account, "_lookup_account_by_field", return_value=None),
+            self.assertLogs("test_a2c", level="WARNING") as log_cm,
+        ):
+            code, message, detail = self.account._validate_key_change(
+                "test_account", protected, inner_protected, inner_payload
+            )
+        self.assertEqual(400, code)
+        self.assertEqual(self.account.err_msg_dic["malformed"], message)
+        self.assertEqual("old key is missing", detail)
+        self.assertIn("old key is missing", log_cm.output[0])
+
+    def test_139_key_change_allows_leaving_p256(self):
+        """rolling from P-256 onto P-384 is not rejected by the deny flag."""
+        self.account.config.p256_account_key_deny = True
+        protected = {"url": "test", "kid": "kid"}
+        inner_protected = {
+            "jwk": {"kty": "EC", "crv": "P-384", "x": "aa", "y": "bb"},
+            "url": "test",
+        }
+        inner_payload = {"account": "kid"}
+        with (
+            patch.object(self.account, "_lookup_account_by_field", return_value=None),
+            self.assertLogs("test_a2c", level="WARNING") as log_cm,
+        ):
+            code, _message, detail = self.account._validate_key_change(
+                "test_account", protected, inner_protected, inner_payload
+            )
+        self.assertEqual(400, code)
+        self.assertEqual("old key is missing", detail)
+        self.assertIn("old key is missing", log_cm.output[0])
 
 
 if __name__ == "__main__":

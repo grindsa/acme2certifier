@@ -4006,6 +4006,274 @@ class TestOrderClass(unittest.TestCase):
         """A non-list identifier payload is stored unchanged."""
         self.assertIsNone(self.order._identifiers_for_persistence(None))
 
+    def test_238_create_from_content_warns_on_p256(self):
+        """newOrder signed by a P-256 account key logs a warning."""
+        self.order.repository.account_lookup.return_value = {
+            "jwk": '{"kty": "EC", "crv": "P-256", "x": "aa", "y": "bb"}'
+        }
+        with patch.object(
+            self.order.message,
+            "check",
+            return_value=(
+                200,
+                None,
+                None,
+                None,
+                {"identifiers": [{"type": "dns", "value": "a"}]},
+                "account",
+            ),
+        ):
+            with patch.object(
+                self.order,
+                "create_order",
+                return_value=(
+                    None,
+                    "detail",
+                    "order",
+                    {"auth1": {"type": "dns", "value": "a"}},
+                    "2026-01-01T00:00:00Z",
+                ),
+            ):
+                with patch.object(
+                    self.order.message,
+                    "prepare_response",
+                    side_effect=lambda resp, stat, **_kwargs: resp,
+                ):
+                    with self.assertLogs("test_a2c", level="WARNING") as log_cm:
+                        result = self.order.create_from_content("content")
+        self.assertIn("header", result)
+        self.assertIn(
+            "WARNING:test_a2c:P-256 account key signed request account=account crv=P-256",
+            log_cm.output,
+        )
+
+    def test_239_create_from_content_silent_on_p384(self):
+        """newOrder signed by a P-384 account key does not log the P-256 warning."""
+        self.order.repository.account_lookup.return_value = {
+            "jwk": '{"kty": "EC", "crv": "P-384", "x": "aa", "y": "bb"}'
+        }
+        with patch.object(
+            self.order.message,
+            "check",
+            return_value=(
+                200,
+                None,
+                None,
+                None,
+                {"identifiers": [{"type": "dns", "value": "a"}]},
+                "account",
+            ),
+        ):
+            with patch.object(
+                self.order,
+                "create_order",
+                return_value=(
+                    None,
+                    "detail",
+                    "order",
+                    {"auth1": {"type": "dns", "value": "a"}},
+                    "2026-01-01T00:00:00Z",
+                ),
+            ):
+                with patch.object(
+                    self.order.message,
+                    "prepare_response",
+                    side_effect=lambda resp, stat, **_kwargs: resp,
+                ):
+                    with patch.object(self.order.logger, "warning") as mock_warning:
+                        result = self.order.create_from_content("content")
+        self.assertIn("header", result)
+        mock_warning.assert_not_called()
+
+    def test_240_create_from_content_silent_when_signature_fails(self):
+        """a failed newOrder signature check does not log the P-256 warning."""
+        self.order.repository.account_lookup.return_value = {
+            "jwk": '{"kty": "EC", "crv": "P-256"}'
+        }
+        with patch.object(
+            self.order.message,
+            "check",
+            return_value=(400, "err", "detail", None, None, None),
+        ):
+            with patch.object(
+                self.order.message,
+                "prepare_response",
+                side_effect=lambda resp, stat, **_kwargs: resp,
+            ):
+                with patch.object(self.order.logger, "warning") as mock_warning:
+                    result = self.order.create_from_content("content")
+        self.assertIsInstance(result, dict)
+        mock_warning.assert_not_called()
+        self.order.repository.account_lookup.assert_not_called()
+
+    def test_241_parse_order_content_does_not_warn_on_p256(self):
+        """order fetch and finalize do not log the P-256 account-key warning."""
+        self.order.repository.account_lookup.return_value = {
+            "jwk": '{"kty": "EC", "crv": "P-256", "x": "aa", "y": "bb"}'
+        }
+        with patch.object(
+            self.order.message,
+            "check",
+            return_value=(200, None, None, {"url": "https://example/order"}, {}, "account"),
+        ):
+            with patch.object(
+                self.order,
+                "_parse_order_message",
+                return_value=(400, "err", "detail", None, None),
+            ):
+                with patch.object(
+                    self.order.message,
+                    "prepare_response",
+                    side_effect=lambda resp, stat, **_kwargs: resp,
+                ):
+                    with patch.object(self.order.logger, "warning") as mock_warning:
+                        result = self.order.parse_order_content("content")
+        self.assertIsInstance(result, dict)
+        mock_warning.assert_not_called()
+
+    def test_242_create_from_content_p256_account_still_orders(self):
+        """with the flag off, newOrder for a P-256 account still succeeds."""
+        self.order.repository.account_lookup.return_value = {
+            "jwk": '{"kty": "EC", "crv": "P-256", "x": "aa", "y": "bb"}'
+        }
+        with patch.object(
+            self.order.message,
+            "check",
+            return_value=(
+                200,
+                None,
+                None,
+                None,
+                {"identifiers": [{"type": "dns", "value": "a"}]},
+                "account",
+            ),
+        ):
+            with patch.object(
+                self.order,
+                "create_order",
+                return_value=(
+                    None,
+                    "detail",
+                    "order",
+                    {"auth1": {"type": "dns", "value": "a"}},
+                    "2026-01-01T00:00:00Z",
+                ),
+            ) as mock_create:
+                with patch.object(
+                    self.order.message,
+                    "prepare_response",
+                    side_effect=lambda resp, stat, **_kwargs: resp,
+                ):
+                    result = self.order.create_from_content("content")
+        self.assertIn("header", result)
+        self.assertEqual("pending", result["data"]["status"])
+        mock_create.assert_called_once()
+
+    def test_243_create_from_content_denies_p256_order(self):
+        """with the flag on, newOrder from a P-256 account asks for key rotation."""
+        self.order.config.p256_account_key_deny = True
+        self.order.repository.account_lookup.return_value = {
+            "jwk": '{"kty": "EC", "crv": "P-256", "x": "aa", "y": "bb"}'
+        }
+        seen = {}
+
+        def _capture(resp, stat, **_kwargs):
+            seen["stat"] = stat
+            return resp
+
+        with patch.object(
+            self.order.message,
+            "check",
+            return_value=(
+                200,
+                None,
+                None,
+                None,
+                {"identifiers": [{"type": "dns", "value": "a"}]},
+                "account",
+            ),
+        ):
+            with patch.object(self.order, "create_order") as mock_create:
+                with patch.object(
+                    self.order.message, "prepare_response", side_effect=_capture
+                ):
+                    with self.assertLogs("test_a2c", level="WARNING") as log_cm:
+                        self.order.create_from_content("content")
+        self.assertEqual(400, seen["stat"]["code"])
+        self.assertEqual(self.order.error_msg_dic["badpubkey"], seen["stat"]["type"])
+        self.assertEqual(
+            "P-256 account keys are not accepted; rotate the account key",
+            seen["stat"]["detail"],
+        )
+        mock_create.assert_not_called()
+        self.assertIn(
+            "WARNING:test_a2c:P-256 account key signed request account=account crv=P-256",
+            log_cm.output,
+        )
+        self.assertIn(
+            "WARNING:test_a2c:Order create rejected: P-256 account key account=account",
+            log_cm.output,
+        )
+
+    def test_244_create_from_content_allows_p384_when_p256_denied(self):
+        """the deny flag does not block newOrder from a P-384 account."""
+        self.order.config.p256_account_key_deny = True
+        self.order.repository.account_lookup.return_value = {
+            "jwk": '{"kty": "EC", "crv": "P-384", "x": "aa", "y": "bb"}'
+        }
+        with patch.object(
+            self.order.message,
+            "check",
+            return_value=(
+                200,
+                None,
+                None,
+                None,
+                {"identifiers": [{"type": "dns", "value": "a"}]},
+                "account",
+            ),
+        ):
+            with patch.object(
+                self.order,
+                "create_order",
+                return_value=(
+                    None,
+                    "detail",
+                    "order",
+                    {"auth1": {"type": "dns", "value": "a"}},
+                    "2026-01-01T00:00:00Z",
+                ),
+            ) as mock_create:
+                with patch.object(
+                    self.order.message,
+                    "prepare_response",
+                    side_effect=lambda resp, stat, **_kwargs: resp,
+                ):
+                    result = self.order.create_from_content("content")
+        self.assertEqual("pending", result["data"]["status"])
+        mock_create.assert_called_once()
+
+    def test_245_process_csr_warns_once_before_enroll(self):
+        """finalize warns once for the CSR and still enrolls."""
+        self.order._get_order_info = MagicMock(return_value={"name": "order1"})
+        cert_mock = MagicMock()
+        cert_mock.store_csr.return_value = "cert1"
+        cert_mock.enroll_and_store.return_value = (None, None)
+        with (
+            patch(
+                "acme2certifier.acme_srv.order.b64_url_recode", return_value="csrval"
+            ),
+            patch(
+                "acme2certifier.acme_srv.order.warn_p256_csr_public_key"
+            ) as mock_warn,
+            patch("acme2certifier.acme_srv.order.Certificate") as cert_class,
+        ):
+            cert_class.return_value.__enter__.return_value = cert_mock
+            code, message, _detail = self.order._process_csr("order1", "csr", "header")
+        self.assertEqual((200, "cert1"), (code, message))
+        mock_warn.assert_called_once_with(self.order.logger, "csr", "order1")
+        cert_mock.enroll_and_store.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()
