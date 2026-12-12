@@ -3,9 +3,13 @@
 
 from __future__ import print_function
 import base64
+import json
 import math
+import os
 from copy import copy
-from typing import Dict, Optional, Tuple, Any, Callable
+from pathlib import Path
+from typing import Dict, FrozenSet, List, Optional, Set, Tuple, Any, Callable
+import yaml
 from dataclasses import dataclass
 from acme2certifier.acme_srv.db_handler import DBstore
 from acme2certifier.acme_srv.message import Message, finish_response
@@ -24,6 +28,9 @@ from acme2certifier.acme_srv.helper import (
     parse_url,
     config_eab_profile_load,
     eab_profile_as_bool,
+    cert_cn_get,
+    cert_san_get,
+    pattern_check,
 )
 from acme2certifier.acme_srv.helpers.cahandler_registry import (
     CAHandlerRegistry,
@@ -57,10 +64,25 @@ _CERTIFICATE_FIELDS = (
     "cert_raw",
     "expire_uts",
     "issue_uts",
+    "serial",
     "created_at",
     "order__account__name",
     "order__account__eab_kid",
 )
+_CERTIFICATE_SERIAL_FIELDS = [
+    "id",
+    "name",
+    "cert",
+    "cert_raw",
+    "expire_uts",
+    "issue_uts",
+    "serial",
+    "aki",
+    "created_at",
+    "order__account__name",
+    "order__account__eab_kid",
+]
+_FORCE_FILE_SUFFIXES = {".json": "json", ".yml": "yaml", ".yaml": "yaml"}
 
 
 @dataclass
@@ -73,6 +95,7 @@ class RenewalinfoConfig:
     renewalinfo_lookup: bool = False
     renewalinfo_disable: bool = False
     renewal_window_duration: Optional[int] = None
+    renewal_force_file: Optional[str] = None
 
 
 class RenewalinfoRepository:
@@ -112,18 +135,7 @@ class RenewalinfoRepository:
                 "serial",
                 serial,
                 operant="is",
-                vlist=[
-                    "id",
-                    "name",
-                    "cert",
-                    "cert_raw",
-                    "expire_uts",
-                    "issue_uts",
-                    "aki",
-                    "created_at",
-                    "order__account__name",
-                    "order__account__eab_kid",
-                ],
+                vlist=_CERTIFICATE_SERIAL_FIELDS,
             )
         except Exception as err_:
             self.logger.critical(
@@ -179,6 +191,12 @@ class Renewalinfo(object):
         self._effective_config = self.config
         self.eab_profiling = False
         self.eab_handler = None
+        self._force_serials: FrozenSet[str] = frozenset()
+        self._force_names: Tuple[str, ...] = tuple()
+        self._force_rules_token: Optional[Tuple[str, int, int]] = None
+        self._force_bad_token: Optional[Tuple[str, int, int]] = None
+        self._force_rules_valid = False
+        self._force_missing_logged = False
         self.repository = RenewalinfoRepository(self.dbstore, self.logger)
         self.cahandler = None
 
@@ -253,6 +271,22 @@ class Renewalinfo(object):
             True,
         )
         self._parse_renewal_window_duration(config_dic)
+        self._parse_renewal_force_file(config_dic)
+
+    def _parse_renewal_force_file(self, config_dic: object) -> None:
+        """Store the optional force-list path. The file is read per request."""
+        try:
+            raw_path = config_dic.get(
+                "Renewalinfo", "renewal_force_file", fallback=None
+            )
+        except Exception as err_:
+            self.logger.error("renewal_force_file parsing error: %s", err_)
+            self.config.renewal_force_file = None
+            return
+        if raw_path is None or str(raw_path).strip() == "":
+            self.config.renewal_force_file = None
+            return
+        self.config.renewal_force_file = str(raw_path).strip()
 
     def _load_configuration(self) -> None:
         """Load renewalinfo configuration from file (harmonized approach)"""
@@ -494,8 +528,229 @@ class Renewalinfo(object):
         self._apply_eab_renewalinfo_block(config, block, eab_kid)
         return config
 
+    def _normalize_force_serial(self, value: Any) -> Optional[str]:
+        """Normalize one serial. Return None when the value is not hex."""
+        if not isinstance(value, str):
+            return None
+        raw = value.strip()
+        if raw.lower().startswith("serial="):
+            raw = raw.split("=", 1)[1].strip()
+        if not raw:
+            return None
+        raw = raw.replace(":", "").replace(" ", "").lower()
+        if raw.startswith("0x"):
+            raw = raw[2:]
+        if not raw:
+            return None
+        raw = raw.lstrip("0") or "0"
+        if any(char not in "0123456789abcdef" for char in raw):
+            return None
+        return raw
+
+    def _normalize_force_name(self, value: Any) -> Optional[str]:
+        """Normalize one DNS pattern. ``*`` is rejected."""
+        if not isinstance(value, str):
+            return None
+        name = value.strip().lower()
+        if not name or name == "*":
+            return None
+        return name
+
+    def _parse_force_document(
+        self, document: Any
+    ) -> Tuple[FrozenSet[str], Tuple[str, ...]]:
+        """Build serial and name sets from a loaded force-file document."""
+        if not isinstance(document, dict):
+            raise ValueError("renewal_force_file must be a mapping")
+        serials: Set[str] = set()
+        names: List[str] = []
+        for key, value in document.items():
+            if key not in ("serials", "names"):
+                self.logger.warning(
+                    "renewal_force_file: ignoring unknown key: %s", key
+                )
+                continue
+            if not isinstance(value, list):
+                raise ValueError(f"renewal_force_file {key} must be a list")
+            for entry in value:
+                if key == "serials":
+                    serial = self._normalize_force_serial(entry)
+                    if serial is None:
+                        self.logger.warning(
+                            "renewal_force_file: skipping serial: %s", entry
+                        )
+                        continue
+                    serials.add(serial)
+                    continue
+                if isinstance(entry, str) and entry.strip() == "*":
+                    self.logger.warning(
+                        "renewal_force_file: ignoring match-all name '*'"
+                    )
+                    continue
+                name = self._normalize_force_name(entry)
+                if name is None:
+                    if isinstance(entry, str) and not entry.strip():
+                        continue
+                    self.logger.warning(
+                        "renewal_force_file: skipping name: %s", entry
+                    )
+                    continue
+                names.append(name)
+        return frozenset(serials), tuple(names)
+
+    def _read_force_document(self, path: str, text: str) -> Any:
+        """Parse force-file text. The suffix selects JSON or YAML."""
+        if not text.strip():
+            return {}
+        kind = _FORCE_FILE_SUFFIXES.get(Path(path).suffix.lower())
+        if kind == "json":
+            return json.loads(text)
+        if kind == "yaml":
+            return yaml.safe_load(text)
+        raise ValueError(f"unsupported renewal_force_file suffix: {Path(path).suffix}")
+
+    def _clear_force_rules(self) -> None:
+        """Drop the in-memory force list."""
+        self._force_serials = frozenset()
+        self._force_names = tuple()
+        self._force_rules_token = None
+        self._force_bad_token = None
+        self._force_rules_valid = False
+
+    def _refresh_force_rules(self) -> None:
+        """Reload the force file when its path, mtime, or size changed."""
+        path = self.config.renewal_force_file
+        if not path:
+            self._clear_force_rules()
+            self._force_missing_logged = False
+            return
+        try:
+            stat_result = os.stat(path)
+        except FileNotFoundError:
+            if not self._force_missing_logged:
+                self.logger.warning("renewal_force_file not found: %s", path)
+                self._force_missing_logged = True
+            self._clear_force_rules()
+            return
+        except OSError as err_:
+            self.logger.error("Failed to stat renewal_force_file %s: %s", path, err_)
+            if not self._force_rules_valid:
+                self._clear_force_rules()
+            return
+        self._force_missing_logged = False
+        token = (path, stat_result.st_mtime_ns, stat_result.st_size)
+        if token == self._force_rules_token and self._force_rules_valid:
+            return
+        if token == self._force_bad_token:
+            return
+        try:
+            file_text = Path(path).read_text(encoding="utf-8")
+            document = self._read_force_document(path, file_text)
+            serials, names = self._parse_force_document(document)
+        except Exception as err_:
+            self.logger.error("Failed to load renewal_force_file %s: %s", path, err_)
+            self._force_bad_token = token
+            if not self._force_rules_valid:
+                self._force_serials = frozenset()
+                self._force_names = tuple()
+            return
+        self._force_serials = serials
+        self._force_names = names
+        self._force_rules_token = token
+        self._force_bad_token = None
+        self._force_rules_valid = True
+        self.logger.info(
+            "Loaded renewal_force_file %s: %s serials, %s names",
+            path,
+            len(serials),
+            len(names),
+        )
+
+    def _url_force_serial(self, renewalinfo_string: str) -> Optional[str]:
+        """Serial from an aki.serial ARI path, normalized. Other paths yield None."""
+        if not renewalinfo_string or "." not in renewalinfo_string:
+            return None
+        try:
+            serial, _aki = self._extract_serial_and_aki_from_string(renewalinfo_string)
+        except Exception as err_:
+            self.logger.error(
+                "Failed to decode ARI serial for renewal force: %s", err_
+            )
+            return None
+        if not serial:
+            return None
+        return self._normalize_force_serial(serial)
+
+    def _force_serial_matches(
+        self, cert_dic: Optional[Dict[str, Any]], renewalinfo_string: str
+    ) -> bool:
+        """True when the certificate serial or the ARI URL serial is listed."""
+        if not self._force_serials:
+            return False
+        stored = self._normalize_force_serial((cert_dic or {}).get("serial") or "")
+        if not stored:
+            stored = self._url_force_serial(renewalinfo_string)
+        return bool(stored and stored in self._force_serials)
+
+    def _certificate_for_names(
+        self, cert_dic: Optional[Dict[str, Any]]
+    ) -> Optional[str]:
+        """PEM or stored certificate text used for CN and SAN matching."""
+        cert_dic = cert_dic or {}
+        for key in ("cert_raw", "cert"):
+            value = cert_dic.get(key)
+            if isinstance(value, str) and value.strip():
+                return value
+        return None
+
+    def _force_name_matches(self, cert_dic: Optional[Dict[str, Any]]) -> bool:
+        """True when the certificate CN or a DNS SAN matches a force-file pattern."""
+        if not self._force_names:
+            return False
+        certificate = self._certificate_for_names(cert_dic)
+        if not certificate:
+            return False
+        try:
+            candidates: List[str] = []
+            common_name = cert_cn_get(self.logger, certificate)
+            if common_name:
+                candidates.append(common_name)
+            for san in cert_san_get(self.logger, certificate) or []:
+                if isinstance(san, str) and san.upper().startswith("DNS:"):
+                    candidates.append(san.split(":", 1)[1])
+        except Exception as err_:
+            self.logger.error(
+                "Failed to read certificate names for renewal force: %s", err_
+            )
+            return False
+        for candidate in candidates:
+            for pattern in self._force_names:
+                if pattern_check(self.logger, candidate, pattern):
+                    return True
+        return False
+
+    def _apply_force_file(
+        self,
+        config: RenewalinfoConfig,
+        cert_dic: Optional[Dict[str, Any]],
+        renewalinfo_string: str,
+    ) -> None:
+        """Turn on renewal_force when the force file matches this certificate."""
+        try:
+            self._refresh_force_rules()
+        except Exception as err_:
+            self.logger.error("Failed to apply renewal_force_file: %s", err_)
+            return
+        if self._force_serial_matches(cert_dic, renewalinfo_string):
+            config.renewal_force = True
+            self.logger.info("renewal_force set by renewal_force_file serial match")
+            return
+        if self._force_name_matches(cert_dic):
+            config.renewal_force = True
+            self.logger.info("renewal_force set by renewal_force_file name match")
+
     def _safe_certificate(self, renewalinfo_string: str) -> Dict[str, Any]:
-        """Look up the local certificate for an EAB overlay. Errors yield {}."""
+        """Look up the local certificate for ARI policy. Errors yield {}."""
         try:
             return self._lookup_certificate_by_renewalinfo(renewalinfo_string) or {}
         except Exception as err_:
@@ -513,10 +768,16 @@ class Renewalinfo(object):
     ) -> Tuple[int, Dict[str, Any]]:
         """Overlay kid ARI settings onto an upstream renewalInfo document."""
         self._effective_config = self.config
-        if not (self.eab_profiling and self.eab_handler):
+        needs_certificate = bool(
+            (self.eab_profiling and self.eab_handler) or self.config.renewal_force_file
+        )
+        if not needs_certificate:
             return rc_code, renewalinfo_dic
         cert_dic = self._safe_certificate(renewalinfo_string)
         self._effective_config = self._renewalinfo_config_for_certificate(cert_dic)
+        self._apply_force_file(
+            self._effective_config, cert_dic, renewalinfo_string
+        )
         if not self._effective_config.renewal_force or not cert_dic:
             return rc_code, renewalinfo_dic
         forced = self._generate_renewalinfo_window(cert_dic, self._effective_config)
@@ -574,6 +835,9 @@ class Renewalinfo(object):
         self.logger.debug("Renewalinfo._get_renewalinfo_data()")
         cert_dic = self._lookup_certificate_by_renewalinfo(renewalinfo_string)
         self._effective_config = self._renewalinfo_config_for_certificate(cert_dic)
+        self._apply_force_file(
+            self._effective_config, cert_dic, renewalinfo_string
+        )
         renewalinfo_dic = self._generate_renewalinfo_window(
             cert_dic, self._effective_config
         )
