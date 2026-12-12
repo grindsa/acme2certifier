@@ -7,7 +7,7 @@ import logging
 import re
 import secrets
 from string import digits, ascii_letters
-from typing import Dict, Tuple
+from typing import Any, Dict, Optional, Tuple
 from jwcrypto import jwk, jws
 from .encoding import B64_DECODE_ERROR, b64decode_pad, b64_encode
 from .validation import dkeys_lower
@@ -98,6 +98,27 @@ def sha256_hash_hex(logger: logging.Logger, string: str) -> str:
     result = hashlib.sha256(string.encode("utf-8")).hexdigest()
     logger.debug("Helper.sha256_hash_hex() ended with %s", result)
     return result
+
+
+P256_ACCOUNT_KEY_LOG = "P-256 account key signed request account=%s crv=P-256"
+
+
+def is_p256_account_jwk(pub_key: Any) -> bool:
+    """Return True when pub_key is an EC JWK on curve P-256."""
+    return (
+        isinstance(pub_key, dict)
+        and pub_key.get("kty") == "EC"
+        and pub_key.get("crv") == "P-256"
+    )
+
+
+def warn_p256_account_key(
+    logger: logging.Logger, pub_key: Any, account_name: Optional[str]
+) -> None:
+    """Warn when an account JWK is P-256. The ACME response is unchanged."""
+    logger.debug("Helper.warn_p256_account_key()")
+    if is_p256_account_jwk(pub_key):
+        logger.warning(P256_ACCOUNT_KEY_LOG, account_name or "")
 
 
 def signature_check(
