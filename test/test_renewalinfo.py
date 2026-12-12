@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 import os
 import sys
+import tempfile
 
 # Add the parent directory to sys.path so we can import acme_srv
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -92,6 +93,7 @@ class TestRenewalinfoRepository(unittest.TestCase):
                 "cert_raw",
                 "expire_uts",
                 "issue_uts",
+                "serial",
                 "created_at",
                 "order__account__name",
                 "order__account__eab_kid",
@@ -118,6 +120,7 @@ class TestRenewalinfoRepository(unittest.TestCase):
                 "cert_raw",
                 "expire_uts",
                 "issue_uts",
+                "serial",
                 "aki",
                 "created_at",
                 "order__account__name",
@@ -1400,6 +1403,205 @@ class TestRenewalinfo(unittest.TestCase):
         )
         self.assertEqual(self.renewalinfo.config.renewalthreshold_pctg, 90.0)
         self.assertIsNone(self.renewalinfo.config.renewal_window_duration)
+
+    def _write_force_file(self, text, suffix=".yml"):
+        """Write a force file and point Renewalinfo at it."""
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = os.path.join(directory.name, "renewal_force" + suffix)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        self.renewalinfo.config.renewal_force_file = path
+        return path
+
+    def _bump_mtime(self, path):
+        stat_result = os.stat(path)
+        os.utime(path, ns=(stat_result.st_atime_ns, stat_result.st_mtime_ns + 1000000))
+
+    def test_079_force_serial_normalization(self):
+        normalize = self.renewalinfo._normalize_force_serial
+        self.assertEqual(normalize("serial=5AF3"), "5af3")
+        self.assertEqual(normalize("5a:f3:00"), "5af300")
+        self.assertEqual(normalize("0x05af300"), "5af300")
+        self.assertEqual(normalize("0000"), "0")
+        self.assertIsNone(normalize("zz"))
+        self.assertIsNone(normalize(""))
+        self.assertIsNone(normalize(12))
+
+    def test_080_force_document_skips_bad_entries(self):
+        serials, names = self.renewalinfo._parse_force_document(
+            {
+                "serials": ["serial=00AB", "zz", 12],
+                "names": ["*.Example.COM", "*", "", "vpn.example"],
+                "other": True,
+            }
+        )
+        self.assertEqual(serials, frozenset({"ab"}))
+        self.assertEqual(names, ("*.example.com", "vpn.example"))
+        self.mock_logger.warning.assert_any_call(
+            "renewal_force_file: ignoring unknown key: %s", "other"
+        )
+        self.mock_logger.warning.assert_any_call(
+            "renewal_force_file: ignoring match-all name '*'"
+        )
+
+    def test_081_force_name_apex_and_wildcard_san_miss(self):
+        certificate = {"cert_raw": "pem"}
+        self.renewalinfo._force_names = ("*.affected.example",)
+        with (
+            patch(
+                "acme2certifier.acme_srv.renewalinfo.cert_cn_get",
+                return_value="affected.example",
+            ),
+            patch(
+                "acme2certifier.acme_srv.renewalinfo.cert_san_get",
+                return_value=[],
+            ),
+        ):
+            self.assertFalse(self.renewalinfo._force_name_matches(certificate))
+        self.renewalinfo._force_names = ("www.affected.example",)
+        with (
+            patch(
+                "acme2certifier.acme_srv.renewalinfo.cert_cn_get",
+                return_value=None,
+            ),
+            patch(
+                "acme2certifier.acme_srv.renewalinfo.cert_san_get",
+                return_value=["DNS:*.affected.example"],
+            ),
+        ):
+            self.assertFalse(self.renewalinfo._force_name_matches(certificate))
+        self.renewalinfo._force_names = ("*.affected.example",)
+        with (
+            patch(
+                "acme2certifier.acme_srv.renewalinfo.cert_cn_get",
+                return_value="www.affected.example",
+            ),
+            patch(
+                "acme2certifier.acme_srv.renewalinfo.cert_san_get",
+                return_value=[],
+            ),
+        ):
+            self.assertTrue(self.renewalinfo._force_name_matches(certificate))
+
+    def test_082_force_file_overrides_eab_false(self):
+        self.renewalinfo.config.renewal_force = False
+        self.renewalinfo.config.renewalthreshold_pctg = 90.0
+        self.renewalinfo.config.renewal_window_duration = None
+        self._enable_eab({"kid-1": {"renewalinfo": {"renewal_force": False}}})
+        self._write_force_file("serials:\n  - 'serial=5AF3'\n")
+        cert = self._issued_cert()
+        cert["serial"] = "5af3"
+        self.renewalinfo._lookup_certificate_by_renewalinfo = MagicMock(
+            return_value=cert
+        )
+        with patch(
+            "acme2certifier.acme_srv.renewalinfo.uts_now", return_value=1_000_000
+        ):
+            result = self.renewalinfo._get_renewalinfo_data("certid")
+        expire = 1_000_000 + 86400
+        start = expire - (365 * 86400)
+        self.assertEqual(result["suggestedWindow"]["start"], uts_to_date_utc(start))
+        self.assertFalse(self.renewalinfo.config.renewal_force)
+        self.assertTrue(self.renewalinfo._effective_config.renewal_force)
+
+    def test_083_bad_force_file_keeps_previous_snapshot(self):
+        path = self._write_force_file("serials:\n  - abcd\n")
+        self.renewalinfo._refresh_force_rules()
+        self.assertEqual(self.renewalinfo._force_serials, frozenset({"abcd"}))
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write("- not-a-mapping\n")
+        self._bump_mtime(path)
+        self.renewalinfo._refresh_force_rules()
+        self.assertEqual(self.renewalinfo._force_serials, frozenset({"abcd"}))
+        self.mock_logger.error.assert_any_call(
+            "Failed to load renewal_force_file %s: %s", path, unittest.mock.ANY
+        )
+
+    def test_084_empty_name_list_does_not_parse_certificate(self):
+        self.renewalinfo.config.renewal_force = False
+        self._write_force_file("serials:\n  - abcd\nnames: []\n")
+        cert = self._issued_cert()
+        cert["serial"] = "ffff"
+        cert["cert_raw"] = "pem"
+        with patch(
+            "acme2certifier.acme_srv.renewalinfo.cert_cn_get"
+        ) as common_name:
+            self.renewalinfo._apply_force_file(
+                self.renewalinfo.config, cert, "certid"
+            )
+            common_name.assert_not_called()
+        self.assertFalse(self.renewalinfo.config.renewal_force)
+
+    def test_085_force_file_replaces_upstream_window(self):
+        self.renewalinfo.config.renewal_force = False
+        self.renewalinfo.config.renewalinfo_lookup = True
+        self.renewalinfo.config.acme_url = "https://acme.example.com"
+        self._write_force_file("names:\n  - lego.acme\n")
+        cert = self._issued_cert()
+        cert["cert_raw"] = "pem"
+        self.renewalinfo._lookup_certificate_by_renewalinfo = MagicMock(
+            return_value=cert
+        )
+        upstream = {
+            "suggestedWindow": {"start": "upstream", "end": "upstream"},
+            "explanationURL": "https://example.invalid/why",
+        }
+        mock_cahandler_instance = MagicMock()
+        mock_cahandler_instance.lookup_renewalinfo.return_value = (200, upstream)
+        mock_cahandler_class = MagicMock()
+        mock_cahandler_class.return_value.__enter__.return_value = (
+            mock_cahandler_instance
+        )
+        mock_cahandler_class.return_value.__exit__.return_value = None
+        self.renewalinfo.cahandler = mock_cahandler_class
+        with (
+            patch(
+                "acme2certifier.acme_srv.renewalinfo.string_sanitize",
+                return_value="foo",
+            ),
+            patch(
+                "acme2certifier.acme_srv.renewalinfo.uts_now", return_value=1_000_000
+            ),
+            patch(
+                "acme2certifier.acme_srv.renewalinfo.cert_cn_get",
+                return_value="lego.acme",
+            ),
+            patch(
+                "acme2certifier.acme_srv.renewalinfo.cert_san_get",
+                return_value=[],
+            ),
+        ):
+            result = self.renewalinfo.get("/acme/renewal-info/foo")
+        expire = 1_000_000 + 86400
+        start = expire - (365 * 86400)
+        self.assertEqual(result["code"], 200)
+        self.assertEqual(
+            result["data"]["suggestedWindow"]["start"], uts_to_date_utc(start)
+        )
+        self.assertEqual(
+            result["data"]["explanationURL"], "https://example.invalid/why"
+        )
+        self.assertEqual(upstream["suggestedWindow"]["start"], "upstream")
+        self.assertFalse(self.renewalinfo.config.renewal_force)
+
+    def test_086_url_serial_used_when_row_serial_empty(self):
+        self.renewalinfo.config.renewal_force = False
+        self.renewalinfo.config.renewal_window_duration = None
+        renewalinfo_string = "o7HC1OX2BxgpOktcbX6PkBEiM0Q.ewAADk0fJjMDAA"
+        self._write_force_file("serials:\n  - 7b00000e4d1f26330300\n")
+        cert = self._issued_cert()
+        self.renewalinfo._lookup_certificate_by_renewalinfo = MagicMock(
+            return_value=cert
+        )
+        with patch(
+            "acme2certifier.acme_srv.renewalinfo.uts_now", return_value=1_000_000
+        ):
+            result = self.renewalinfo._get_renewalinfo_data(renewalinfo_string)
+        expire = 1_000_000 + 86400
+        start = expire - (365 * 86400)
+        self.assertEqual(result["suggestedWindow"]["start"], uts_to_date_utc(start))
+        self.assertTrue(self.renewalinfo._effective_config.renewal_force)
 
 
 if __name__ == "__main__":
