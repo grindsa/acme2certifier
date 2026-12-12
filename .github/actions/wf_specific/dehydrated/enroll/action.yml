@@ -85,7 +85,7 @@ runs:
         set -euo pipefail
         printf 'dehydrated.acme\n' > dehydrated/domains.txt
         docker exec dehydrated dehydrated --config /data/config --cron --force
-        openssl verify -CAfile "${CA_PATH}/root-ca-cert.pem" \
+        sudo openssl verify -CAfile "${CA_PATH}/root-ca-cert.pem" \
           -untrusted "${CA_PATH}/sub-ca-cert.pem" \
           dehydrated/certs/dehydrated.acme/cert.pem
 
@@ -96,7 +96,7 @@ runs:
       run: |
         set -euo pipefail
         docker exec dehydrated dehydrated --config /data/config --cron --force
-        openssl verify -CAfile "${CA_PATH}/root-ca-cert.pem" \
+        sudo openssl verify -CAfile "${CA_PATH}/root-ca-cert.pem" \
           -untrusted "${CA_PATH}/sub-ca-cert.pem" \
           dehydrated/certs/dehydrated.acme/cert.pem
 
@@ -115,7 +115,7 @@ runs:
         set -euo pipefail
         printf 'dehydrated.acme dehydrated2.acme\n' > dehydrated/domains.txt
         docker exec dehydrated dehydrated --config /data/config --cron --force
-        openssl verify -CAfile "${CA_PATH}/root-ca-cert.pem" \
+        sudo openssl verify -CAfile "${CA_PATH}/root-ca-cert.pem" \
           -untrusted "${CA_PATH}/sub-ca-cert.pem" \
           dehydrated/certs/dehydrated.acme/cert.pem
 
@@ -126,7 +126,7 @@ runs:
       run: |
         set -euo pipefail
         docker exec dehydrated dehydrated --config /data/config --cron --force
-        openssl verify -CAfile "${CA_PATH}/root-ca-cert.pem" \
+        sudo openssl verify -CAfile "${CA_PATH}/root-ca-cert.pem" \
           -untrusted "${CA_PATH}/sub-ca-cert.pem" \
           dehydrated/certs/dehydrated.acme/cert.pem
 

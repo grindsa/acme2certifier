@@ -147,11 +147,11 @@ The CI/demo docker-xipki stack therefore:
 1. **Patches** `RestResponder` in `rest.war` so that after a successful POP check, an empty
    (or CN-less) CSR subject is replaced with `CN=<first DNS SAN>` — the same rule as XiPKI ACME.
 2. **Relaxes** the demo `tls` certprofile: optional `C` / `O` / `OU` / `serialNumber` / `CN`
-   (no fixed placeholder value), and marks SAN **critical** + required (RFC 5280 when the
-   subject may be empty).
+   (no fixed placeholder value), and requires SAN in the CSR. SAN is not forced critical:
+   The gateway adds a CN, so the issued subject is not empty.
 
 Result: an empty-subject CSR for `DNS:foo.example` yields a leaf with
-`subject=CN=foo.example` and a critical SAN, instead of `CN=acme-issued.invalid`.
+`subject=CN=foo.example` and the CSR's SAN, instead of `CN=acme-issued.invalid`.
 
 If the CSR already contains a CN, that CN is kept unchanged.
 

@@ -50,7 +50,6 @@ for p in paths:
     for ext in data.get("extensions", []):
         t = ext.get("type") or {}
         if t.get("description") == "subjectAlternativeName" or t.get("oid") == "2.5.29.17":
-            ext["critical"] = True
             ext["required"] = True
             ext["inRequest"] = "required"
     p.write_text(json.dumps(data, indent=2) + "\n")
