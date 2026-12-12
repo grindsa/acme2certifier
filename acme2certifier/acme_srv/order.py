@@ -29,6 +29,7 @@ from acme2certifier.acme_srv.helper import (
     config_eab_profile_load,
     config_dryrun_load,
     is_ip_whitelisted,
+    is_p256_account_jwk,
     warn_p256_account_key,
 )
 from acme2certifier.acme_srv.certificate import Certificate
@@ -37,6 +38,10 @@ from acme2certifier.acme_srv.helpers.global_variables import (
     DRYRUN_ENROLLMENT_SKIPPED_DETAIL,
     ENROLLMENT_FAILED_DETAIL,
     DB_ERROR_MSG,
+)
+
+P256_ORDER_KEY_DENIED_DETAIL = (
+    "P-256 account keys are not accepted; rotate the account key"
 )
 from acme2certifier.acme_srv.helpers.resource_ownership import (
     ResourceOwnershipLookupError,
@@ -214,6 +219,7 @@ class OrderConfiguration:
     dryrun_profilename: Optional[str] = None
     wildcard_certificate_disable: bool = False
     ca_error_details_forward: bool = False
+    p256_account_key_deny: bool = False
 
 
 class Order(object):
@@ -770,6 +776,10 @@ class Order(object):
         if "Challenge" in config_dic:
             self.config.sectigo_sim = config_dic.getboolean(
                 "Challenge", "sectigo_sim", fallback=False
+            )
+        if "Account" in config_dic:
+            self.config.p256_account_key_deny = config_dic.getboolean(
+                "Account", "p256_account_key_deny", fallback=False
             )
         if "Order" in config_dic:
             self.config.tnauthlist_support = config_dic.getboolean(
@@ -1928,7 +1938,7 @@ class Order(object):
         )
         return (field_list, output_list)
 
-    def _warn_p256_account_key(self, account_name: Optional[str]) -> None:
+    def _warn_p256_account_key(self, account_name: Optional[str]) -> Any:
         """Warn when the account that signed newOrder uses a P-256 key."""
         self.logger.debug("Order._warn_p256_account_key(%s)", account_name)
         if not account_name:
@@ -1947,6 +1957,24 @@ class Order(object):
             except (TypeError, ValueError):
                 return
         warn_p256_account_key(self.logger, jwk, account_name)
+        return jwk if isinstance(jwk, dict) else None
+
+    def _p256_new_order_block(
+        self, account_name: Optional[str]
+    ) -> Optional[Tuple[int, str, str]]:
+        """Warn, and reject newOrder when a P-256 account key is forbidden."""
+        self.logger.debug("Order._p256_new_order_block(%s)", account_name)
+        jwk = self._warn_p256_account_key(account_name)
+        if not (self.config.p256_account_key_deny and is_p256_account_jwk(jwk)):
+            return None
+        self.logger.warning(
+            "Order create rejected: P-256 account key account=%s", account_name
+        )
+        return (
+            400,
+            self.error_msg_dic["badpubkey"],
+            P256_ORDER_KEY_DENIED_DETAIL,
+        )
 
     def create_from_content(self, content: str) -> Dict[str, str]:
         """new order request (renamed from new)"""
@@ -1959,7 +1987,10 @@ class Order(object):
         )
 
         if code == 200:
-            self._warn_p256_account_key(account_name)
+            blocked = self._p256_new_order_block(account_name)
+            if blocked:
+                code, message, detail = blocked
+        if code == 200:
             error, detail, order_name, auth_dic, expires = self.create_order(
                 payload, account_name
             )

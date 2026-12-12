@@ -4121,6 +4121,128 @@ class TestOrderClass(unittest.TestCase):
         self.assertIsInstance(result, dict)
         mock_warning.assert_not_called()
 
+    def test_242_create_from_content_p256_account_still_orders(self):
+        """with the flag off, newOrder for a P-256 account still succeeds."""
+        self.order.repository.account_lookup.return_value = {
+            "jwk": '{"kty": "EC", "crv": "P-256", "x": "aa", "y": "bb"}'
+        }
+        with patch.object(
+            self.order.message,
+            "check",
+            return_value=(
+                200,
+                None,
+                None,
+                None,
+                {"identifiers": [{"type": "dns", "value": "a"}]},
+                "account",
+            ),
+        ):
+            with patch.object(
+                self.order,
+                "create_order",
+                return_value=(
+                    None,
+                    "detail",
+                    "order",
+                    {"auth1": {"type": "dns", "value": "a"}},
+                    "2026-01-01T00:00:00Z",
+                ),
+            ) as mock_create:
+                with patch.object(
+                    self.order.message,
+                    "prepare_response",
+                    side_effect=lambda resp, stat, **_kwargs: resp,
+                ):
+                    result = self.order.create_from_content("content")
+        self.assertIn("header", result)
+        self.assertEqual("pending", result["data"]["status"])
+        mock_create.assert_called_once()
+
+    def test_243_create_from_content_denies_p256_order(self):
+        """with the flag on, newOrder from a P-256 account asks for key rotation."""
+        self.order.config.p256_account_key_deny = True
+        self.order.repository.account_lookup.return_value = {
+            "jwk": '{"kty": "EC", "crv": "P-256", "x": "aa", "y": "bb"}'
+        }
+        seen = {}
+
+        def _capture(resp, stat, **_kwargs):
+            seen["stat"] = stat
+            return resp
+
+        with patch.object(
+            self.order.message,
+            "check",
+            return_value=(
+                200,
+                None,
+                None,
+                None,
+                {"identifiers": [{"type": "dns", "value": "a"}]},
+                "account",
+            ),
+        ):
+            with patch.object(self.order, "create_order") as mock_create:
+                with patch.object(
+                    self.order.message, "prepare_response", side_effect=_capture
+                ):
+                    with self.assertLogs("test_a2c", level="WARNING") as log_cm:
+                        self.order.create_from_content("content")
+        self.assertEqual(400, seen["stat"]["code"])
+        self.assertEqual(self.order.error_msg_dic["badpubkey"], seen["stat"]["type"])
+        self.assertEqual(
+            "P-256 account keys are not accepted; rotate the account key",
+            seen["stat"]["detail"],
+        )
+        mock_create.assert_not_called()
+        self.assertIn(
+            "WARNING:test_a2c:P-256 account key signed request account=account crv=P-256",
+            log_cm.output,
+        )
+        self.assertIn(
+            "WARNING:test_a2c:Order create rejected: P-256 account key account=account",
+            log_cm.output,
+        )
+
+    def test_244_create_from_content_allows_p384_when_p256_denied(self):
+        """the deny flag does not block newOrder from a P-384 account."""
+        self.order.config.p256_account_key_deny = True
+        self.order.repository.account_lookup.return_value = {
+            "jwk": '{"kty": "EC", "crv": "P-384", "x": "aa", "y": "bb"}'
+        }
+        with patch.object(
+            self.order.message,
+            "check",
+            return_value=(
+                200,
+                None,
+                None,
+                None,
+                {"identifiers": [{"type": "dns", "value": "a"}]},
+                "account",
+            ),
+        ):
+            with patch.object(
+                self.order,
+                "create_order",
+                return_value=(
+                    None,
+                    "detail",
+                    "order",
+                    {"auth1": {"type": "dns", "value": "a"}},
+                    "2026-01-01T00:00:00Z",
+                ),
+            ) as mock_create:
+                with patch.object(
+                    self.order.message,
+                    "prepare_response",
+                    side_effect=lambda resp, stat, **_kwargs: resp,
+                ):
+                    result = self.order.create_from_content("content")
+        self.assertEqual("pending", result["data"]["status"])
+        mock_create.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()
