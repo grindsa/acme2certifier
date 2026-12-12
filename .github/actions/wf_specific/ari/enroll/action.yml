@@ -9,6 +9,14 @@ inputs:
     description: "Path to CA certificates"
     required: false
     default: "examples/Docker/data/acme_ca/"
+  CONTROL_DOMAIN:
+    description: "Second domain, own lego directory. Renewal must not be indicated. Empty skips it. The container name is the first label so <label>.acme resolves on the acme network."
+    required: false
+    default: ""
+  FORCE_FILE:
+    description: "Host path of renewal_force.yml. When set with CONTROL_DOMAIN, the issued serial is written into this file and the control domain is renewed again. That renewal must be indicated."
+    required: false
+    default: ""
 
 runs:
   using: "composite"
@@ -43,3 +51,59 @@ runs:
       env:
         ACME_SERVER: ${{ inputs.ACME_SERVER }}
         CA_PATH: ${{ inputs.CA_PATH }}
+
+    - name: "Enroll control domain"
+      if: ${{ inputs.CONTROL_DOMAIN != '' }}
+      run: |
+        mkdir lego-control
+        label="${CONTROL_DOMAIN%%.*}"
+        docker run -i -v "$PWD/lego-control:/.lego/" --rm --name "$label" --network acme goacme/lego run --tls-skip-verify -s "https://${ACME_SERVER}" -a --email "lego@example.com" -d "$CONTROL_DOMAIN" --http
+        sudo openssl verify -CAfile "$CA_PATH/root-ca-cert.pem" -untrusted "$CA_PATH/sub-ca-cert.pem" "lego-control/certificates/${CONTROL_DOMAIN}.crt"
+      shell: bash
+      env:
+        ACME_SERVER: ${{ inputs.ACME_SERVER }}
+        CA_PATH: ${{ inputs.CA_PATH }}
+        CONTROL_DOMAIN: ${{ inputs.CONTROL_DOMAIN }}
+
+    - name: "Renew control domain"
+      if: ${{ inputs.CONTROL_DOMAIN != '' }}
+      run: |
+        label="${CONTROL_DOMAIN%%.*}"
+        docker run -i -v "$PWD/lego-control:/.lego/" --rm --name "$label" --network acme goacme/lego run --tls-skip-verify -s "https://${ACME_SERVER}" -a --email "lego@example.com" -d "$CONTROL_DOMAIN" --http --no-random-sleep --log.level "debug" >ari-control.txt 2>&1
+        if grep -q "RenewalInfo endpoint indicates that renewal is needed" ari-control.txt; then
+          echo "control domain ${CONTROL_DOMAIN} was forced to renew"
+          cat ari-control.txt
+          exit 1
+        fi
+        sudo openssl verify -CAfile "$CA_PATH/root-ca-cert.pem" -untrusted "$CA_PATH/sub-ca-cert.pem" "lego-control/certificates/${CONTROL_DOMAIN}.crt"
+      shell: bash
+      env:
+        ACME_SERVER: ${{ inputs.ACME_SERVER }}
+        CA_PATH: ${{ inputs.CA_PATH }}
+        CONTROL_DOMAIN: ${{ inputs.CONTROL_DOMAIN }}
+
+    - name: "Renew control domain by serial"
+      if: ${{ inputs.CONTROL_DOMAIN != '' && inputs.FORCE_FILE != '' }}
+      run: |
+        set -euo pipefail
+        label="${CONTROL_DOMAIN%%.*}"
+        cert="lego-control/certificates/${CONTROL_DOMAIN}.crt"
+        serial_line="$(sudo openssl x509 -in "$cert" -noout -serial)"
+        if [[ ! "$serial_line" =~ ^serial=[0-9A-Fa-f]+$ ]]; then
+          echo "unexpected serial line: ${serial_line}"
+          exit 1
+        fi
+        sudo tee "$FORCE_FILE" >/dev/null <<EOF
+        serials:
+          - "${serial_line}"
+        EOF
+        docker run -i -v "$PWD/lego-control:/.lego/" --rm --name "$label" --network acme goacme/lego run --tls-skip-verify -s "https://${ACME_SERVER}" -a --email "lego@example.com" -d "$CONTROL_DOMAIN" --http --no-random-sleep --log.level "debug" >ari-serial.txt 2>&1
+        grep "RenewalInfo endpoint indicates that renewal is needed" ari-serial.txt
+        cat ari-serial.txt
+        sudo openssl verify -CAfile "$CA_PATH/root-ca-cert.pem" -untrusted "$CA_PATH/sub-ca-cert.pem" "$cert"
+      shell: bash
+      env:
+        ACME_SERVER: ${{ inputs.ACME_SERVER }}
+        CA_PATH: ${{ inputs.CA_PATH }}
+        CONTROL_DOMAIN: ${{ inputs.CONTROL_DOMAIN }}
+        FORCE_FILE: ${{ inputs.FORCE_FILE }}

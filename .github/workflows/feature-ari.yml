@@ -108,6 +108,68 @@ jobs:
           ARTIFACT_NAME: container-tests-${{ matrix.websrv }}-${{ matrix.dbhandler }}.tar.gz
           SANITIZE_ARTIFACTS: ${{ inputs.sanitize_artifacts }}
 
+  # nginx + wsgi: force lego.acme by name, then force lego2.acme by its issued serial
+  test-container-force-file:
+    permissions:
+      contents: read
+      actions: write
+    needs: guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    if: github.repository == 'grindsa/acme2certifier'
+    steps:
+      - name: "checkout GIT"
+        uses: actions/checkout@v7
+
+      - name: "Channel setup"
+        uses: ./.github/actions/channel_container_setup
+        with:
+          RUN_ID: ${{ inputs.run_id }}
+          WEB_SRV: nginx
+          DB_HANDLER: wsgi
+          TOKEN: ${{ secrets.GH_WF_TOKEN }}
+          REPO: ${{ github.repository }}
+
+      - name: "Setup openssl ca_handler"
+        uses: ./.github/actions/setup_openssl_cahandler
+        with:
+          VOLUME_DIR: "examples/Docker/data"
+
+      - name: "Configure renewal force file"
+        run: |
+          sudo chmod 777 examples/Docker/data/acme_srv.cfg
+          sudo tee examples/Docker/data/renewal_force.yml >/dev/null <<'EOF'
+          names:
+            - "lego.acme"
+          EOF
+          printf '\n\n[Renewalinfo]\nrenewal_force_file: volume/renewal_force.yml\n' >> examples/Docker/data/acme_srv.cfg
+
+      - name: "Bring up a2c container"
+        uses: ./.github/actions/container_up
+        with:
+          DB_HANDLER: wsgi
+          WEB_SRV: nginx
+
+      - name: "Test enrollment"
+        uses: ./.github/actions/wf_specific/ari/enroll
+        with:
+          CONTROL_DOMAIN: lego2.acme
+          FORCE_FILE: examples/Docker/data/renewal_force.yml
+
+      - name: "Check container configuration"
+        uses: ./.github/actions/container_check
+        with:
+          DB_HANDLER: wsgi
+          WEB_SRV: nginx
+
+      - name: "Channel teardown"
+        if: ${{ always() }}
+        uses: ./.github/actions/channel_teardown
+        with:
+          DEPLOYMENT_TYPE: container
+          ARTIFACT_NAME: container-tests-nginx-wsgi-force-file.tar.gz
+          SANITIZE_ARTIFACTS: ${{ inputs.sanitize_artifacts }}
+
   # ---------------------------------------------------------
   # Test RPMs (EL8 & EL9) downloaded from the producer run
   # ---------------------------------------------------------
