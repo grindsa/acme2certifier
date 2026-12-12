@@ -1,0 +1,304 @@
+name: "P-256 account key warnings and deny"
+description: "Warn on P-256 account and CSR keys, then reject them when p256_account_key_deny is set"
+inputs:
+  NAME_SPACE:
+    description: "namespace"
+    required: false
+    default: "acme"
+  DEPLOYMENT_TYPE:
+    description: "Deployment type"
+    required: false
+    default: "container"
+  ACME_SERVER:
+    description: "ACME server hostname"
+    required: false
+    default: "acme-srv"
+  HTTP_PORT:
+    description: "ACME server HTTP port"
+    required: false
+    default: "80"
+  ACME_CFG:
+    description: "Host path to acme_srv.cfg"
+    required: false
+    default: "examples/Docker/data/acme_srv.cfg"
+
+runs:
+  using: "composite"
+  steps:
+    - name: "Enable challenge_validation_disable for P-256 finalize"
+      run: |
+        set -euo pipefail
+        sudo sed -i 's/challenge_validation_disable: False/challenge_validation_disable: True/' "${ACME_CFG}"
+        grep -n 'challenge_validation_disable' "${ACME_CFG}"
+      shell: bash
+      env:
+        ACME_CFG: ${{ inputs.ACME_CFG }}
+
+    - name: "Acknowledge naked challenge_validation_disable"
+      uses: ./.github/actions/set_break_glass
+      with:
+        DEPLOYMENT_TYPE: container
+        RECREATE: "true"
+
+    - name: "Wait for ACME directory before P-256 warnings"
+      uses: ./.github/actions/wait_for_directory
+      with:
+        NAME_SPACE: ${{ inputs.NAME_SPACE }}
+        ACME_SERVER: ${{ inputs.ACME_SERVER }}
+        CHECK_HTTPS: "false"
+        HTTP_PORT: ${{ inputs.HTTP_PORT }}
+
+    - name: "Flush logs before P-256 warnings"
+      uses: ./.github/actions/logs_flush
+      with:
+        DEPLOYMENT_TYPE: ${{ inputs.DEPLOYMENT_TYPE }}
+        CONTAINER_NAME: ${{ inputs.ACME_SERVER }}
+
+    - name: "Enroll with a P-256 account key and CSR"
+      working-directory: acmeshell
+      run: |
+        rm -f acmeshell.enroll.log
+        cat <<EOT > commands.shell
+        newKey -id=p256-warn -type=ecdsa
+        newAccount -contacts=p256-warn@bar.local, -keyID=p256-warn -json=/acmeshell/p256-acct.json
+        newOrder -identifiers=p256-warn.bar.local
+        solve -order=0 -identifier=p256-warn.bar.local -challengeType=http-01
+        poll -order=0
+        newKey -id=p256-csr -type=ecdsa
+        finalize -order=0 -keyID=p256-csr
+        EOT
+      shell: bash
+
+    - name: "Run acmeshell P-256 enrollment"
+      working-directory: acmeshell
+      continue-on-error: true
+      run: |
+        docker exec alma bash -c '/acmeshell/acmeshell -directory http://acme-srv -postAsGet=true -printResponses -printRequests -autoregister=false --account="" -in /acmeshell/commands.shell &> /acmeshell/acmeshell.enroll.log'
+      shell: bash
+
+    - name: "Check acmeshell finalized the P-256 order"
+      working-directory: acmeshell
+      run: |
+        set -euo pipefail
+        cat acmeshell.enroll.log
+        grep "finalization requested" acmeshell.enroll.log
+        if grep -q "badPublicKey" acmeshell.enroll.log; then
+          echo "P-256 enrollment was rejected while the deny flag is off" >&2
+          exit 1
+        fi
+      shell: bash
+
+    - name: "Check a2c logs for P-256 account key warning"
+      uses: ./.github/actions/logs_assert
+      with:
+        DEPLOYMENT_TYPE: ${{ inputs.DEPLOYMENT_TYPE }}
+        ACME_SERVER: ${{ inputs.ACME_SERVER }}
+        COMPOSE_SERVICE: ${{ inputs.ACME_SERVER }}
+        PATTERN: "P-256 account key signed request account="
+        FLUSH: "false"
+
+    - name: "Check a2c logs for P-256 CSR warning"
+      uses: ./.github/actions/logs_assert
+      with:
+        DEPLOYMENT_TYPE: ${{ inputs.DEPLOYMENT_TYPE }}
+        ACME_SERVER: ${{ inputs.ACME_SERVER }}
+        COMPOSE_SERVICE: ${{ inputs.ACME_SERVER }}
+        PATTERN: "CSR public key is P-256 order="
+        FLUSH: "true"
+
+    - name: "Enable p256_account_key_deny"
+      run: |
+        set -euo pipefail
+        {
+          echo
+          echo "# p256-account-key-ci"
+          echo "[Account]"
+          echo "p256_account_key_deny: True"
+        } | sudo tee -a "${ACME_CFG}" >/dev/null
+        cd examples/Docker/
+        docker compose restart
+      shell: bash
+      env:
+        ACME_CFG: ${{ inputs.ACME_CFG }}
+
+    - name: "Wait for ACME directory after p256_account_key_deny"
+      uses: ./.github/actions/wait_for_directory
+      with:
+        NAME_SPACE: ${{ inputs.NAME_SPACE }}
+        ACME_SERVER: ${{ inputs.ACME_SERVER }}
+        CHECK_HTTPS: "false"
+        HTTP_PORT: ${{ inputs.HTTP_PORT }}
+
+    - name: "Flush logs before P-256 deny checks"
+      uses: ./.github/actions/logs_flush
+      with:
+        DEPLOYMENT_TYPE: ${{ inputs.DEPLOYMENT_TYPE }}
+        CONTAINER_NAME: ${{ inputs.ACME_SERVER }}
+
+    - name: "Reject a new P-256 account"
+      working-directory: acmeshell
+      run: |
+        rm -f acmeshell.enroll.log
+        cat <<EOT > commands.shell
+        newKey -id=p256-deny -type=ecdsa
+        newAccount -contacts=p256-deny@bar.local, -keyID=p256-deny
+        EOT
+      shell: bash
+
+    - name: "Run acmeshell newAccount with the deny flag"
+      working-directory: acmeshell
+      continue-on-error: true
+      run: |
+        docker exec alma bash -c '/acmeshell/acmeshell -directory http://acme-srv -postAsGet=true -printResponses -printRequests -autoregister=false --account="" -in /acmeshell/commands.shell &> /acmeshell/acmeshell.enroll.log'
+      shell: bash
+
+    - name: "Check newAccount badPublicKey"
+      working-directory: acmeshell
+      run: |
+        set -euo pipefail
+        cat acmeshell.enroll.log
+        grep "urn:ietf:params:acme:error:badPublicKey" acmeshell.enroll.log
+        grep -F "P-256 account keys are not accepted" acmeshell.enroll.log
+        if grep -q "rotate the account key" acmeshell.enroll.log; then
+          echo "newAccount returned the newOrder rotation detail" >&2
+          exit 1
+        fi
+      shell: bash
+
+    - name: "Check a2c logs for rejected P-256 account create"
+      uses: ./.github/actions/logs_assert
+      with:
+        DEPLOYMENT_TYPE: ${{ inputs.DEPLOYMENT_TYPE }}
+        ACME_SERVER: ${{ inputs.ACME_SERVER }}
+        COMPOSE_SERVICE: ${{ inputs.ACME_SERVER }}
+        PATTERN: "Account create rejected: P-256 account key"
+        FLUSH: "true"
+
+    - name: "Reject newOrder from the existing P-256 account"
+      working-directory: acmeshell
+      run: |
+        rm -f acmeshell.enroll.log
+        cat <<EOT > commands.shell
+        loadAccount /acmeshell/p256-acct.json
+        newOrder -identifiers=p256-deny-order.bar.local
+        EOT
+      shell: bash
+
+    - name: "Run acmeshell newOrder with the deny flag"
+      working-directory: acmeshell
+      continue-on-error: true
+      run: |
+        docker exec alma bash -c '/acmeshell/acmeshell -directory http://acme-srv -postAsGet=true -printResponses -printRequests -autoregister=false --account="" -in /acmeshell/commands.shell &> /acmeshell/acmeshell.enroll.log'
+      shell: bash
+
+    - name: "Check newOrder asks for key rotation"
+      working-directory: acmeshell
+      run: |
+        set -euo pipefail
+        cat acmeshell.enroll.log
+        grep "urn:ietf:params:acme:error:badPublicKey" acmeshell.enroll.log
+        grep -F "rotate the account key" acmeshell.enroll.log
+      shell: bash
+
+    - name: "Check a2c logs for rejected P-256 newOrder"
+      uses: ./.github/actions/logs_assert
+      with:
+        DEPLOYMENT_TYPE: ${{ inputs.DEPLOYMENT_TYPE }}
+        ACME_SERVER: ${{ inputs.ACME_SERVER }}
+        COMPOSE_SERVICE: ${{ inputs.ACME_SERVER }}
+        PATTERN: "Order create rejected: P-256 account key account="
+        FLUSH: "true"
+
+    - name: "Reject a rollover onto P-256"
+      working-directory: acmeshell
+      run: |
+        rm -f acmeshell.enroll.log
+        cat <<EOT > commands.shell
+        loadAccount /acmeshell/p256-acct.json
+        newKey -id=p256-next -type=ecdsa
+        keyRollover -keyID=p256-next
+        EOT
+      shell: bash
+
+    - name: "Run acmeshell P-256 key rollover"
+      working-directory: acmeshell
+      continue-on-error: true
+      run: |
+        docker exec alma bash -c '/acmeshell/acmeshell -directory http://acme-srv -postAsGet=true -printResponses -printRequests -autoregister=false --account="" -in /acmeshell/commands.shell &> /acmeshell/acmeshell.enroll.log'
+      shell: bash
+
+    - name: "Check P-256 rollover badPublicKey"
+      working-directory: acmeshell
+      run: |
+        set -euo pipefail
+        cat acmeshell.enroll.log
+        grep "urn:ietf:params:acme:error:badPublicKey" acmeshell.enroll.log
+        if grep "Rollover for" acmeshell.enroll.log | grep -q "completed"; then
+          echo "P-256 rollover completed while the deny flag is on" >&2
+          exit 1
+        fi
+      shell: bash
+
+    - name: "Check a2c logs for rejected P-256 rollover"
+      uses: ./.github/actions/logs_assert
+      with:
+        DEPLOYMENT_TYPE: ${{ inputs.DEPLOYMENT_TYPE }}
+        ACME_SERVER: ${{ inputs.ACME_SERVER }}
+        COMPOSE_SERVICE: ${{ inputs.ACME_SERVER }}
+        PATTERN: "Key-change validation failed"
+        FLUSH: "true"
+
+    - name: "Rotate the account to RSA and place an order"
+      working-directory: acmeshell
+      run: |
+        rm -f acmeshell.enroll.log
+        cat <<EOT > commands.shell
+        loadAccount /acmeshell/p256-acct.json
+        newKey -id=rsa-next -type=rsa
+        keyRollover -keyID=rsa-next
+        newOrder -identifiers=p256-rotated.bar.local
+        EOT
+      shell: bash
+
+    - name: "Run acmeshell RSA rollover and newOrder"
+      working-directory: acmeshell
+      continue-on-error: true
+      run: |
+        docker exec alma bash -c '/acmeshell/acmeshell -directory http://acme-srv -postAsGet=true -printResponses -printRequests -autoregister=false --account="" -in /acmeshell/commands.shell &> /acmeshell/acmeshell.enroll.log'
+      shell: bash
+
+    - name: "Check RSA rollover can still order"
+      working-directory: acmeshell
+      run: |
+        set -euo pipefail
+        cat acmeshell.enroll.log
+        grep "Rollover for" acmeshell.enroll.log | grep "completed"
+        grep -F '"status": "pending"' acmeshell.enroll.log
+        if grep -q "badPublicKey" acmeshell.enroll.log; then
+          echo "RSA account was rejected by the P-256 deny flag" >&2
+          exit 1
+        fi
+      shell: bash
+
+    - name: "Restore challenge validation and the P-256 deny flag"
+      if: always()
+      run: |
+        set -euo pipefail
+        if grep -q 'challenge_validation_disable: True' "${ACME_CFG}"; then
+          sudo sed -i 's/challenge_validation_disable: True/challenge_validation_disable: False/' "${ACME_CFG}"
+        fi
+        sudo sed -i '/^# p256-account-key-ci$/,/^p256_account_key_deny:/d' "${ACME_CFG}"
+        cd examples/Docker/
+        docker compose restart
+      shell: bash
+      env:
+        ACME_CFG: ${{ inputs.ACME_CFG }}
+
+    - name: "Wait for ACME directory after P-256 cfg restore"
+      if: always()
+      uses: ./.github/actions/wait_for_directory
+      with:
+        NAME_SPACE: ${{ inputs.NAME_SPACE }}
+        ACME_SERVER: ${{ inputs.ACME_SERVER }}
+        CHECK_HTTPS: "false"
+        HTTP_PORT: ${{ inputs.HTTP_PORT }}
