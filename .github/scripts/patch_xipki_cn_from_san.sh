@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Patch a live docker-xipki stack (XiPKI 6.3.0 REST gateway) so empty ACME CSR
-# subjects become CN=<first DNS SAN>, and drop the acme-issued.invalid profile CN.
+# subjects become CN=<first DNS SAN>, drop the acme-issued.invalid profile CN,
+# and make tls keyUsage EC-safe (no required keyEncipherment/dataEncipherment).
 #
 # Usage (on the XiPKI host):
 #   STACK_DIR=/srv/stacks/xipki DATA_DIR=/srv/data/xipki \
@@ -22,7 +23,7 @@ fi
 
 export STACK_DIR DATA_DIR
 
-echo "==> Patching tls certprofile (remove acme-issued.invalid)"
+echo "==> Patching tls certprofile (ACME empty CN + EC-safe keyUsage)"
 python3 - <<'PY'
 import json
 import os
@@ -34,6 +35,10 @@ paths = [
     Path(stack_dir) / "xipki-mgmt-cli/xipki/ca-setup/certprofile/certprofile-tls.json",
     Path(data_dir) / "mgmt-cli/xipki/ca-setup/certprofile/certprofile-tls.json",
 ]
+# Stock tls profile requires keyEncipherment/dataEncipherment for every key.
+# Those bits are invalid for id-ecPublicKey (RFC 8813); XiPKI then returns
+# HTTP 400 on enroll-cert for default lego/ACME EC CSRs.
+_EC_UNSAFE_KU = frozenset({"keyEncipherment", "dataEncipherment"})
 for p in paths:
     if not p.is_file():
         print(f"skip missing {p}")
@@ -52,6 +57,22 @@ for p in paths:
         if t.get("description") == "subjectAlternativeName" or t.get("oid") == "2.5.29.17":
             ext["required"] = True
             ext["inRequest"] = "required"
+        if t.get("description") == "keyUsage" or t.get("oid") == "2.5.29.15":
+            ku = ext.setdefault("keyUsage", {})
+            usages = [
+                u
+                for u in ku.get("usages", [])
+                if u.get("value") not in _EC_UNSAFE_KU
+            ]
+            if not any(u.get("value") == "digitalSignature" for u in usages):
+                usages.insert(
+                    0, {"required": True, "value": "digitalSignature"}
+                )
+            else:
+                for u in usages:
+                    if u.get("value") == "digitalSignature":
+                        u["required"] = True
+            ku["usages"] = usages
     p.write_text(json.dumps(data, indent=2) + "\n")
     print(f"updated {p}")
 PY

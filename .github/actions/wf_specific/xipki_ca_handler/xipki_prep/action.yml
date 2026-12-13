@@ -364,10 +364,12 @@ runs:
     working-directory: ${{ inputs.WORKING_DIR }}
     run: |
       set -euo pipefail
+      # ACME-shaped CSR: empty subject, DNS SAN only, EC P-384 (lego default).
       CN="ci-$(date +%s).example.org"
-      openssl req -new -newkey rsa:2048 -nodes \
+      openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:secp384r1 -nodes \
         -keyout /tmp/xipki-ci.key -out /tmp/xipki-ci.csr -outform DER \
-        -subj "/C=DE/O=acme2certifier/CN=${CN}"
+        -subj "/" \
+        -addext "subjectAltName=DNS:${CN}"
       BASE="http://127.0.0.1:8082/rest/${{ inputs.CA_ALIAS }}"
       if ! curl -sf --max-time 5 -o /dev/null "${BASE}/cacert"; then
         BASE="https://127.0.0.1:8445/rest/${{ inputs.CA_ALIAS }}"

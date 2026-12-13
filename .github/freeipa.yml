@@ -5,10 +5,6 @@ services:
     hostname: freeipa.server.acme
     networks:
       - server.acme
-    ports:
-      - "80:80"
-      - "443:443"
-      - "8443:8443"
     environment:
       - PASSWORD=Secret123
       - IPA_SERVER_INSTALL_OPTS=--unattended --no-ntp --realm=SERVER.ACME --domain=server.acme --hostname=freeipa.server.acme --ds-password=Secret123 --admin-password=Secret123 --no-host-dns --no-dns-sshfp
