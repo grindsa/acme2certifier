@@ -106,6 +106,9 @@ jobs:
       - name: "Test for Account Resource"
         uses: ./.github/actions/wf_specific/error_tests/account_checks
 
+      - name: "Test ecc_only account key policy"
+        uses: ./.github/actions/wf_specific/error_tests/ecc_only_checks
+
       - name: "Flush logs before order error checks"
         uses: ./.github/actions/logs_flush
         with:

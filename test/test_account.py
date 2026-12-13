@@ -2570,6 +2570,126 @@ class TestAccount(unittest.TestCase):
         self.assertEqual("old key is missing", detail)
         self.assertIn("old key is missing", log_cm.output[0])
 
+    def _rsa_jwk(self) -> dict:
+        return {"kty": "RSA", "n": "aa", "e": "AQAB"}
+
+    def test_140_create_account_denies_rsa_when_ecc_only(self):
+        """ecc_only rejects a new RSA account key."""
+        self._prepare_create()
+        self.account.config.ecc_only = True
+        protected = {"alg": "RS256", "jwk": self._rsa_jwk()}
+        with (
+            patch.object(self.account, "_lookup_account_by_field", return_value=None),
+            patch.object(self.account, "_add_account_to_db") as mock_add,
+            self.assertLogs("test_a2c", level="WARNING") as log_cm,
+        ):
+            code, message, detail = self.account._create_account({}, protected)
+        self.assertEqual(400, code)
+        self.assertEqual(self.account.err_msg_dic["badpubkey"], message)
+        self.assertEqual("Only ECC account keys are accepted", detail)
+        mock_add.assert_not_called()
+        self.assertIn(
+            "WARNING:test_a2c:Account create rejected: non-ECC account key",
+            log_cm.output,
+        )
+
+    def test_141_create_account_allows_existing_rsa_when_ecc_only(self):
+        """an account that already has this RSA key still gets newAccount."""
+        self._prepare_create()
+        self.account.config.ecc_only = True
+        protected = {"alg": "RS256", "jwk": self._rsa_jwk()}
+        with (
+            patch.object(
+                self.account,
+                "_lookup_account_by_field",
+                return_value={"name": "existing"},
+            ),
+            patch.object(
+                self.account,
+                "_add_account_to_db",
+                return_value=(200, "existing", None),
+            ) as mock_add,
+        ):
+            code, message, detail = self.account._create_account({}, protected)
+        self.assertEqual((200, "existing", None), (code, message, detail))
+        mock_add.assert_called_once()
+
+    def test_142_create_account_allows_ec_when_ecc_only(self):
+        """ecc_only accepts a new EC account key."""
+        self._prepare_create()
+        self.account.config.ecc_only = True
+        protected = {
+            "alg": "ES384",
+            "jwk": {"kty": "EC", "crv": "P-384", "x": "aa", "y": "bb"},
+        }
+        with patch.object(
+            self.account,
+            "_add_account_to_db",
+            return_value=(201, "test_account", None),
+        ) as mock_add:
+            code, message, _detail = self.account._create_account({}, protected)
+        self.assertEqual((201, "test_account"), (code, message))
+        mock_add.assert_called_once()
+
+    def test_143_create_account_allows_rsa_when_ecc_only_off(self):
+        """with ecc_only off, a new RSA account is stored."""
+        self._prepare_create()
+        self.account.config.ecc_only = False
+        protected = {"alg": "RS256", "jwk": self._rsa_jwk()}
+        with (
+            patch.object(self.account, "_lookup_account_by_field") as mock_lookup,
+            patch.object(
+                self.account,
+                "_add_account_to_db",
+                return_value=(201, "test_account", None),
+            ) as mock_add,
+        ):
+            code, message, _detail = self.account._create_account({}, protected)
+        self.assertEqual((201, "test_account"), (code, message))
+        mock_add.assert_called_once()
+        mock_lookup.assert_not_called()
+
+    def test_144_key_change_denies_rsa_when_ecc_only(self):
+        """a rollover onto RSA is rejected when ecc_only is on."""
+        self.account.config.ecc_only = True
+        protected = {"url": "test", "kid": "kid"}
+        inner_protected = {"jwk": self._rsa_jwk(), "url": "test"}
+        inner_payload = {"account": "kid", "oldkey": {"kty": "EC", "crv": "P-384"}}
+        with (
+            patch.object(self.account, "_lookup_account_by_field", return_value=None),
+            self.assertLogs("test_a2c", level="WARNING") as log_cm,
+        ):
+            code, message, detail = self.account._validate_key_change(
+                "test_account", protected, inner_protected, inner_payload
+            )
+        self.assertEqual(400, code)
+        self.assertEqual(self.account.err_msg_dic["badpubkey"], message)
+        self.assertEqual("Only ECC account keys are accepted", detail)
+        self.assertIn(
+            "WARNING:test_a2c:Key-change validation failed account=test_account detail=Only ECC account keys are accepted",
+            log_cm.output,
+        )
+
+    def test_145_key_change_allows_ec_when_ecc_only(self):
+        """rolling onto EC is not rejected by ecc_only."""
+        self.account.config.ecc_only = True
+        protected = {"url": "test", "kid": "kid"}
+        inner_protected = {
+            "jwk": {"kty": "EC", "crv": "P-384", "x": "aa", "y": "bb"},
+            "url": "test",
+        }
+        inner_payload = {"account": "kid"}
+        with (
+            patch.object(self.account, "_lookup_account_by_field", return_value=None),
+            self.assertLogs("test_a2c", level="WARNING") as log_cm,
+        ):
+            code, _message, detail = self.account._validate_key_change(
+                "test_account", protected, inner_protected, inner_payload
+            )
+        self.assertEqual(400, code)
+        self.assertEqual("old key is missing", detail)
+        self.assertIn("old key is missing", log_cm.output[0])
+
 
 if __name__ == "__main__":
     unittest.main()

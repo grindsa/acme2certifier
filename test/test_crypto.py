@@ -17,6 +17,7 @@ from acme2certifier.acme_srv.helpers.crypto import (
     decode_deserialize,
     decode_message,
     generate_random_string,
+    is_ecc_account_jwk,
     is_p256_account_jwk,
     jwk_thumbprint_get,
     sha256_hash,
@@ -397,18 +398,20 @@ class TestCrypto:
             assert crypto_mod._AKP_SUPPORTED is False
         finally:
             crypto_mod._AKP_SUPPORTED = None
-    with patch(
-        "acme2certifier.acme_srv.helpers.crypto.secrets.choice",
-        side_effect=lambda seq: seq[0],
-    ) as mock_choice:
-        result = generate_random_string(logger, 8)
-    assert 8 == mock_choice.call_count
-    assert result == "0" * 8
-    for char in generate_random_string(logger, 64):
-        assert char in digits + ascii_letters
 
 
-def test_629_is_p256_account_jwk(logger: logging.Logger) -> None:
+def test_629_is_ecc_account_jwk(logger: logging.Logger) -> None:
+    """ECC account keys are JWKs with kty EC."""
+    del logger
+    assert is_ecc_account_jwk({"kty": "EC", "crv": "P-256", "x": "aa", "y": "bb"})
+    assert is_ecc_account_jwk({"kty": "EC", "crv": "P-384", "x": "aa", "y": "bb"})
+    assert not is_ecc_account_jwk({"kty": "RSA", "n": "aa", "e": "AQAB"})
+    assert not is_ecc_account_jwk({"kty": "OKP", "crv": "Ed25519", "x": "aa"})
+    assert not is_ecc_account_jwk({"kty": "AKP", "alg": "ML-DSA-65", "pub": "aa"})
+    assert not is_ecc_account_jwk("EC")
+
+
+def test_630_is_p256_account_jwk(logger: logging.Logger) -> None:
     """P-256 is EC with crv P-256 only."""
     del logger
     assert is_p256_account_jwk({"kty": "EC", "crv": "P-256", "x": "aa", "y": "bb"})
@@ -418,7 +421,7 @@ def test_629_is_p256_account_jwk(logger: logging.Logger) -> None:
     assert not is_p256_account_jwk("P-256")
 
 
-def test_630_warn_p256_account_key(logger: logging.Logger) -> None:
+def test_631_warn_p256_account_key(logger: logging.Logger) -> None:
     """warn_p256_account_key logs only for a P-256 JWK."""
     with patch.object(logger, "warning") as mock_warning:
         warn_p256_account_key(

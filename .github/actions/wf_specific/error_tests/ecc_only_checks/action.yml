@@ -1,0 +1,243 @@
+name: "ecc_only account key policy"
+description: "Reject non-ECC account keys and RSA keyChange when ecc_only is set"
+inputs:
+  NAME_SPACE:
+    description: "namespace"
+    required: false
+    default: "acme"
+  DEPLOYMENT_TYPE:
+    description: "Deployment type"
+    required: false
+    default: "container"
+  ACME_SERVER:
+    description: "ACME server hostname"
+    required: false
+    default: "acme-srv"
+  HTTP_PORT:
+    description: "ACME server HTTP port"
+    required: false
+    default: "80"
+  ACME_CFG:
+    description: "Host path to acme_srv.cfg"
+    required: false
+    default: "examples/Docker/data/acme_srv.cfg"
+
+runs:
+  using: "composite"
+  steps:
+    - name: "Flush logs before ecc_only baseline"
+      uses: ./.github/actions/logs_flush
+      with:
+        DEPLOYMENT_TYPE: ${{ inputs.DEPLOYMENT_TYPE }}
+        CONTAINER_NAME: ${{ inputs.ACME_SERVER }}
+
+    - name: "Create an RSA account while ecc_only is off"
+      working-directory: acmeshell
+      run: |
+        rm -f acmeshell.enroll.log
+        cat <<EOT > commands.shell
+        newKey -id=ecc-rsa-existing -type=rsa
+        newAccount -contacts=ecc-rsa-existing@bar.local, -keyID=ecc-rsa-existing -json=/acmeshell/ecc-rsa-acct.json
+        EOT
+      shell: bash
+
+    - name: "Run acmeshell RSA newAccount baseline"
+      working-directory: acmeshell
+      continue-on-error: true
+      run: |
+        docker exec alma bash -c '/acmeshell/acmeshell -directory http://acme-srv -postAsGet=true -printResponses -printRequests -autoregister=false --account="" -in /acmeshell/commands.shell &> /acmeshell/acmeshell.enroll.log'
+      shell: bash
+
+    - name: "Check RSA newAccount succeeds before ecc_only"
+      working-directory: acmeshell
+      run: |
+        set -euo pipefail
+        cat acmeshell.enroll.log
+        test -f ecc-rsa-acct.json
+        if grep -q "badPublicKey" acmeshell.enroll.log; then
+          echo "RSA newAccount was rejected while ecc_only is off" >&2
+          exit 1
+        fi
+      shell: bash
+
+    - name: "Enable ecc_only"
+      run: |
+        set -euo pipefail
+        {
+          echo
+          echo "# ecc-only-ci"
+          echo "[Account]"
+          echo "ecc_only: True"
+        } | sudo tee -a "${ACME_CFG}" >/dev/null
+        cd examples/Docker/
+        docker compose restart
+      shell: bash
+      env:
+        ACME_CFG: ${{ inputs.ACME_CFG }}
+
+    - name: "Wait for ACME directory after ecc_only"
+      uses: ./.github/actions/wait_for_directory
+      with:
+        NAME_SPACE: ${{ inputs.NAME_SPACE }}
+        ACME_SERVER: ${{ inputs.ACME_SERVER }}
+        CHECK_HTTPS: "false"
+        HTTP_PORT: ${{ inputs.HTTP_PORT }}
+
+    - name: "Flush logs before ecc_only deny checks"
+      uses: ./.github/actions/logs_flush
+      with:
+        DEPLOYMENT_TYPE: ${{ inputs.DEPLOYMENT_TYPE }}
+        CONTAINER_NAME: ${{ inputs.ACME_SERVER }}
+
+    - name: "Reject a new RSA account"
+      working-directory: acmeshell
+      run: |
+        rm -f acmeshell.enroll.log
+        cat <<EOT > commands.shell
+        newKey -id=ecc-rsa-deny -type=rsa
+        newAccount -contacts=ecc-rsa-deny@bar.local, -keyID=ecc-rsa-deny
+        EOT
+      shell: bash
+
+    - name: "Run acmeshell RSA newAccount with ecc_only"
+      working-directory: acmeshell
+      continue-on-error: true
+      run: |
+        docker exec alma bash -c '/acmeshell/acmeshell -directory http://acme-srv -postAsGet=true -printResponses -printRequests -autoregister=false --account="" -in /acmeshell/commands.shell &> /acmeshell/acmeshell.enroll.log'
+      shell: bash
+
+    - name: "Check RSA newAccount badPublicKey"
+      working-directory: acmeshell
+      run: |
+        set -euo pipefail
+        cat acmeshell.enroll.log
+        grep "urn:ietf:params:acme:error:badPublicKey" acmeshell.enroll.log
+        grep -F "Only ECC account keys are accepted" acmeshell.enroll.log
+      shell: bash
+
+    - name: "Check a2c logs for rejected non-ECC account create"
+      uses: ./.github/actions/logs_assert
+      with:
+        DEPLOYMENT_TYPE: ${{ inputs.DEPLOYMENT_TYPE }}
+        ACME_SERVER: ${{ inputs.ACME_SERVER }}
+        COMPOSE_SERVICE: ${{ inputs.ACME_SERVER }}
+        PATTERN: "Account create rejected: non-ECC account key"
+        FLUSH: "true"
+
+    - name: "Allow a new EC account"
+      working-directory: acmeshell
+      run: |
+        rm -f acmeshell.enroll.log
+        cat <<EOT > commands.shell
+        newKey -id=ecc-ec-ok -type=ecdsa
+        newAccount -contacts=ecc-ec-ok@bar.local, -keyID=ecc-ec-ok -json=/acmeshell/ecc-ec-acct.json
+        EOT
+      shell: bash
+
+    - name: "Run acmeshell EC newAccount with ecc_only"
+      working-directory: acmeshell
+      continue-on-error: true
+      run: |
+        docker exec alma bash -c '/acmeshell/acmeshell -directory http://acme-srv -postAsGet=true -printResponses -printRequests -autoregister=false --account="" -in /acmeshell/commands.shell &> /acmeshell/acmeshell.enroll.log'
+      shell: bash
+
+    - name: "Check EC newAccount succeeds under ecc_only"
+      working-directory: acmeshell
+      run: |
+        set -euo pipefail
+        cat acmeshell.enroll.log
+        test -f ecc-ec-acct.json
+        if grep -q "badPublicKey" acmeshell.enroll.log; then
+          echo "EC newAccount was rejected while ecc_only is on" >&2
+          exit 1
+        fi
+      shell: bash
+
+    - name: "Reject a rollover onto RSA"
+      working-directory: acmeshell
+      run: |
+        rm -f acmeshell.enroll.log
+        cat <<EOT > commands.shell
+        loadAccount /acmeshell/ecc-ec-acct.json
+        newKey -id=ecc-rsa-rollover -type=rsa
+        keyRollover -keyID=ecc-rsa-rollover
+        EOT
+      shell: bash
+
+    - name: "Run acmeshell RSA key rollover with ecc_only"
+      working-directory: acmeshell
+      continue-on-error: true
+      run: |
+        docker exec alma bash -c '/acmeshell/acmeshell -directory http://acme-srv -postAsGet=true -printResponses -printRequests -autoregister=false --account="" -in /acmeshell/commands.shell &> /acmeshell/acmeshell.enroll.log'
+      shell: bash
+
+    - name: "Check RSA rollover badPublicKey"
+      working-directory: acmeshell
+      run: |
+        set -euo pipefail
+        cat acmeshell.enroll.log
+        grep "urn:ietf:params:acme:error:badPublicKey" acmeshell.enroll.log
+        grep -F "Only ECC account keys are accepted" acmeshell.enroll.log
+        if grep "Rollover for" acmeshell.enroll.log | grep -q "completed"; then
+          echo "RSA rollover completed while ecc_only is on" >&2
+          exit 1
+        fi
+      shell: bash
+
+    - name: "Check a2c logs for rejected non-ECC rollover"
+      uses: ./.github/actions/logs_assert
+      with:
+        DEPLOYMENT_TYPE: ${{ inputs.DEPLOYMENT_TYPE }}
+        ACME_SERVER: ${{ inputs.ACME_SERVER }}
+        COMPOSE_SERVICE: ${{ inputs.ACME_SERVER }}
+        PATTERN: "Key-change validation failed"
+        FLUSH: "true"
+
+    - name: "Existing RSA account can still place an order"
+      working-directory: acmeshell
+      run: |
+        rm -f acmeshell.enroll.log
+        cat <<EOT > commands.shell
+        loadAccount /acmeshell/ecc-rsa-acct.json
+        newOrder -identifiers=ecc-rsa-existing.bar.local
+        EOT
+      shell: bash
+
+    - name: "Run acmeshell newOrder with existing RSA account"
+      working-directory: acmeshell
+      continue-on-error: true
+      run: |
+        docker exec alma bash -c '/acmeshell/acmeshell -directory http://acme-srv -postAsGet=true -printResponses -printRequests -autoregister=false --account="" -in /acmeshell/commands.shell &> /acmeshell/acmeshell.enroll.log'
+      shell: bash
+
+    - name: "Check existing RSA account can still order"
+      working-directory: acmeshell
+      run: |
+        set -euo pipefail
+        cat acmeshell.enroll.log
+        grep -F '"status": "pending"' acmeshell.enroll.log
+        if grep -q "badPublicKey" acmeshell.enroll.log; then
+          echo "Existing RSA account was rejected by ecc_only on newOrder" >&2
+          exit 1
+        fi
+      shell: bash
+
+    - name: "Restore ecc_only flag"
+      if: always()
+      run: |
+        set -euo pipefail
+        sudo sed -i '/^# ecc-only-ci$/,/^ecc_only:/d' "${ACME_CFG}"
+        cd examples/Docker/
+        docker compose restart
+      shell: bash
+      env:
+        ACME_CFG: ${{ inputs.ACME_CFG }}
+
+    - name: "Wait for ACME directory after ecc_only cfg restore"
+      if: always()
+      uses: ./.github/actions/wait_for_directory
+      with:
+        NAME_SPACE: ${{ inputs.NAME_SPACE }}
+        ACME_SERVER: ${{ inputs.ACME_SERVER }}
+        CHECK_HTTPS: "false"
+        HTTP_PORT: ${{ inputs.HTTP_PORT }}

@@ -15,6 +15,7 @@ from acme2certifier.acme_srv.helper import (
     error_dic_get,
     uts_to_date_utc,
     uts_now,
+    is_ecc_account_jwk,
     is_p256_account_jwk,
     protected_url_matches_request,
     warn_p256_account_key,
@@ -33,6 +34,7 @@ from acme2certifier.acme_srv.helpers.otel import (
     span,
 )
 
+ECC_ONLY_DENIED_DETAIL = "Only ECC account keys are accepted"
 P256_ACCOUNT_KEY_DENIED_DETAIL = "P-256 account keys are not accepted"
 
 
@@ -558,6 +560,14 @@ class Account:
                 "jwk and alg required in protected header",
             )
 
+        if self._new_non_ecc_key_forbidden(protected["jwk"]):
+            self.logger.warning("Account create rejected: non-ECC account key")
+            return (
+                400,
+                self.err_msg_dic["badpubkey"],
+                ECC_ONLY_DENIED_DETAIL,
+            )
+
         if self._new_p256_key_forbidden(protected["jwk"]):
             self.logger.warning("Account create rejected: P-256 account key")
             return (
@@ -866,6 +876,12 @@ class Account:
         self.logger.debug("Account._key_change_jwk_rejection()")
         if "jwk" not in inner_protected:
             return (400, self.err_msg_dic["malformed"], "Inner JWS is missing JWK")
+        if self._new_non_ecc_key_forbidden(inner_protected["jwk"]):
+            return (
+                400,
+                self.err_msg_dic["badpubkey"],
+                ECC_ONLY_DENIED_DETAIL,
+            )
         if self._new_p256_key_forbidden(inner_protected["jwk"]):
             return (
                 400,
@@ -995,6 +1011,25 @@ class Account:
             )
             return None
 
+    def _new_key_already_registered(self, jwk: Any) -> bool:
+        """True when this exact JWK string already belongs to an account."""
+        return isinstance(jwk, dict) and bool(
+            self._lookup_account_by_field(json.dumps(jwk), "jwk")
+        )
+
+    def _new_non_ecc_key_forbidden(self, jwk: Any) -> bool:
+        """True when this JWK is a new non-EC key and ecc_only is set.
+
+        An account that already stores this exact JWK string is left alone so
+        newAccount can still return that account.
+        """
+        self.logger.debug("Account._new_non_ecc_key_forbidden()")
+        if not self.config.ecc_only or is_ecc_account_jwk(jwk):
+            return False
+        if self._new_key_already_registered(jwk):
+            return False
+        return True
+
     def _new_p256_key_forbidden(self, jwk: Any) -> bool:
         """True when this JWK is a new P-256 key and the server rejects those.
 
@@ -1004,9 +1039,7 @@ class Account:
         self.logger.debug("Account._new_p256_key_forbidden()")
         if not self.config.p256_account_key_deny or not is_p256_account_jwk(jwk):
             return False
-        if isinstance(jwk, dict) and self._lookup_account_by_field(
-            json.dumps(jwk), "jwk"
-        ):
+        if self._new_key_already_registered(jwk):
             return False
         return True
 

@@ -140,13 +140,14 @@ def sha256_hash_hex(logger: logging.Logger, string: str) -> str:
 P256_ACCOUNT_KEY_LOG = "P-256 account key signed request account=%s crv=P-256"
 
 
+def is_ecc_account_jwk(pub_key: Any) -> bool:
+    """Return True when pub_key is an EC JWK (any curve)."""
+    return isinstance(pub_key, dict) and pub_key.get("kty") == "EC"
+
+
 def is_p256_account_jwk(pub_key: Any) -> bool:
     """Return True when pub_key is an EC JWK on curve P-256."""
-    return (
-        isinstance(pub_key, dict)
-        and pub_key.get("kty") == "EC"
-        and pub_key.get("crv") == "P-256"
-    )
+    return is_ecc_account_jwk(pub_key) and pub_key.get("crv") == "P-256"
 
 
 def warn_p256_account_key(

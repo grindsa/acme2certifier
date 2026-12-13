@@ -71,6 +71,7 @@ from .helpers.crypto import (
     decode_deserialize,
     decode_message,
     generate_random_string,
+    is_ecc_account_jwk,
     is_p256_account_jwk,
     jwk_thumbprint_get,
     sha256_hash,
