@@ -159,54 +159,63 @@ def warn_p256_account_key(
         logger.warning(P256_ACCOUNT_KEY_LOG, account_name or "")
 
 
+def _jwk_from_pubkey(
+    logger: logging.Logger, pub_key: Any, json_: bool
+) -> Tuple[Optional[Any], Optional[str]]:
+    """Load a JWK from *pub_key*. Returns ``(key, error)``."""
+    try:
+        if json_:
+            logger.debug("Helper.signature_check(): load key from json")
+            return jwk.JWK.from_json(pub_key), None
+        logger.debug("Helper.signature_check(): load plain json")
+        return jwk.JWK(**pub_key), None
+    except Exception as err:
+        logger.error("Loading of public key failed %s", err)
+        return None, str(err)
+
+
+def _verify_jws_with_key(
+    logger: logging.Logger, message: str, jwkey: Any
+) -> Tuple[bool, Optional[str]]:
+    """Verify *message* with *jwkey*. Returns ``(ok, error)``."""
+    jwstoken = jws.JWS()
+    jwstoken.deserialize(message)
+    try:
+        jwstoken.verify(jwkey)
+        return True, None
+    except Exception as err:
+        logger.error("Message verification failed %s", err)
+        return False, str(err)
+
+
 def signature_check(
     logger: logging.Logger, message: str, pub_key: Any, json_: bool = False
 ) -> Tuple[bool, Optional[str]]:
     """check JWS"""
     logger.debug("Helper.signature_check(%s)", json_)
 
-    result = False
-    error = None
-
-    if pub_key:
-        # Reject unsupported AKP before jwcrypto raises Unknown type "AKP".
-        # Skip EAB (json_=True): that path uses an oct MAC key, not an account JWK.
-        if not json_:
-            detail = unsupported_jwk_detail(logger, pub_key)
-            if detail:
-                logger.error("%s", detail)
-                return (False, detail)
-
-        # load key
-        try:
-            if json_:
-                logger.debug("Helper.signature_check(): load key from json")
-                jwkey = jwk.JWK.from_json(pub_key)
-            else:
-                logger.debug("Helper.signature_check(): load plain json")
-                jwkey = jwk.JWK(**pub_key)
-        except Exception as err:
-            logger.error("Loading of public key failed %s", err)
-            jwkey = None
-            result = False
-            error = str(err)
-
-        # verify signature
-        if jwkey:
-            jwstoken = jws.JWS()
-            jwstoken.deserialize(message)
-            try:
-                jwstoken.verify(jwkey)
-                result = True
-            except Exception as err:
-                logger.error("Message verification failed %s", err)
-                error = str(err)
-        else:
-            logger.error("No jwkey extracted")
-    else:
+    if not pub_key:
         logger.error("No pubkey specified.")
-        error = "No key specified."
+        result, error = False, "No key specified."
+        logger.debug("Helper.signature_check() ended with: %s, %s", result, error)
+        return (result, error)
 
+    # Reject unsupported AKP before jwcrypto raises Unknown type "AKP".
+    # Skip EAB (json_=True): that path uses an oct MAC key, not an account JWK.
+    if not json_:
+        detail = unsupported_jwk_detail(logger, pub_key)
+        if detail:
+            logger.error("%s", detail)
+            return (False, detail)
+
+    jwkey, error = _jwk_from_pubkey(logger, pub_key, json_)
+    if not jwkey:
+        logger.error("No jwkey extracted")
+        result = False
+        logger.debug("Helper.signature_check() ended with: %s, %s", result, error)
+        return (result, error)
+
+    result, error = _verify_jws_with_key(logger, message, jwkey)
     logger.debug("Helper.signature_check() ended with: %s, %s", result, error)
     return (result, error)
 

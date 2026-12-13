@@ -192,7 +192,7 @@ class Renewalinfo(object):
         self.eab_profiling = False
         self.eab_handler = None
         self._force_serials: FrozenSet[str] = frozenset()
-        self._force_names: Tuple[str, ...] = tuple()
+        self._force_names: Tuple[str, ...] = ()
         self._force_rules_token: Optional[Tuple[str, int, int]] = None
         self._force_bad_token: Optional[Tuple[str, int, int]] = None
         self._force_rules_valid = False
@@ -556,6 +556,27 @@ class Renewalinfo(object):
             return None
         return name
 
+    def _collect_force_serial(self, serials: Set[str], entry: Any) -> None:
+        """Normalize and add one force-file serial entry."""
+        serial = self._normalize_force_serial(entry)
+        if serial is None:
+            self.logger.warning("renewal_force_file: skipping serial: %s", entry)
+            return
+        serials.add(serial)
+
+    def _collect_force_name(self, names: List[str], entry: Any) -> None:
+        """Normalize and add one force-file DNS name entry."""
+        if isinstance(entry, str) and entry.strip() == "*":
+            self.logger.warning("renewal_force_file: ignoring match-all name '*'")
+            return
+        name = self._normalize_force_name(entry)
+        if name is None:
+            if isinstance(entry, str) and not entry.strip():
+                return
+            self.logger.warning("renewal_force_file: skipping name: %s", entry)
+            return
+        names.append(name)
+
     def _parse_force_document(
         self, document: Any
     ) -> Tuple[FrozenSet[str], Tuple[str, ...]]:
@@ -574,28 +595,9 @@ class Renewalinfo(object):
                 raise ValueError(f"renewal_force_file {key} must be a list")
             for entry in value:
                 if key == "serials":
-                    serial = self._normalize_force_serial(entry)
-                    if serial is None:
-                        self.logger.warning(
-                            "renewal_force_file: skipping serial: %s", entry
-                        )
-                        continue
-                    serials.add(serial)
-                    continue
-                if isinstance(entry, str) and entry.strip() == "*":
-                    self.logger.warning(
-                        "renewal_force_file: ignoring match-all name '*'"
-                    )
-                    continue
-                name = self._normalize_force_name(entry)
-                if name is None:
-                    if isinstance(entry, str) and not entry.strip():
-                        continue
-                    self.logger.warning(
-                        "renewal_force_file: skipping name: %s", entry
-                    )
-                    continue
-                names.append(name)
+                    self._collect_force_serial(serials, entry)
+                else:
+                    self._collect_force_name(names, entry)
         return frozenset(serials), tuple(names)
 
     def _read_force_document(self, path: str, text: str) -> Any:
@@ -612,7 +614,7 @@ class Renewalinfo(object):
     def _clear_force_rules(self) -> None:
         """Drop the in-memory force list."""
         self._force_serials = frozenset()
-        self._force_names = tuple()
+        self._force_names = ()
         self._force_rules_token = None
         self._force_bad_token = None
         self._force_rules_valid = False
@@ -652,7 +654,7 @@ class Renewalinfo(object):
             self._force_bad_token = token
             if not self._force_rules_valid:
                 self._force_serials = frozenset()
-                self._force_names = tuple()
+                self._force_names = ()
             return
         self._force_serials = serials
         self._force_names = names

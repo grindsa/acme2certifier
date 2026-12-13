@@ -1153,13 +1153,10 @@ class Account:
 
         return response_dic
 
-    def create_account(self, content: Dict[str, str]) -> Dict[str, str]:
-        """Public method to create a new account."""
-        self.logger.debug("Account.create_account()")
-        code, message, detail, protected, payload, _ = self.message.check(content, True)
-        if code != 200:
-            return self._build_response(code, message, detail, payload)
-
+    def _create_or_lookup_account(
+        self, protected: Dict[str, Any], payload: Dict[str, Any]
+    ) -> Tuple[Any, Any, Any]:
+        """Create an account or resolve onlyReturnExisting."""
         # onlyReturnExisting is a lookup, not a create
         if "onlyreturnexisting" in payload:
             with span(
@@ -1170,12 +1167,23 @@ class Account:
                 set_span_outcome(active, "success" if code == 200 else "failure")
                 if code == 200 and message:
                     active.set_attribute(ATTR_ACCOUNT_NAME, str(message))
-        else:
-            with span("acme.account.create") as active:
-                code, message, detail = self._create_account(payload, protected)
-                set_span_outcome(active, "success" if code in (200, 201) else "failure")
-                if code in (200, 201) and message:
-                    active.set_attribute(ATTR_ACCOUNT_NAME, str(message))
+            return code, message, detail
+
+        with span("acme.account.create") as active:
+            code, message, detail = self._create_account(payload, protected)
+            set_span_outcome(active, "success" if code in (200, 201) else "failure")
+            if code in (200, 201) and message:
+                active.set_attribute(ATTR_ACCOUNT_NAME, str(message))
+        return code, message, detail
+
+    def create_account(self, content: Dict[str, str]) -> Dict[str, str]:
+        """Public method to create a new account."""
+        self.logger.debug("Account.create_account()")
+        code, message, detail, protected, payload, _ = self.message.check(content, True)
+        if code != 200:
+            return self._build_response(code, message, detail, payload)
+
+        code, message, detail = self._create_or_lookup_account(protected, payload)
 
         account_name = message if code in (200, 201) and isinstance(message, str) else ""
         jwk = protected.get("jwk") if isinstance(protected, dict) else None

@@ -149,9 +149,14 @@ The CI/demo docker-xipki stack therefore:
 2. **Relaxes** the demo `tls` certprofile: optional `C` / `O` / `OU` / `serialNumber` / `CN`
    (no fixed placeholder value), and requires SAN in the CSR. SAN is not forced critical:
    The gateway adds a CN, so the issued subject is not empty.
+3. **Makes `keyUsage` EC-safe**: stock `tls` requires `keyEncipherment` and `dataEncipherment`
+   for every key. Those bits are invalid for `id-ecPublicKey` ([RFC 8813](https://www.rfc-editor.org/rfc/rfc8813));
+   XiPKI then returns HTTP 400 on `enroll-cert` for typical ACME/lego EC CSRs. The patch keeps
+   only required `digitalSignature`.
 
 Result: an empty-subject CSR for `DNS:foo.example` yields a leaf with
 `subject=CN=foo.example` and the CSR's SAN, instead of `CN=acme-issued.invalid`.
+EC (and RSA) ACME clients can enroll against the demo `tls` profile.
 
 If the CSR already contains a CN, that CN is kept unchanged.
 
@@ -165,17 +170,18 @@ STACK_DIR=/srv/stacks/xipki DATA_DIR=/srv/data/xipki \
 ```
 
 The script ([`.github/scripts/patch_xipki_cn_from_san.sh`](../.github/scripts/patch_xipki_cn_from_san.sh))
-updates the `tls` profile JSON (stack + data copies), rebuilds `rest.war` with the CN-from-SAN
-RestResponder, and recreates the `xipki-gateway` container (set `SKIP_COMPOSE_UP=1` to skip the
-recreate). [`xipki_prep`](../.github/actions/wf_specific/xipki_ca_handler/xipki_prep/action.yml)
+updates the `tls` profile JSON (stack + data copies: empty-CN-friendly RDNs, required SAN,
+EC-safe `keyUsage`), rebuilds `rest.war` with the CN-from-SAN RestResponder, and recreates the
+`xipki-gateway` container (set `SKIP_COMPOSE_UP=1` to skip the recreate).
+[`xipki_prep`](../.github/actions/wf_specific/xipki_ca_handler/xipki_prep/action.yml)
 calls the same script before the full stack `docker compose up`. Requires Docker and network
 access to pull `eclipse-temurin:17-jdk` for the one-shot compile.
 
-Smoke test (empty subject + SAN only):
+Smoke test (ACME-shaped: empty subject + SAN, EC P-384):
 
 ```bash
 TMP=$(mktemp -d)
-openssl req -new -newkey rsa:2048 -nodes \
+openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:secp384r1 -nodes \
   -keyout "$TMP/k.pem" -outform DER -out "$TMP/req.csr" \
   -subj "/" \
   -addext "subjectAltName=DNS:cn-from-san-test.example.org"
@@ -194,7 +200,11 @@ Options if you cannot patch RestResponder:
 
 - Prefer ACME clients that put `CN=<fqdn>` in the CSR, or
 - Use XiPKI’s ACME service instead of REST for enrolment, or
-- Configure the certprofile for optional CN + critical SAN (empty subject leaves; no fake CN).
+- Configure the certprofile for optional CN + required SAN (empty subject leaves; no fake CN).
+
+Independently of the RestResponder rewrite, make `keyUsage` EC-safe (required
+`digitalSignature` only, or RSA-only `keyEncipherment` / `dataEncipherment` via `appliesTo`),
+or force RSA ACME clients — otherwise EC enrolments fail with HTTP 400 on `enroll-cert`.
 
 Do **not** rely on a static overridable CN like `acme-issued.invalid` in production — every
 certificate will share that subject.
@@ -214,8 +224,9 @@ There is no maintained official XiPKI Docker Hub image for 6.x. The prep action
 builds [changhr2013/docker-xipki](https://github.com/changhr2013/docker-xipki) at a pinned
 commit, attaches it to the `acme` Docker network, restarts the CA after MySQL is ready,
 loads demo CA `myca1` (alias `myca`) via mgmt-cli / karaf, applies the ACME-friendly `tls`
-certprofile and RestResponder CN-from-SAN patch described above, and smokes REST enroll with
-requestor `user1` / `password1` against `/rest/myca` (ports `8082` HTTP / `8445` HTTPS).
+certprofile and RestResponder CN-from-SAN patch described above (including EC-safe
+`keyUsage`), and smokes REST enroll with an ACME-shaped EC CSR as requestor `user1` /
+`password1` against `/rest/myca` (ports `8082` HTTP / `8445` HTTPS).
 
 Layout used by prep (overridable via action inputs):
 

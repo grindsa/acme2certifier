@@ -1978,11 +1978,63 @@ class Order(object):
             P256_ORDER_KEY_DENIED_DETAIL,
         )
 
+    def _new_order_success_response(
+        self,
+        order_name: str,
+        auth_dic: Dict[str, Any],
+        expires: str,
+    ) -> Dict[str, Any]:
+        """Build the 201 Created body for a new order."""
+        response_dic: Dict[str, Any] = {
+            "header": {
+                "Location": (
+                    f'{self.server_name}{self.path_dic["order_path"]}{order_name}'
+                )
+            },
+            "data": {
+                "identifiers": [],
+                "authorizations": [],
+                "status": "pending",
+                "expires": expires,
+                "finalize": (
+                    f'{self.server_name}{self.path_dic["order_path"]}'
+                    f"{order_name}/finalize"
+                ),
+            },
+        }
+        for auth_name, value in auth_dic.items():
+            response_dic["data"]["authorizations"].append(
+                f'{self.server_name}{self.path_dic["authz_path"]}{auth_name}'
+            )
+            response_dic["data"]["identifiers"].append(value)
+        return response_dic
+
+    def _map_create_order_error(
+        self, error: str, detail: Optional[str]
+    ) -> Tuple[int, str, str]:
+        """Map create_order error codes to HTTP status, message, and detail."""
+        if error in [
+            self.error_msg_dic["rejectedidentifier"],
+            self.error_msg_dic["invalidprofile"],
+        ]:
+            return (
+                403,
+                error,
+                detail or "Some of the requested identifiers got rejected",
+            )
+        if error == self.error_msg_dic["malformed"]:
+            return (
+                400,
+                error,
+                detail or "One of the requested identifiers is not supported",
+            )
+        return 400, error, "Could not process order"
+
     def create_from_content(self, content: str) -> Dict[str, str]:
         """new order request (renamed from new)"""
         self.logger.debug("Order.create_from_content()")
 
-        response_dic = {}
+        response_dic: Dict[str, Any] = {}
         # check message
         code, message, detail, _protected, payload, account_name = self.message.check(
             content
@@ -1998,40 +2050,11 @@ class Order(object):
             )
             if not error:
                 code = 201
-                response_dic["header"] = {}
-                response_dic["header"][
-                    "Location"
-                ] = f'{self.server_name}{self.path_dic["order_path"]}{order_name}'
-                response_dic["data"] = {}
-                response_dic["data"]["identifiers"] = []
-                response_dic["data"]["authorizations"] = []
-                response_dic["data"]["status"] = "pending"
-                response_dic["data"]["expires"] = expires
-                response_dic["data"][
-                    "finalize"
-                ] = f'{self.server_name}{self.path_dic["order_path"]}{order_name}/finalize'
-                for auth_name, value in auth_dic.items():
-                    response_dic["data"]["authorizations"].append(
-                        f'{self.server_name}{self.path_dic["authz_path"]}{auth_name}'
-                    )
-                    response_dic["data"]["identifiers"].append(value)
-            elif error in [
-                self.error_msg_dic["rejectedidentifier"],
-                self.error_msg_dic["invalidprofile"],
-            ]:
-                code = 403
-                message = error
-                if not detail:
-                    detail = "Some of the requested identifiers got rejected"
-            elif error == self.error_msg_dic["malformed"]:
-                code = 400
-                message = error
-                if not detail:
-                    detail = "One of the requested identifiers is not supported"
+                response_dic = self._new_order_success_response(
+                    order_name, auth_dic, expires
+                )
             else:
-                code = 400
-                message = error
-                detail = "Could not process order"
+                code, message, detail = self._map_create_order_error(error, detail)
 
         # prepare/enrich response
         response_dic = finish_response(
