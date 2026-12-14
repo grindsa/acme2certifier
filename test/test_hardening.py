@@ -49,6 +49,7 @@ def _build_csr_b64(
     email_sans: Optional[Iterable[str]] = None,
     extra_sans: Optional[Iterable[x509.GeneralName]] = None,
     extra_cns: Optional[Iterable[str]] = None,
+    extensions: Optional[Iterable[x509.ExtensionType]] = None,
 ) -> str:
     """Build a base64 DER CSR for binding regression tests."""
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -72,6 +73,8 @@ def _build_csr_b64(
             x509.SubjectAlternativeName(san_entries),
             critical=False,
         )
+    for extension in extensions or ():
+        builder = builder.add_extension(extension, critical=False)
     csr_obj = builder.sign(key, hashes.SHA256())
     return base64.b64encode(csr_obj.public_bytes(serialization.Encoding.DER)).decode()
 
@@ -1085,6 +1088,68 @@ class TestCsrBinding:
                     certificate._validate_csr_against_order("cert1", csr_bad) is False
                 )
         assert "Error while reading CSR subject Common Names" in caplog.text
+
+    @pytest.mark.parametrize("strict", [True, False])
+    @pytest.mark.parametrize("dns_sans", [["ok.example", "unbound.example"], []])
+    def test_057_unreadable_extensions_rejected(
+        self, certificate, strict, dns_sans, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A CSR whose extension list cannot be parsed fails closed.
+
+        The binding check cannot see the SANs of such a CSR, yet a CA handler
+        passing the CSR on unchanged still submits them to the CA.
+        """
+        certificate.config.csr_binding_strict = strict
+        # what "openssl req -addext keyUsage=encipherOnly" encodes: cryptography
+        # rejects encipherOnly without keyAgreement, which makes the whole
+        # extension list (SAN included) unreadable
+        csr_bad = _build_csr_b64(
+            cn="ok.example",
+            dns_sans=dns_sans,
+            extensions=[
+                x509.UnrecognizedExtension(
+                    x509.ExtensionOID.KEY_USAGE, b"\x03\x02\x00\x01"
+                )
+            ],
+        )
+        with pytest.raises(ValueError):
+            _ = x509.load_der_x509_csr(base64.b64decode(csr_bad)).extensions
+        identifiers = _identifiers_json(("dns", "ok.example"))
+        with patch.object(
+            certificate,
+            "_get_certificate_info",
+            return_value={"order": "order1"},
+        ):
+            certificate.repository.order_lookup.return_value = {
+                "identifiers": identifiers,
+            }
+            with caplog.at_level(logging.WARNING, logger=certificate.logger.name):
+                assert (
+                    certificate._validate_csr_against_order("cert1", csr_bad) is False
+                )
+        assert "Error while reading CSR extensions" in caplog.text
+
+    def test_058_readable_key_usage_still_allowed(self, certificate) -> None:
+        """Counterpart of test_057: a well-formed keyUsage does not block the CSR."""
+        csr = _build_csr_b64(
+            cn="ok.example",
+            dns_sans=["ok.example"],
+            extensions=[
+                x509.UnrecognizedExtension(
+                    x509.ExtensionOID.KEY_USAGE, b"\x03\x02\x05\xa0"
+                )
+            ],
+        )
+        identifiers = _identifiers_json(("dns", "ok.example"))
+        with patch.object(
+            certificate,
+            "_get_certificate_info",
+            return_value={"order": "order1"},
+        ):
+            certificate.repository.order_lookup.return_value = {
+                "identifiers": identifiers,
+            }
+            assert certificate._validate_csr_against_order("cert1", csr) is True
 
 
 class TestClientHeaderParameterGate:
