@@ -3313,6 +3313,49 @@ class TestAuthorization(unittest.TestCase):
         )
         self.assertIsNone(self.authorization.config.prevalidated_domainlist)
 
+    def test_151_handle_domain_prevalidation_wildcard_not_matched_by_exact_entry(self):
+        """An exact prevalidation entry does not cover the wildcard of that name."""
+        self.authorization.config.prevalidated_domainlist = ["bar.local"]
+        self.authorization.repository.mark_authorization_as_valid = Mock()
+        self.authorization.repository.mark_order_as_ready = Mock()
+
+        # an order for '*.bar.local' reaches the method as 'bar.local' + wildcard flag
+        authz_info = {"status": "pending", "wildcard": True}
+        self.authorization._handle_domain_prevalidation(
+            "authz_1", {"order__name": "order_1"}, "bar.local", authz_info
+        )
+
+        self.assertEqual(authz_info["status"], "pending")
+        self.authorization.repository.mark_authorization_as_valid.assert_not_called()
+        self.authorization.repository.mark_order_as_ready.assert_not_called()
+
+        # the listed name on its own keeps being prevalidated
+        authz_info = {"status": "pending"}
+        self.authorization._handle_domain_prevalidation(
+            "authz_2", {"order__name": "order_2"}, "bar.local", authz_info
+        )
+
+        self.assertEqual(authz_info["status"], "valid")
+        self.authorization.repository.mark_authorization_as_valid.assert_called_once_with(
+            "authz_2"
+        )
+        self.authorization.repository.mark_order_as_ready.assert_called_once_with(
+            "order_2"
+        )
+
+        # a '*.' entry is what prevalidates the wildcard identifier
+        self.authorization.config.prevalidated_domainlist = ["bar.local", "*.bar.local"]
+        authz_info = {"status": "pending", "wildcard": True}
+        self.authorization._handle_domain_prevalidation(
+            "authz_3", {"order__name": "order_3"}, "bar.local", authz_info
+        )
+
+        self.assertEqual(authz_info["status"], "valid")
+        self.authorization.repository.mark_authorization_as_valid.assert_called_with(
+            "authz_3"
+        )
+        self.authorization.repository.mark_order_as_ready.assert_called_with("order_3")
+
 
 class TestAuthorizationExceptions(unittest.TestCase):
     # Test custom exception classes

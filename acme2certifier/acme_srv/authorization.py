@@ -1071,7 +1071,12 @@ class Authorization(object):
             bool(authz_info.get("wildcard")),
         )
 
-        is_whitelisted = is_domain_whitelisted(self.logger, id_value, domainlist)
+        # For a wildcard identifier id_value is the base name, the '*.' was removed
+        # earlier. Looking that up would let an exact entry 'example.org' prevalidate
+        # '*.example.org', so a wildcard is only checked in its '*.' form further down.
+        is_whitelisted = False
+        if not authz_info.get("wildcard"):
+            is_whitelisted = is_domain_whitelisted(self.logger, id_value, domainlist)
         self.logger.debug(
             "Authorization._handle_domain_prevalidation() - Whitelist check result for id_value='%s': %s",
             id_value,
