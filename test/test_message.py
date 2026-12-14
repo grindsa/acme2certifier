@@ -1256,6 +1256,25 @@ class TestACMEHandler(unittest.TestCase):
         self.assertIn("bad", err["data"]["detail"])
         self.assertNotIn("Replay-Nonce", err.get("header", {}))
 
+    def test_073_handle_missing_eab_credentials_jwk_marker(self):
+        """jwk is a unique column - each account needs a marker of its own"""
+        self.message.repo = MagicMock()
+        self.message.config.invalid_eabkid_deactivate = True
+        with patch("acme2certifier.acme_srv.message.uts_now", return_value=1543640400):
+            self.message._handle_missing_eab_credentials("account1", "eab_kid")
+            self.message._handle_missing_eab_credentials("account2", "eab_kid")
+        jwk_list = [
+            call.args[0]["jwk"]
+            for call in self.message.repo.account_update.call_args_list
+        ]
+        self.assertEqual(
+            [
+                "DEACTIVATED invalid_eabkid_deactivate account1 2018-12-01T05:00:00Z",
+                "DEACTIVATED invalid_eabkid_deactivate account2 2018-12-01T05:00:00Z",
+            ],
+            jwk_list,
+        )
+
 
 class TestAccountRepository(unittest.TestCase):
     """Unit tests for AccountRepository class"""

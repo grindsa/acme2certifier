@@ -3632,6 +3632,116 @@ class TestACMEHandler(unittest.TestCase):
         result = self.dbstore.order_lookup("name", "ordNoop")
         self.assertEqual("invalid", result["status"])
 
+    def _db_write_lock_free(self):
+        """check if another connection can get the write lock of the test database"""
+        import sqlite3
+
+        dbs = sqlite3.connect(self.dir_path + "/acme_test.db", timeout=0.1)
+        try:
+            dbs.execute("BEGIN IMMEDIATE")
+            result = True
+        except sqlite3.OperationalError:
+            result = False
+        dbs.close()
+        return result
+
+    def test_175_account_update_failure_releases_lock(self):
+        """a statement which fails must not leave the database locked"""
+        import sqlite3
+
+        for name in ("name1", "name2"):
+            data_dic = {
+                "alg": "alg",
+                "jwk": f"jwk_{name}",
+                "contact": "contact",
+                "name": name,
+            }
+            self.dbstore.account_add(data_dic)
+        data_dic = {"name": "name1", "status_id": 7, "jwk": "DEACTIVATED"}
+        self.assertEqual(1, self.dbstore.account_update(data_dic, active=False))
+        # same jwk for a 2nd account violates the unique constraint
+        data_dic = {"name": "name2", "status_id": 7, "jwk": "DEACTIVATED"}
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.dbstore.account_update(data_dic, active=False)
+        self.assertIsNone(self.dbstore.dbs)
+        self.assertTrue(self._db_write_lock_free())
+        # nothing of the failed update is stored and the database can be used
+        result = self.dbstore.account_lookup("name", "name2")
+        self.assertEqual("jwk_name2", result["jwk"])
+        self.assertEqual(1, self.dbstore.nonce_add("aaa"))
+
+    def test_176_account_update_error_releases_lock(self):
+        """a python error following a statement must not leave the database locked"""
+        data_dic = {
+            "alg": "alg",
+            "jwk": "jwk",
+            "contact": "contact",
+            "name": "name1",
+        }
+        self.dbstore.account_add(data_dic)
+        # the update sets the account inactive - the id lookup for active accounts fails
+        with self.assertRaises(TypeError):
+            self.dbstore.account_update({"name": "name1", "status_id": 7})
+        self.assertIsNone(self.dbstore.dbs)
+        self.assertTrue(self._db_write_lock_free())
+        result = self.dbstore.account_lookup("name", "name1")
+        self.assertEqual(5, result["status_id"])
+
+    def test_177_db_close_failure_releases_lock(self):
+        """a commit which fails must not leave the database locked"""
+        import sqlite3
+
+        class FailingCommit(sqlite3.Connection):
+            """connection refusing to commit"""
+
+            def commit(self):
+                raise sqlite3.OperationalError("database is locked")
+
+        with patch(
+            "acme2certifier.dbhandlers.wsgi_handler.sqlite3.connect", FailingCommit
+        ):
+            with self.assertRaises(sqlite3.OperationalError):
+                self.dbstore.nonce_add("aaa")
+        self.assertIsNone(self.dbstore.dbs)
+        self.assertTrue(self._db_write_lock_free())
+        self.assertFalse(self.dbstore.nonce_check("aaa"))
+
+    def test_178_db_abort(self):
+        """_db_abort() with no connection and with a connection which fails to close"""
+        self.dbstore._db_abort()
+        self.assertIsNone(self.dbstore.dbs)
+        self.dbstore.dbs = Mock()
+        self.dbstore.dbs.rollback.side_effect = Exception("rollback failed")
+        with self.assertLogs("test_a2c", level="ERROR") as lcm:
+            self.dbstore._db_abort()
+        self.assertIn(
+            "ERROR:test_a2c:Failed to close database connection: rollback failed",
+            lcm.output,
+        )
+        self.assertIsNone(self.dbstore.dbs)
+
+    def test_179_db_handles_per_thread(self):
+        """each thread has a connection and a cursor of its own"""
+        import threading
+
+        self.dbstore._db_open()
+        dbs = self.dbstore.dbs
+        cursor = self.dbstore.cursor
+        result = []
+
+        def _worker():
+            result.append((self.dbstore.dbs, self.dbstore.cursor))
+            result.append(self.dbstore.nonce_add("aaa"))
+
+        thread = threading.Thread(target=_worker)
+        thread.start()
+        thread.join()
+        self.assertEqual([(None, None), 1], result)
+        self.assertIs(dbs, self.dbstore.dbs)
+        self.assertIs(cursor, self.dbstore.cursor)
+        self.dbstore._db_close()
+        self.assertTrue(self.dbstore.nonce_check("aaa"))
+
 
 if __name__ == "__main__":
 

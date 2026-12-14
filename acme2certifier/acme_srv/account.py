@@ -687,7 +687,7 @@ class Account:
             data_dic = {
                 "name": account_name,
                 "status_id": 7,
-                "jwk": f"DEACTIVATED {uts_to_date_utc(uts_now())}",
+                "jwk": f"DEACTIVATED {account_name} {uts_to_date_utc(uts_now())}",
             }
             result = self.repository.update_account(data_dic, active=False)
             if result:
