@@ -331,7 +331,7 @@ class Message(object):
             data_dic = {
                 "name": account_name,
                 "status_id": 7,
-                "jwk": f"DEACTIVATED invalid_eabkid_deactivate {uts_to_date_utc(uts_now())}",
+                "jwk": f"DEACTIVATED invalid_eabkid_deactivate {account_name} {uts_to_date_utc(uts_now())}",
             }
             try:
                 self.repo.account_update(data_dic, active=False)
