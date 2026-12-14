@@ -1290,9 +1290,7 @@ class TestRenewalinfo(unittest.TestCase):
         )
 
     def test_075_eab_without_kid_skips_overlay(self):
-        handler = self._enable_eab(
-            {"kid-1": {"renewalinfo": {"renewal_force": True}}}
-        )
+        handler = self._enable_eab({"kid-1": {"renewalinfo": {"renewal_force": True}}})
         self.renewalinfo.config.renewal_force = False
         self.renewalinfo.config.renewalthreshold_pctg = 90.0
         self.renewalinfo.config.renewal_window_duration = None
@@ -1524,12 +1522,8 @@ class TestRenewalinfo(unittest.TestCase):
         cert = self._issued_cert()
         cert["serial"] = "ffff"
         cert["cert_raw"] = "pem"
-        with patch(
-            "acme2certifier.acme_srv.renewalinfo.cert_cn_get"
-        ) as common_name:
-            self.renewalinfo._apply_force_file(
-                self.renewalinfo.config, cert, "certid"
-            )
+        with patch("acme2certifier.acme_srv.renewalinfo.cert_cn_get") as common_name:
+            self.renewalinfo._apply_force_file(self.renewalinfo.config, cert, "certid")
             common_name.assert_not_called()
         self.assertFalse(self.renewalinfo.config.renewal_force)
 
@@ -1602,6 +1596,242 @@ class TestRenewalinfo(unittest.TestCase):
         start = expire - (365 * 86400)
         self.assertEqual(result["suggestedWindow"]["start"], uts_to_date_utc(start))
         self.assertTrue(self.renewalinfo._effective_config.renewal_force)
+
+    def test_087_parse_renewalinfo_section_absent_and_force_file(self):
+        """No [Renewalinfo] section is a no-op; force-file path and errors are parsed."""
+
+        class EmptyConfig:
+            def __contains__(self, key):
+                return False
+
+        self.renewalinfo.config = RenewalinfoConfig(renewal_force=True)
+        self.renewalinfo._parse_renewalinfo_section(EmptyConfig())
+        self.assertTrue(self.renewalinfo.config.renewal_force)
+
+        class ForceFileConfig:
+            def __contains__(self, key):
+                return key == "Renewalinfo"
+
+            def getboolean(self, section, key, fallback=None):
+                return fallback
+
+            def get(self, section, key, fallback=None):
+                if key == "renewal_force_file":
+                    return "  /tmp/force.yml  "
+                return fallback
+
+        self.renewalinfo.config = RenewalinfoConfig()
+        self.renewalinfo._parse_renewalinfo_section(ForceFileConfig())
+        self.assertEqual(self.renewalinfo.config.renewal_force_file, "/tmp/force.yml")
+
+        class BadForceFileConfig:
+            def get(self, section, key, fallback=None):
+                raise RuntimeError("cfg boom")
+
+        self.renewalinfo.config = RenewalinfoConfig()
+        self.renewalinfo._parse_renewal_force_file(BadForceFileConfig())
+        self.assertIsNone(self.renewalinfo.config.renewal_force_file)
+        self.mock_logger.error.assert_any_call(
+            "renewal_force_file parsing error: %s", unittest.mock.ANY
+        )
+
+    def test_088_eab_assign_edge_cases(self):
+        """EAB overlay accepts 0/1 bools and rejects invalid typed values."""
+        config = RenewalinfoConfig()
+        self.assertFalse(self.renewalinfo._parse_eab_bool(0))
+        self.assertTrue(self.renewalinfo._parse_eab_bool(1))
+        with self.assertRaises(ValueError):
+            self.renewalinfo._assign_eab_renewalinfo_value(
+                config, "renewalthreshold_pctg", True
+            )
+        with self.assertRaises(ValueError):
+            self.renewalinfo._assign_eab_renewalinfo_value(
+                config, "renewalthreshold_pctg", float("nan")
+            )
+        with self.assertRaises(ValueError):
+            self.renewalinfo._assign_eab_renewalinfo_value(
+                config, "retry_after_timeout", True
+            )
+        with self.assertRaises(ValueError):
+            self.renewalinfo._assign_eab_renewalinfo_value(config, "not_a_key", "x")
+        self.renewalinfo._assign_eab_renewalinfo_value(
+            config, "retry_after_timeout", "42"
+        )
+        self.assertEqual(config.retry_after_timeout, 42)
+
+    def test_089_eab_renewalinfo_block_empty_or_non_dict(self):
+        """Absent or non-mapping renewalinfo blocks yield {}."""
+        self._enable_eab({"kid-1": {}})
+        self.assertEqual(self.renewalinfo._load_eab_renewalinfo_block("kid-1"), {})
+        self._enable_eab({"kid-1": {"renewalinfo": "nope"}})
+        self.assertEqual(self.renewalinfo._load_eab_renewalinfo_block("kid-1"), {})
+        self.mock_logger.warning.assert_any_call(
+            "EAB profile: ignoring renewalinfo block for kid %s", "kid-1"
+        )
+
+    def test_090_force_normalize_and_collect_edges(self):
+        """Cover empty 0x serial, non-str names, and skipping warnings."""
+        self.assertIsNone(self.renewalinfo._normalize_force_serial("0x"))
+        self.assertIsNone(self.renewalinfo._normalize_force_serial("0x:::"))
+        self.assertIsNone(self.renewalinfo._normalize_force_name(12))
+        names: list = []
+        self.renewalinfo._collect_force_name(names, 12)
+        self.assertEqual(names, [])
+        self.mock_logger.warning.assert_any_call(
+            "renewal_force_file: skipping name: %s", 12
+        )
+        with self.assertRaises(ValueError):
+            self.renewalinfo._parse_force_document({"serials": "not-a-list"})
+
+    def test_091_read_force_document_formats(self):
+        """Empty, JSON, and unsupported suffixes for the force file."""
+        self.assertEqual(self.renewalinfo._read_force_document("/tmp/x.yml", "   "), {})
+        self.assertEqual(
+            self.renewalinfo._read_force_document("/tmp/x.json", '{"serials": ["ab"]}'),
+            {"serials": ["ab"]},
+        )
+        with self.assertRaises(ValueError):
+            self.renewalinfo._read_force_document("/tmp/x.txt", "serials: []\n")
+
+    def test_092_refresh_force_rules_stat_and_cache(self):
+        """Missing/unreadable force files, cache hits, and first-load parse errors."""
+        self.renewalinfo.config.renewal_force_file = "/no/such/force.yml"
+        self.renewalinfo._force_missing_logged = False
+        self.renewalinfo._refresh_force_rules()
+        self.mock_logger.warning.assert_any_call(
+            "renewal_force_file not found: %s", "/no/such/force.yml"
+        )
+        self.renewalinfo._refresh_force_rules()
+
+        path = self._write_force_file("serials:\n  - abcd\n")
+        self.renewalinfo._refresh_force_rules()
+        token = self.renewalinfo._force_rules_token
+        self.assertTrue(self.renewalinfo._force_rules_valid)
+        self.renewalinfo._refresh_force_rules()
+        self.assertEqual(self.renewalinfo._force_rules_token, token)
+
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write("- bad\n")
+        self._bump_mtime(path)
+        self.renewalinfo._clear_force_rules()
+        self.renewalinfo.config.renewal_force_file = path
+        self.renewalinfo._refresh_force_rules()
+        self.assertFalse(self.renewalinfo._force_rules_valid)
+        self.assertEqual(self.renewalinfo._force_serials, frozenset())
+        bad_token = self.renewalinfo._force_bad_token
+        self.renewalinfo._refresh_force_rules()
+        self.assertEqual(self.renewalinfo._force_bad_token, bad_token)
+
+        with patch("os.stat", side_effect=OSError("perm")):
+            self.renewalinfo._force_rules_valid = False
+            self.renewalinfo._refresh_force_rules()
+        self.mock_logger.error.assert_any_call(
+            "Failed to stat renewal_force_file %s: %s", path, unittest.mock.ANY
+        )
+
+    def test_093_url_force_serial_and_name_match_edges(self):
+        """URL serial decode edges and force-name certificate failures."""
+        self.assertIsNone(self.renewalinfo._url_force_serial(""))
+        self.assertIsNone(self.renewalinfo._url_force_serial("nodot"))
+        with patch.object(
+            self.renewalinfo,
+            "_extract_serial_and_aki_from_string",
+            side_effect=ValueError("bad"),
+        ):
+            self.assertIsNone(self.renewalinfo._url_force_serial("a.b"))
+        self.mock_logger.error.assert_any_call(
+            "Failed to decode ARI serial for renewal force: %s", unittest.mock.ANY
+        )
+        with patch.object(
+            self.renewalinfo,
+            "_extract_serial_and_aki_from_string",
+            return_value=("", "aki"),
+        ):
+            self.assertIsNone(self.renewalinfo._url_force_serial("a.b"))
+
+        self.assertIsNone(self.renewalinfo._certificate_for_names({}))
+        self.assertIsNone(self.renewalinfo._certificate_for_names({"cert_raw": "  "}))
+        self.renewalinfo._force_names = ("example.com",)
+        self.assertFalse(self.renewalinfo._force_name_matches({}))
+        with (
+            patch(
+                "acme2certifier.acme_srv.renewalinfo.cert_cn_get",
+                side_effect=RuntimeError("cn fail"),
+            ),
+            patch(
+                "acme2certifier.acme_srv.renewalinfo.cert_san_get",
+                return_value=[],
+            ),
+        ):
+            self.assertFalse(self.renewalinfo._force_name_matches({"cert_raw": "pem"}))
+        self.mock_logger.error.assert_any_call(
+            "Failed to read certificate names for renewal force: %s",
+            unittest.mock.ANY,
+        )
+
+    def test_094_apply_force_and_safe_certificate_errors(self):
+        """Outer force-file and certificate lookup exceptions stay soft."""
+        with patch.object(
+            self.renewalinfo, "_refresh_force_rules", side_effect=RuntimeError("x")
+        ):
+            self.renewalinfo._apply_force_file(self.renewalinfo.config, {}, "id")
+        self.mock_logger.error.assert_any_call(
+            "Failed to apply renewal_force_file: %s", unittest.mock.ANY
+        )
+        with patch.object(
+            self.renewalinfo,
+            "_lookup_certificate_by_renewalinfo",
+            side_effect=RuntimeError("lookup"),
+        ):
+            self.assertEqual(self.renewalinfo._safe_certificate("id"), {})
+        self.mock_logger.error.assert_any_call(
+            "Failed to look up certificate for EAB renewalinfo overlay: %s",
+            unittest.mock.ANY,
+        )
+
+    def test_095_apply_eab_to_upstream_window_edges(self):
+        """Forced overlay handles empty windows, non-dict payloads, and bad codes."""
+        self.renewalinfo.config.renewal_force = True
+        self.renewalinfo.config.renewal_force_file = "/tmp/force.yml"
+        cert = self._issued_cert()
+        effective = RenewalinfoConfig(renewal_force=True)
+
+        def _run(rc_code, renewalinfo_dic, window):
+            with (
+                patch.object(self.renewalinfo, "_safe_certificate", return_value=cert),
+                patch.object(
+                    self.renewalinfo,
+                    "_renewalinfo_config_for_certificate",
+                    return_value=effective,
+                ),
+                patch.object(self.renewalinfo, "_apply_force_file"),
+                patch.object(
+                    self.renewalinfo,
+                    "_generate_renewalinfo_window",
+                    return_value=window,
+                ),
+            ):
+                return self.renewalinfo._apply_eab_to_upstream(
+                    "id", rc_code, renewalinfo_dic
+                )
+
+        code, payload = _run(200, {"suggestedWindow": {"start": "a"}}, {})
+        self.assertEqual(code, 200)
+        self.assertEqual(payload["suggestedWindow"]["start"], "a")
+
+        code, payload = _run(
+            404,
+            "not-a-dict",
+            {"suggestedWindow": {"start": "forced", "end": "end"}},
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(payload["suggestedWindow"]["start"], "forced")
+
+        code, payload = _run(
+            0, {}, {"suggestedWindow": {"start": "forced", "end": "end"}}
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(payload["suggestedWindow"]["start"], "forced")
 
 
 if __name__ == "__main__":

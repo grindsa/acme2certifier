@@ -1185,7 +1185,9 @@ class Account:
 
         code, message, detail = self._create_or_lookup_account(protected, payload)
 
-        account_name = message if code in (200, 201) and isinstance(message, str) else ""
+        account_name = (
+            message if code in (200, 201) and isinstance(message, str) else ""
+        )
         jwk = protected.get("jwk") if isinstance(protected, dict) else None
         warn_p256_account_key(self.logger, jwk, account_name)
         self.logger.debug("Account.create_account() ended with: %s, %s", code, message)

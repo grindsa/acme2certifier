@@ -2339,7 +2339,8 @@ class TestAccount(unittest.TestCase):
         """no algorithm when protected alg is absent and jwk is not an object"""
         self.assertIsNone(self.account._key_change_alg({"jwk": "not-a-jwk"}))
         self.assertIsNone(self.account._key_change_alg({}))
-    def test_129_create_account_warns_on_p256(self):
+
+    def test_133_create_account_warns_on_p256(self):
         """newAccount with a P-256 key logs a warning and still succeeds."""
         content = {"protected": {}, "payload": {}}
         protected = {"jwk": {"kty": "EC", "crv": "P-256", "x": "aa", "y": "bb"}}
@@ -2362,7 +2363,7 @@ class TestAccount(unittest.TestCase):
             log_cm.output,
         )
 
-    def test_130_create_account_silent_on_p384(self):
+    def test_134_create_account_silent_on_p384(self):
         """newAccount with a P-384 key does not log the P-256 warning."""
         content = {"protected": {}, "payload": {}}
         protected = {"jwk": {"kty": "EC", "crv": "P-384", "x": "aa", "y": "bb"}}
@@ -2382,7 +2383,7 @@ class TestAccount(unittest.TestCase):
                         )
         mock_warning.assert_not_called()
 
-    def test_131_create_account_silent_when_signature_fails(self):
+    def test_135_create_account_silent_when_signature_fails(self):
         """a failed newAccount signature check does not log the P-256 warning."""
         content = {"protected": {}, "payload": {}}
         protected = {"jwk": {"kty": "EC", "crv": "P-256", "x": "aa", "y": "bb"}}
@@ -2404,7 +2405,7 @@ class TestAccount(unittest.TestCase):
                     )
         mock_warning.assert_not_called()
 
-    def test_132_create_account_warns_when_later_check_rejects(self):
+    def test_136_create_account_warns_when_later_check_rejects(self):
         """a P-256 key still warns when contact, ToS, or EAB rejects the create."""
         content = {"protected": {}, "payload": {}}
         protected = {"jwk": {"kty": "EC", "crv": "P-256", "x": "aa", "y": "bb"}}
@@ -2435,7 +2436,7 @@ class TestAccount(unittest.TestCase):
         self.account.config.eab_check = False
         self.account.config.contact_check_disable = True
 
-    def test_133_create_account_denies_new_p256(self):
+    def test_137_create_account_denies_new_p256(self):
         """p256_account_key_deny rejects a P-256 key that is not already stored."""
         self._prepare_create()
         self.account.config.p256_account_key_deny = True
@@ -2455,7 +2456,7 @@ class TestAccount(unittest.TestCase):
             log_cm.output,
         )
 
-    def test_134_create_account_allows_existing_p256_when_denied(self):
+    def test_138_create_account_allows_existing_p256_when_denied(self):
         """an account that already has this P-256 key still gets newAccount."""
         self._prepare_create()
         self.account.config.p256_account_key_deny = True
@@ -2476,7 +2477,7 @@ class TestAccount(unittest.TestCase):
         self.assertEqual((200, "existing", None), (code, message, detail))
         mock_add.assert_called_once()
 
-    def test_135_create_account_allows_p256_when_flag_off(self):
+    def test_139_create_account_allows_p256_when_flag_off(self):
         """with the flag off, a new P-256 account is stored."""
         self._prepare_create()
         self.account.config.p256_account_key_deny = False
@@ -2494,7 +2495,7 @@ class TestAccount(unittest.TestCase):
         mock_add.assert_called_once()
         mock_lookup.assert_not_called()
 
-    def test_136_create_account_allows_p384_when_denied(self):
+    def test_140_create_account_allows_p384_when_denied(self):
         """the deny flag does not apply to P-384."""
         self._prepare_create()
         self.account.config.p256_account_key_deny = True
@@ -2511,7 +2512,7 @@ class TestAccount(unittest.TestCase):
         self.assertEqual((201, "test_account"), (code, message))
         mock_add.assert_called_once()
 
-    def test_137_key_change_denies_p256(self):
+    def test_141_key_change_denies_p256(self):
         """a rollover onto P-256 is rejected when the flag is on."""
         self.account.config.p256_account_key_deny = True
         protected = {"url": "test", "kid": "kid"}
@@ -2532,7 +2533,7 @@ class TestAccount(unittest.TestCase):
             log_cm.output,
         )
 
-    def test_138_key_change_allows_p256_when_flag_off(self):
+    def test_142_key_change_allows_p256_when_flag_off(self):
         """with the flag off, a P-256 rollover is not rejected for the curve."""
         self.account.config.p256_account_key_deny = False
         protected = {"url": "test", "kid": "kid"}
@@ -2550,7 +2551,7 @@ class TestAccount(unittest.TestCase):
         self.assertEqual("old key is missing", detail)
         self.assertIn("old key is missing", log_cm.output[0])
 
-    def test_139_key_change_allows_leaving_p256(self):
+    def test_143_key_change_allows_leaving_p256(self):
         """rolling from P-256 onto P-384 is not rejected by the deny flag."""
         self.account.config.p256_account_key_deny = True
         protected = {"url": "test", "kid": "kid"}
@@ -2573,7 +2574,7 @@ class TestAccount(unittest.TestCase):
     def _rsa_jwk(self) -> dict:
         return {"kty": "RSA", "n": "aa", "e": "AQAB"}
 
-    def test_140_create_account_denies_rsa_when_ecc_only(self):
+    def test_144_create_account_denies_rsa_when_ecc_only(self):
         """ecc_only rejects a new RSA account key."""
         self._prepare_create()
         self.account.config.ecc_only = True
@@ -2593,7 +2594,7 @@ class TestAccount(unittest.TestCase):
             log_cm.output,
         )
 
-    def test_141_create_account_allows_existing_rsa_when_ecc_only(self):
+    def test_145_create_account_allows_existing_rsa_when_ecc_only(self):
         """an account that already has this RSA key still gets newAccount."""
         self._prepare_create()
         self.account.config.ecc_only = True
@@ -2614,7 +2615,7 @@ class TestAccount(unittest.TestCase):
         self.assertEqual((200, "existing", None), (code, message, detail))
         mock_add.assert_called_once()
 
-    def test_142_create_account_allows_ec_when_ecc_only(self):
+    def test_146_create_account_allows_ec_when_ecc_only(self):
         """ecc_only accepts a new EC account key."""
         self._prepare_create()
         self.account.config.ecc_only = True
@@ -2631,7 +2632,7 @@ class TestAccount(unittest.TestCase):
         self.assertEqual((201, "test_account"), (code, message))
         mock_add.assert_called_once()
 
-    def test_143_create_account_allows_rsa_when_ecc_only_off(self):
+    def test_147_create_account_allows_rsa_when_ecc_only_off(self):
         """with ecc_only off, a new RSA account is stored."""
         self._prepare_create()
         self.account.config.ecc_only = False
@@ -2649,7 +2650,7 @@ class TestAccount(unittest.TestCase):
         mock_add.assert_called_once()
         mock_lookup.assert_not_called()
 
-    def test_144_key_change_denies_rsa_when_ecc_only(self):
+    def test_148_key_change_denies_rsa_when_ecc_only(self):
         """a rollover onto RSA is rejected when ecc_only is on."""
         self.account.config.ecc_only = True
         protected = {"url": "test", "kid": "kid"}
@@ -2670,7 +2671,7 @@ class TestAccount(unittest.TestCase):
             log_cm.output,
         )
 
-    def test_145_key_change_allows_ec_when_ecc_only(self):
+    def test_149_key_change_allows_ec_when_ecc_only(self):
         """rolling onto EC is not rejected by ecc_only."""
         self.account.config.ecc_only = True
         protected = {"url": "test", "kid": "kid"}

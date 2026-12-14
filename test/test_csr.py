@@ -769,9 +769,7 @@ class TestCsr:
         csr_obj = (
             x509.CertificateSigningRequestBuilder()
             .subject_name(
-                x509.Name(
-                    [x509.NameAttribute(x509.NameOID.COMMON_NAME, "a.example")]
-                )
+                x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "a.example")])
             )
             .sign(key, hashes.SHA256())
         )
@@ -804,3 +802,41 @@ class TestCsr:
         with patch.object(logger, "warning") as mock_warning:
             warn_p256_csr_public_key(logger, "not-a-csr", "order1")
         mock_warning.assert_not_called()
+
+        with patch.object(logger, "warning") as mock_warning:
+            warn_p256_csr_public_key(logger, "", "order1")
+            warn_p256_csr_public_key(logger, None, "order1")
+        mock_warning.assert_not_called()
+
+    def test_049_csr_unbound_san_types_no_san_and_errors(
+        self, logger: logging.Logger
+    ) -> None:
+        """Missing SAN is empty; other errors log and return []."""
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from cryptography.x509.oid import NameOID
+
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        csr_obj = (
+            x509.CertificateSigningRequestBuilder()
+            .subject_name(
+                x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "nosan.example")])
+            )
+            .sign(key, hashes.SHA256())
+        )
+        csr = base64.b64encode(
+            csr_obj.public_bytes(serialization.Encoding.DER)
+        ).decode()
+        assert csr_unbound_san_types(logger, csr) == []
+
+        with patch(
+            "acme2certifier.acme_srv.helpers.csr.csr_load",
+            side_effect=RuntimeError("boom"),
+        ):
+            with patch.object(logger, "error") as mock_error:
+                assert csr_unbound_san_types(logger, "ignored") == []
+        mock_error.assert_called_once_with(
+            "Error while checking unbound SAN types: %s", mock_error.call_args[0][1]
+        )
+        assert "boom" in str(mock_error.call_args[0][1])

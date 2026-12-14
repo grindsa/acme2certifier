@@ -4006,7 +4006,7 @@ class TestOrderClass(unittest.TestCase):
         """A non-list identifier payload is stored unchanged."""
         self.assertIsNone(self.order._identifiers_for_persistence(None))
 
-    def test_238_create_from_content_warns_on_p256(self):
+    def test_240_create_from_content_warns_on_p256(self):
         """newOrder signed by a P-256 account key logs a warning."""
         self.order.repository.account_lookup.return_value = {
             "jwk": '{"kty": "EC", "crv": "P-256", "x": "aa", "y": "bb"}'
@@ -4047,7 +4047,7 @@ class TestOrderClass(unittest.TestCase):
             log_cm.output,
         )
 
-    def test_239_create_from_content_silent_on_p384(self):
+    def test_241_create_from_content_silent_on_p384(self):
         """newOrder signed by a P-384 account key does not log the P-256 warning."""
         self.order.repository.account_lookup.return_value = {
             "jwk": '{"kty": "EC", "crv": "P-384", "x": "aa", "y": "bb"}'
@@ -4085,7 +4085,7 @@ class TestOrderClass(unittest.TestCase):
         self.assertIn("header", result)
         mock_warning.assert_not_called()
 
-    def test_240_create_from_content_silent_when_signature_fails(self):
+    def test_242_create_from_content_silent_when_signature_fails(self):
         """a failed newOrder signature check does not log the P-256 warning."""
         self.order.repository.account_lookup.return_value = {
             "jwk": '{"kty": "EC", "crv": "P-256"}'
@@ -4106,7 +4106,7 @@ class TestOrderClass(unittest.TestCase):
         mock_warning.assert_not_called()
         self.order.repository.account_lookup.assert_not_called()
 
-    def test_241_parse_order_content_does_not_warn_on_p256(self):
+    def test_243_parse_order_content_does_not_warn_on_p256(self):
         """order fetch and finalize do not log the P-256 account-key warning."""
         self.order.repository.account_lookup.return_value = {
             "jwk": '{"kty": "EC", "crv": "P-256", "x": "aa", "y": "bb"}'
@@ -4114,7 +4114,14 @@ class TestOrderClass(unittest.TestCase):
         with patch.object(
             self.order.message,
             "check",
-            return_value=(200, None, None, {"url": "https://example/order"}, {}, "account"),
+            return_value=(
+                200,
+                None,
+                None,
+                {"url": "https://example/order"},
+                {},
+                "account",
+            ),
         ):
             with patch.object(
                 self.order,
@@ -4131,7 +4138,7 @@ class TestOrderClass(unittest.TestCase):
         self.assertIsInstance(result, dict)
         mock_warning.assert_not_called()
 
-    def test_242_create_from_content_p256_account_still_orders(self):
+    def test_244_create_from_content_p256_account_still_orders(self):
         """with the flag off, newOrder for a P-256 account still succeeds."""
         self.order.repository.account_lookup.return_value = {
             "jwk": '{"kty": "EC", "crv": "P-256", "x": "aa", "y": "bb"}'
@@ -4169,7 +4176,7 @@ class TestOrderClass(unittest.TestCase):
         self.assertEqual("pending", result["data"]["status"])
         mock_create.assert_called_once()
 
-    def test_243_create_from_content_denies_p256_order(self):
+    def test_245_create_from_content_denies_p256_order(self):
         """with the flag on, newOrder from a P-256 account asks for key rotation."""
         self.order.config.p256_account_key_deny = True
         self.order.repository.account_lookup.return_value = {
@@ -4215,7 +4222,7 @@ class TestOrderClass(unittest.TestCase):
             log_cm.output,
         )
 
-    def test_244_create_from_content_allows_p384_when_p256_denied(self):
+    def test_246_create_from_content_allows_p384_when_p256_denied(self):
         """the deny flag does not block newOrder from a P-384 account."""
         self.order.config.p256_account_key_deny = True
         self.order.repository.account_lookup.return_value = {
@@ -4253,7 +4260,7 @@ class TestOrderClass(unittest.TestCase):
         self.assertEqual("pending", result["data"]["status"])
         mock_create.assert_called_once()
 
-    def test_245_process_csr_warns_once_before_enroll(self):
+    def test_247_process_csr_warns_once_before_enroll(self):
         """finalize warns once for the CSR and still enrolls."""
         self.order._get_order_info = MagicMock(return_value={"name": "order1"})
         cert_mock = MagicMock()
@@ -4273,6 +4280,21 @@ class TestOrderClass(unittest.TestCase):
         self.assertEqual((200, "cert1"), (code, message))
         mock_warn.assert_called_once_with(self.order.logger, "csr", "order1")
         cert_mock.enroll_and_store.assert_called_once()
+
+    def test_248_warn_p256_account_key_edge_cases(self):
+        """_warn_p256_account_key skips empty names, lookup errors, and bad jwk JSON."""
+        self.assertIsNone(self.order._warn_p256_account_key(None))
+        self.assertIsNone(self.order._warn_p256_account_key(""))
+        self.order.repository.account_lookup.assert_not_called()
+
+        self.order.repository.account_lookup.side_effect = Exception("db down")
+        self.assertIsNone(self.order._warn_p256_account_key("account"))
+
+        self.order.repository.account_lookup.side_effect = None
+        self.order.repository.account_lookup.return_value = {"jwk": "{not-json"}
+        with patch("acme2certifier.acme_srv.order.warn_p256_account_key") as mock_warn:
+            self.assertIsNone(self.order._warn_p256_account_key("account"))
+        mock_warn.assert_not_called()
 
 
 if __name__ == "__main__":

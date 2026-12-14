@@ -587,9 +587,7 @@ class Renewalinfo(object):
         names: List[str] = []
         for key, value in document.items():
             if key not in ("serials", "names"):
-                self.logger.warning(
-                    "renewal_force_file: ignoring unknown key: %s", key
-                )
+                self.logger.warning("renewal_force_file: ignoring unknown key: %s", key)
                 continue
             if not isinstance(value, list):
                 raise ValueError(f"renewal_force_file {key} must be a list")
@@ -675,9 +673,7 @@ class Renewalinfo(object):
         try:
             serial, _aki = self._extract_serial_and_aki_from_string(renewalinfo_string)
         except Exception as err_:
-            self.logger.error(
-                "Failed to decode ARI serial for renewal force: %s", err_
-            )
+            self.logger.error("Failed to decode ARI serial for renewal force: %s", err_)
             return None
         if not serial:
             return None
@@ -777,9 +773,7 @@ class Renewalinfo(object):
             return rc_code, renewalinfo_dic
         cert_dic = self._safe_certificate(renewalinfo_string)
         self._effective_config = self._renewalinfo_config_for_certificate(cert_dic)
-        self._apply_force_file(
-            self._effective_config, cert_dic, renewalinfo_string
-        )
+        self._apply_force_file(self._effective_config, cert_dic, renewalinfo_string)
         if not self._effective_config.renewal_force or not cert_dic:
             return rc_code, renewalinfo_dic
         forced = self._generate_renewalinfo_window(cert_dic, self._effective_config)
@@ -837,9 +831,7 @@ class Renewalinfo(object):
         self.logger.debug("Renewalinfo._get_renewalinfo_data()")
         cert_dic = self._lookup_certificate_by_renewalinfo(renewalinfo_string)
         self._effective_config = self._renewalinfo_config_for_certificate(cert_dic)
-        self._apply_force_file(
-            self._effective_config, cert_dic, renewalinfo_string
-        )
+        self._apply_force_file(self._effective_config, cert_dic, renewalinfo_string)
         renewalinfo_dic = self._generate_renewalinfo_window(
             cert_dic, self._effective_config
         )
