@@ -970,6 +970,24 @@ class Certificate(object):
         self.logger.debug("Certificate._csr_subject_cn_unbound() ended with %s", result)
         return result
 
+    def _csr_extensions_unreadable(self, csr: str) -> bool:
+        """True when the extension list of the CSR cannot be parsed.
+
+        On a parser error the SAN helpers only log and report no SANs at all,
+        so the names in such a CSR would never be compared with the order
+        although a CA handler passing the CSR on unchanged still submits them
+        to the CA (fail closed).
+        """
+        self.logger.debug("Certificate._csr_extensions_unreadable()")
+        try:
+            csr_extensions_get(self.logger, csr)
+        except Exception as err_:
+            self.logger.warning("Error while reading CSR extensions: %s", err_)
+            return True
+
+        self.logger.debug("Certificate._csr_extensions_unreadable() ended with False")
+        return False
+
     def _load_and_validate_identifiers(
         self, identifier_dic: Dict[str, str], csr: str
     ) -> List[str]:
@@ -992,6 +1010,8 @@ class Certificate(object):
             )
             identifier_status = [False]
         elif self._csr_subject_cn_unbound(csr):
+            identifier_status = [False]
+        elif self._csr_extensions_unreadable(csr):
             identifier_status = [False]
         elif self.config.tnauthlist_support and tnauthlist_identifer_in:
             # get list of certextensions in base64 format
