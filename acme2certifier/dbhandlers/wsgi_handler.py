@@ -3,8 +3,10 @@
 """wsgi handler for acme2certifier"""
 
 from __future__ import print_function
+import functools
 import sqlite3
 import json
+import threading
 from typing import List, Tuple, Dict
 import os
 
@@ -32,12 +34,29 @@ def dict_from_row(row):
     return dict(zip(row.keys(), row))
 
 
+def _db_abort_on_error(method):
+    """rollback and close the database connection if a DBstore method fails"""
+
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        try:
+            return method(self, *args, **kwargs)
+        except Exception:
+            self._db_abort()  # pylint: disable=W0212
+            raise
+
+    return wrapper
+
+
 class DBstore(object):
     """helper to do datebase operations"""
 
     def __init__(self, debug: bool = False, logger: object = None, db_name: str = None):
         """init"""
         self._column_cache = {}
+        # one DBstore object serves the request thread and its challenge
+        # validation thread - each of them needs a connection and cursor of its own
+        self._handles = threading.local()
         self.db_name = db_name
         self.debug = debug
         self.dbs = None
@@ -59,6 +78,24 @@ class DBstore(object):
 
         if not os.path.exists(self.db_name):
             self._db_create()
+
+    @property
+    def dbs(self):
+        """database connection of the current thread"""
+        return getattr(self._handles, "dbs", None)
+
+    @dbs.setter
+    def dbs(self, value):
+        self._handles.dbs = value
+
+    @property
+    def cursor(self):
+        """database cursor of the current thread"""
+        return getattr(self._handles, "cursor", None)
+
+    @cursor.setter
+    def cursor(self, value):
+        self._handles.cursor = value
 
     def _columnnames_get(self, table: str) -> List[str]:
         """get columns of a table, with caching"""
@@ -398,11 +435,23 @@ class DBstore(object):
         self.logger.debug("DBStore._account_search() ended with: %s", bool(result))
         return result
 
+    def _db_abort(self):
+        """rollback and close after a failed database operation"""
+        if self.dbs is not None:
+            try:
+                # rollback first - a close does not end the pending transaction
+                self.dbs.rollback()
+                self.dbs.close()
+            except Exception as err:
+                self.logger.error("Failed to close database connection: %s", err)
+            self.dbs = None
+
     def _db_close(self):
         """commit and close"""
         # self.logger.debug('DBStore._db_close()')
         self.dbs.commit()
         self.dbs.close()
+        self.dbs = None
         # self.logger.debug('DBStore._db_close() ended')
 
     def _db_create(self):
@@ -2080,3 +2129,10 @@ class DBstore(object):
         self._db_close()
         self.logger.debug("DBStore.orders_invalid_search() ended")
         return order_list
+
+
+# wrap all methods: a connection which stays open after an error keeps its
+# transaction pending and with it the database locked for every other request
+for _name, _method in list(vars(DBstore).items()):
+    if callable(_method) and _name not in ("__init__", "_db_abort"):
+        setattr(DBstore, _name, _db_abort_on_error(_method))

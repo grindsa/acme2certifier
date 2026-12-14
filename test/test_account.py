@@ -2334,6 +2334,25 @@ class TestAccount(unittest.TestCase):
         self.assertIsNone(self.account._key_change_alg({"jwk": "not-a-jwk"}))
         self.assertIsNone(self.account._key_change_alg({}))
 
+    def test_140__deactivate_account_jwk_marker(self):
+        """jwk is a unique column - each account needs a marker of its own"""
+        with patch.object(
+            self.account.repository, "update_account", return_value=True
+        ) as mock_update:
+            with patch(
+                "acme2certifier.acme_srv.account.uts_now", return_value=1543640400
+            ):
+                self.account._deactivate_account("account1")
+                self.account._deactivate_account("account2")
+        jwk_list = [call.args[0]["jwk"] for call in mock_update.call_args_list]
+        self.assertEqual(
+            [
+                "DEACTIVATED account1 2018-12-01T05:00:00Z",
+                "DEACTIVATED account2 2018-12-01T05:00:00Z",
+            ],
+            jwk_list,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
