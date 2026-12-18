@@ -1130,7 +1130,9 @@ class Account:
                 if code in (200, 201) and message:
                     active.set_attribute(ATTR_ACCOUNT_NAME, str(message))
 
-        account_name = message if code in (200, 201) and isinstance(message, str) else ""
+        account_name = (
+            message if code in (200, 201) and isinstance(message, str) else ""
+        )
         jwk = protected.get("jwk") if isinstance(protected, dict) else None
         warn_p256_account_key(self.logger, jwk, account_name)
         self.logger.debug("Account.create_account() ended with: %s, %s", code, message)

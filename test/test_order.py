@@ -4103,7 +4103,14 @@ class TestOrderClass(unittest.TestCase):
         with patch.object(
             self.order.message,
             "check",
-            return_value=(200, None, None, {"url": "https://example/order"}, {}, "account"),
+            return_value=(
+                200,
+                None,
+                None,
+                {"url": "https://example/order"},
+                {},
+                "account",
+            ),
         ):
             with patch.object(
                 self.order,

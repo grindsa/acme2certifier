@@ -193,7 +193,9 @@ def test_193_helper_signature_check(
     elif py_ver >= (3, 15):
         error = "Value after ** must be a mapping, not str"
     else:
-        error = "jwcrypto.jwk.JWK.import_key() argument after ** must be a mapping, not str"
+        error = (
+            "jwcrypto.jwk.JWK.import_key() argument after ** must be a mapping, not str"
+        )
     with capture_logs("test_a2c", level="INFO") as lcm:
         assert (False, error) == signature_check(logger, message, mkey)
     assert "ERROR:test_a2c:No jwkey extracted" in lcm.output

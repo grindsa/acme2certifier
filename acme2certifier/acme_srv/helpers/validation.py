@@ -85,10 +85,7 @@ def validate_email(logger: logging.Logger, contact_list: List[str]) -> bool:
     result = True
     # dots belong to the domain class, which takes all labels but the last one;
     # a further repeated ".label" group would overlap with it and cause ReDoS
-    pattern = (
-        r"^[A-Za-z0-9.+_-]+@[A-Za-z][A-Za-z0-9._-]+[A-Za-z0-9]"
-        r"\.[A-Za-z]+$"
-    )
+    pattern = r"^[A-Za-z0-9.+_-]+@[A-Za-z][A-Za-z0-9._-]+[A-Za-z0-9]" r"\.[A-Za-z]+$"
     # an address is at most 254 octets long (RFC 5321 4.5.3.1.3, path of 256
     # including "<" and ">"); anything longer is refused without matching it
     # check if we got a list or single address

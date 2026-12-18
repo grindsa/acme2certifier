@@ -770,9 +770,7 @@ class TestCsr:
         csr_obj = (
             x509.CertificateSigningRequestBuilder()
             .subject_name(
-                x509.Name(
-                    [x509.NameAttribute(x509.NameOID.COMMON_NAME, "a.example")]
-                )
+                x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "a.example")])
             )
             .sign(key, hashes.SHA256())
         )

@@ -10,7 +10,6 @@ This is a high-level summary of the most important changes. For a full list of c
 
 - Security: finalize rejects a CSR whose extension list cannot be read, instead of continuing with an incomplete SAN set
 - Security: an exact `prevalidated_domainlist` entry no longer also prevalidates the matching wildcard
-- Security: the HARICA handler requests CSR names unchanged; a lone `www.` name is no longer rewritten to the bare domain
 - Security: the WSGI SQLite handler rolls back and closes the connection when a database operation fails, so a failed write cannot leave the database locked. Deactivation JWK markers include the account name so two deactivations in the same second stay unique
 - Security: client JWKs are imported with `import_key()`; a `generate` member in the request JWK can no longer make the server create a key
 - Security: the WSGI adapter rejects request bodies larger than 1 MiB with `413` before the body is read or decoded
