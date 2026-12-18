@@ -172,6 +172,22 @@ class TestCertificateBusinessLogic(unittest.TestCase):
         self.assertEqual(result["data"], "")
         self.assertNotIn("headers", result)
 
+    @patch("acme2certifier.acme_srv.certificate_business_logic.csr_load")
+    def test_020_validate_csr_invalid_signature(self, mock_csr_load):
+        mock_csr_load.return_value = MagicMock(is_signature_valid=False)
+        code, error, detail = self.logic.validate_csr("csr")
+        self.assertEqual(code, 400)
+        self.assertEqual(error, "Invalid CSR")
+        self.assertEqual(detail, "CSR signature is invalid")
+
+    @patch("acme2certifier.acme_srv.certificate_business_logic.csr_load")
+    def test_021_validate_csr_valid_signature(self, mock_csr_load):
+        mock_csr_load.return_value = MagicMock(is_signature_valid=True)
+        code, error, detail = self.logic.validate_csr("csr")
+        self.assertEqual(code, 200)
+        self.assertIsNone(error)
+        self.assertIsNone(detail)
+
 
 if __name__ == "__main__":
     unittest.main()
