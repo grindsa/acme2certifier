@@ -162,6 +162,35 @@ def test_161_helper_validate_email_multi_tld(logger: logging.Logger) -> None:
     assert validate_email(logger, "foo@example.co.uk")
 
 
+def test_162_validate_email_rejects_redos_payload(logger: logging.Logger) -> None:
+    """adversarial almost-match must fail quickly (no quadratic backtracking)."""
+    payload = "mailto:a@a" + (".a" * 8000) + "!"
+    started = time.perf_counter()
+    assert not validate_email(logger, [payload])
+    assert not validate_email(logger, payload)
+    assert time.perf_counter() - started < 0.25
+
+
+def test_163_validate_email_multi_label_domain(logger: logging.Logger) -> None:
+    """multi-label domains are still matched up to the last label only."""
+    assert validate_email(logger, "foo@mail.sub.example.co.uk")
+    assert validate_email(logger, "mailto:a@a" + (".a" * 100))
+    assert not validate_email(logger, "foo@mail.sub.example.co.uk1")
+    assert not validate_email(logger, "foo@mail.sub.example.co-.uk")
+    assert not validate_email(logger, "foo@mail.sub.example.co..uk")
+
+
+def test_164_validate_email_rejects_oversized_address(logger: logging.Logger) -> None:
+    """addresses longer than 254 octets must be rejected."""
+    domain = "@" + ".".join(["a" * 60] * 3) + ".com"
+    assert validate_email(logger, ("a" * (254 - len(domain))) + domain)
+    assert not validate_email(logger, ("a" * (255 - len(domain))) + domain)
+    assert validate_email(logger, ["mailto:" + ("a" * (254 - len(domain))) + domain])
+    assert not validate_email(
+        logger, ["mailto:" + ("a" * (255 - len(domain))) + domain, "foo@example.com"]
+    )
+
+
 def test_195_fqdn_in_san_check(logger: logging.Logger) -> None:
     """successful check one entry one match"""
     fqdn = "foo.bar.local"

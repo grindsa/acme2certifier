@@ -83,16 +83,20 @@ def validate_email(logger: logging.Logger, contact_list: List[str]) -> bool:
     """validate contact against RFC608"""
     logger.debug("Helper.validate_email()")
     result = True
+    # dots belong to the domain class, which takes all labels but the last one;
+    # a further repeated ".label" group would overlap with it and cause ReDoS
     pattern = (
         r"^[A-Za-z0-9.+_-]+@[A-Za-z][A-Za-z0-9._-]+[A-Za-z0-9]"
-        r"\.[A-Za-z]+(?:\.[A-Za-z]+)*$"
+        r"\.[A-Za-z]+$"
     )
+    # an address is at most 254 octets long (RFC 5321 4.5.3.1.3, path of 256
+    # including "<" and ">"); anything longer is refused without matching it
     # check if we got a list or single address
     if isinstance(contact_list, list):
         for contact in contact_list:
             contact = contact.replace("mailto:", "")
             contact = contact.lstrip()
-            tmp_result = bool(re.search(pattern, contact))
+            tmp_result = len(contact) <= 254 and bool(re.search(pattern, contact))
             logger.debug("# validate: %s result: %s", contact, tmp_result)
             if not tmp_result:
                 result = tmp_result
@@ -100,7 +104,7 @@ def validate_email(logger: logging.Logger, contact_list: List[str]) -> bool:
         logger.debug("Helper.validate_email(): %s is not a list", contact_list)
         contact_list = contact_list.replace("mailto:", "")
         contact_list = contact_list.lstrip()
-        result = bool(re.search(pattern, contact_list))
+        result = len(contact_list) <= 254 and bool(re.search(pattern, contact_list))
     logger.debug(
         "Helper.validate_email() of: %s ended with result: %s", contact_list, result
     )
