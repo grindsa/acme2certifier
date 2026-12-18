@@ -59,9 +59,7 @@ def csr_unbound_san_types(logger: logging.Logger, csr: str) -> List[str]:
     return unbound
 
 
-def warn_p256_csr_public_key(
-    logger: logging.Logger, csr: str, order_name: str
-) -> None:
+def warn_p256_csr_public_key(logger: logging.Logger, csr: str, order_name: str) -> None:
     """Warn when a CSR public key is P-256. Issuance is unchanged."""
     logger.debug("Helper.warn_p256_csr_public_key(%s)", order_name)
     if not csr:
