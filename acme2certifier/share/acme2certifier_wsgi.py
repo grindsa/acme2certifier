@@ -51,6 +51,7 @@ HTTP_CODE_DIC = {
     404: "Not Found",
     405: "Method Not Allowed",
     409: "Conflict",
+    413: "Content Too Large",
     429: "Too Many Requests",
     500: "Internal Server Error",
 }
@@ -93,7 +94,19 @@ WRT_ERROR_MSG = json.dumps(
 ACME_GET_ERROR_MSG = json.dumps(acme_get_method_not_allowed_problem(), indent=2).encode(
     "utf-8"
 )
+REQUEST_TOO_LARGE_MSG = json.dumps(
+    {
+        "type": "urn:ietf:params:acme:error:malformed",
+        "detail": "Request body too large",
+        "status": 413,
+    },
+    indent=2,
+).encode("utf-8")
 WSGI_INPUT = "wsgi.input"
+# Cap on the request body: it is read and decoded in full before nonce and
+# signature are verified. ACME requests are a few kB; 1 MiB is nginx's default
+# client_max_body_size, which the packaged nginx configuration does not change.
+MAX_REQUEST_BODY_SIZE = 1024 * 1024
 
 _STACK = boot_acme_http_stack(log_startup_version=False)
 CONFIG = _STACK.config
@@ -150,11 +163,21 @@ def create_header(response_dic, add_json_header=True):
     return headers
 
 
-def get_request_body(environ):
-    """get body from request data"""
+def get_request_body_size(environ):
+    """get size of the request body as announced by the client"""
     try:
         request_body_size = int(environ.get("CONTENT_LENGTH", 0))
-    except ValueError:
+    except (TypeError, ValueError):
+        request_body_size = 0
+    # read() takes a negative size as "everything until EOF" - treat it as empty
+    return max(request_body_size, 0)
+
+
+def get_request_body(environ):
+    """get body from request data"""
+    request_body_size = get_request_body_size(environ)
+    if request_body_size > MAX_REQUEST_BODY_SIZE:
+        # too large to buffer: read nothing, application() answers these with 413
         request_body_size = 0
     if WSGI_INPUT in environ:
         request_body = environ[WSGI_INPUT].read(request_body_size)
@@ -204,11 +227,7 @@ def authz(environ, start_response):
         with Authorization(
             DEBUG, get_url(environ), LOGGER, config_dic=CONFIG
         ) as authorization:
-            try:
-                request_body_size = int(environ.get("CONTENT_LENGTH", 0))
-            except ValueError:
-                request_body_size = 0
-            request_body = environ[WSGI_INPUT].read(request_body_size)
+            request_body = get_request_body(environ)
             _bind_message_request_url(authorization, environ)
             response_dic = authorization.new_post(request_body)
 
@@ -616,6 +635,14 @@ def not_found(_environ, start_response):
     ]
 
 
+def request_too_large(_environ, start_response):
+    """called if the request body exceeds MAX_REQUEST_BODY_SIZE"""
+    start_response(
+        http_status_line(413), [("Content-Type", acme_response_content_type(413))]
+    )
+    return [REQUEST_TOO_LARGE_MSG]
+
+
 def redirect(environ, start_response):
     """redirect to directory ressource"""
     if URL_PREFIX:
@@ -714,6 +741,8 @@ def application(environ, start_response):
             return start_response(status, headers, exc_info)
 
         try:
+            if get_request_body_size(environ) > MAX_REQUEST_BODY_SIZE:
+                return request_too_large(environ, _start_response)
             for regex, callback in URLS:
                 match = re.search(regex, path)
                 if match is not None:
