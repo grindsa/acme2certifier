@@ -377,6 +377,10 @@ class TestCertificate(unittest.TestCase):
                 "acme2certifier.acme_srv.certificate.csr_extra_cn_get",
                 return_value=[],
             ),
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_subject_email_get",
+                return_value=[],
+            ),
             patch.object(self.cert, "_csr_extensions_unreadable", return_value=False),
             patch.object(
                 self.cert,
@@ -398,6 +402,10 @@ class TestCertificate(unittest.TestCase):
             ),
             patch(
                 "acme2certifier.acme_srv.certificate.csr_extra_cn_get",
+                return_value=[],
+            ),
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_subject_email_get",
                 return_value=[],
             ),
             patch.object(self.cert, "_csr_extensions_unreadable", return_value=False),
@@ -1661,6 +1669,10 @@ class TestCertificate(unittest.TestCase):
                 "acme2certifier.acme_srv.certificate.csr_extra_cn_get",
                 return_value=[],
             ),
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_subject_email_get",
+                return_value=[],
+            ),
             patch.object(self.cert, "_csr_extensions_unreadable", return_value=False),
         ):
             with self.assertLogs(self.cert.logger, level="ERROR") as lcm:
@@ -1685,6 +1697,10 @@ class TestCertificate(unittest.TestCase):
             ),
             patch(
                 "acme2certifier.acme_srv.certificate.csr_extra_cn_get",
+                return_value=[],
+            ),
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_subject_email_get",
                 return_value=[],
             ),
             patch.object(self.cert, "_csr_extensions_unreadable", return_value=False),
@@ -1712,6 +1728,10 @@ class TestCertificate(unittest.TestCase):
             ),
             patch(
                 "acme2certifier.acme_srv.certificate.csr_extra_cn_get",
+                return_value=[],
+            ),
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_subject_email_get",
                 return_value=[],
             ),
             patch.object(self.cert, "_csr_extensions_unreadable", return_value=False),
@@ -3570,6 +3590,10 @@ class TestCertificate(unittest.TestCase):
             ) as mock_san,
             patch(
                 "acme2certifier.acme_srv.certificate.csr_extra_cn_get",
+                return_value=[],
+            ),
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_subject_email_get",
                 return_value=[],
             ),
             patch.object(self.cert, "_csr_extensions_unreadable", return_value=False),
