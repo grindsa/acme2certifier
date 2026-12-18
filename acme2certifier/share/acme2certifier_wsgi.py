@@ -204,7 +204,7 @@ def acct(environ, start_response):
 
         # logging
         log_response(LOGGER, environ["REMOTE_ADDR"], environ["PATH_INFO"], response_dic)
-        return [json.dumps(response_dic["data"], indent=2).encode("utf-8")]
+        return [json.dumps(response_dic["data"]).encode("utf-8")]
 
 
 def acmechallenge_serve(environ, start_response):
@@ -239,7 +239,7 @@ def authz(environ, start_response):
             log_response(
                 LOGGER, environ["REMOTE_ADDR"], environ["PATH_INFO"], response_dic
             )
-            return [json.dumps(response_dic["data"], indent=2).encode("utf-8")]
+            return [json.dumps(response_dic["data"]).encode("utf-8")]
     elif "REQUEST_METHOD" in environ and environ["REQUEST_METHOD"] == "GET":
         if not LEGACY_ACME_GET:
             err_acme_get_not_allowed(start_response)
@@ -254,7 +254,7 @@ def authz(environ, start_response):
             log_response(
                 LOGGER, environ["REMOTE_ADDR"], environ["PATH_INFO"], response_dic
             )
-            return [json.dumps(response_dic["data"], indent=2).encode("utf-8")]
+            return [json.dumps(response_dic["data"]).encode("utf-8")]
     else:
         err_wrong_request_method(start_response)
         return [WRT_ERROR_MSG]
@@ -277,7 +277,7 @@ def newaccount(environ, start_response):
             log_response(
                 LOGGER, environ["REMOTE_ADDR"], environ["PATH_INFO"], response_dic
             )
-            return [json.dumps(response_dic["data"], indent=2).encode("utf-8")]
+            return [json.dumps(response_dic["data"]).encode("utf-8")]
 
     else:
         err_wrong_request_method(start_response)
@@ -345,7 +345,7 @@ def cert(environ, start_response):
                 return [data]
             if isinstance(data, str):
                 return [data.encode("utf-8")]
-            return [json.dumps(data, indent=2).encode("utf-8")]
+            return [json.dumps(data).encode("utf-8")]
 
         else:
             err_wrong_request_method(start_response)
@@ -375,7 +375,7 @@ def chall(environ, start_response):
             log_response(
                 LOGGER, environ["REMOTE_ADDR"], environ["PATH_INFO"], response_dic
             )
-            return [json.dumps(response_dic["data"], indent=2).encode("utf-8")]
+            return [json.dumps(response_dic["data"]).encode("utf-8")]
 
         elif environ["REQUEST_METHOD"] == "GET":
             if not LEGACY_ACME_GET:
@@ -394,7 +394,7 @@ def chall(environ, start_response):
                 LOGGER, environ["REMOTE_ADDR"], environ["PATH_INFO"], response_dic
             )
             # send response
-            return [json.dumps(response_dic["data"], indent=2).encode("utf-8")]
+            return [json.dumps(response_dic["data"]).encode("utf-8")]
 
         else:
             err_wrong_request_method(start_response)
@@ -444,7 +444,7 @@ def neworders(environ, start_response):
             log_response(
                 LOGGER, environ["REMOTE_ADDR"], environ["PATH_INFO"], response_dic
             )
-            return [json.dumps(response_dic["data"], indent=2).encode("utf-8")]
+            return [json.dumps(response_dic["data"]).encode("utf-8")]
 
     else:
         err_wrong_request_method(start_response)
@@ -467,7 +467,7 @@ def order(environ, start_response):
             log_response(
                 LOGGER, environ["REMOTE_ADDR"], environ["PATH_INFO"], response_dic
             )
-            return [json.dumps(response_dic["data"], indent=2).encode("utf-8")]
+            return [json.dumps(response_dic["data"]).encode("utf-8")]
 
     else:
         err_wrong_request_method(start_response)
@@ -492,7 +492,7 @@ def renewalinfo(environ, start_response):
                 LOGGER, environ["REMOTE_ADDR"], environ["PATH_INFO"], response_dic
             )
             if error_body:
-                return [json.dumps(response_dic["data"], indent=2).encode("utf-8")]
+                return [json.dumps(response_dic["data"]).encode("utf-8")]
             return []
 
         elif environ["REQUEST_METHOD"] == "GET":
@@ -510,7 +510,7 @@ def renewalinfo(environ, start_response):
 
             # send response
             if "data" in response_dic:
-                return [json.dumps(response_dic["data"], indent=2).encode("utf-8")]
+                return [json.dumps(response_dic["data"]).encode("utf-8")]
             else:
                 return []
 
@@ -538,7 +538,7 @@ def revokecert(environ, start_response):
                 LOGGER, environ["REMOTE_ADDR"], environ["PATH_INFO"], response_dic
             )
             if "data" in response_dic:
-                return [json.dumps(response_dic["data"], indent=2).encode("utf-8")]
+                return [json.dumps(response_dic["data"]).encode("utf-8")]
             else:
                 return []
     else:
@@ -563,7 +563,7 @@ def trigger(environ, start_response):
             log_response(
                 LOGGER, environ["REMOTE_ADDR"], environ["PATH_INFO"], response_dic
             )
-            return [json.dumps(response_dic["data"], indent=2).encode("utf-8")]
+            return [json.dumps(response_dic["data"]).encode("utf-8")]
         with Trigger(DEBUG, get_url(environ), LOGGER, config_dic=CONFIG) as trigger_:
             request_body = get_request_body(environ)
             response_dic = trigger_.parse(request_body, headers=environ)
@@ -578,7 +578,7 @@ def trigger(environ, start_response):
             )
 
             if "data" in response_dic:
-                return [json.dumps(response_dic["data"], indent=2).encode("utf-8")]
+                return [json.dumps(response_dic["data"]).encode("utf-8")]
             else:
                 return []
     else:
@@ -603,7 +603,7 @@ def housekeeping(environ, start_response):
             log_response(
                 LOGGER, environ["REMOTE_ADDR"], environ["PATH_INFO"], response_dic
             )
-            return [json.dumps(response_dic["data"], indent=2).encode("utf-8")]
+            return [json.dumps(response_dic["data"]).encode("utf-8")]
         with Housekeeping(DEBUG, LOGGER, config_dic=CONFIG) as housekeeping_:
             request_body = get_request_body(environ)
             response_dic = housekeeping_.parse(request_body)
@@ -616,7 +616,7 @@ def housekeeping(environ, start_response):
             log_response(LOGGER, environ["REMOTE_ADDR"], environ["PATH_INFO"], "****")
 
             if "data" in response_dic:
-                return [json.dumps(response_dic["data"], indent=2).encode("utf-8")]
+                return [json.dumps(response_dic["data"]).encode("utf-8")]
             else:
                 return []
     else:
