@@ -68,6 +68,15 @@ class TestJsonResponse(unittest.TestCase):
         )
         self.assertEqual(b'{"a":1}', resp.content)
 
+    def test_007_nested_data_is_not_indented(self) -> None:
+        """default body size follows the data and not its nesting depth"""
+        data = [0] * 1000
+        for _ in range(300):
+            data = [data]
+        resp = JsonResponse({"key": data})
+        self.assertEqual({"key": data}, json.loads(resp.content))
+        self.assertLess(len(resp.content), 5000)
+
 
 if __name__ == "__main__":
     unittest.main()
