@@ -1006,7 +1006,7 @@ class TestAuthorization(unittest.TestCase):
 
         mock_repository.find_authorization_by_name.side_effect = [
             {"name": "test_authz"},  # First call (existence check)
-            None,  # Second call (detailed lookup)
+            {"status__name": "pending"},  # Second call (detailed lookup)
         ]
         mock_business_logic.extract_authorization_name_from_url.return_value = (
             "test_authz"
@@ -1015,6 +1015,10 @@ class TestAuthorization(unittest.TestCase):
             "token",
             1234567890,
             True,
+        )
+        mock_business_logic.enrich_authorization_with_identifier_info.return_value = (
+            {"status": "pending"},
+            False,
         )
         mock_business_logic.extract_identifier_info_for_challenge.return_value = (
             None,
@@ -1057,7 +1061,7 @@ class TestAuthorization(unittest.TestCase):
                 "token": "existing_token",
                 "expires": 1234567890,
             },
-            None,
+            {"status__name": "pending"},
         ]
         mock_challenge_manager.get_challenge_set_for_authorization.return_value = []
 
@@ -1150,7 +1154,7 @@ class TestAuthorization(unittest.TestCase):
 
         mock_repository.find_authorization_by_name.side_effect = [
             {"name": "test_authz"},  # First call
-            None,  # Second call
+            {"status__name": "pending", "type": "dns", "value": "example.com"},
         ]
         mock_business_logic.extract_authorization_name_from_url.return_value = (
             "test_authz"
@@ -1159,6 +1163,13 @@ class TestAuthorization(unittest.TestCase):
             "token",
             1234567890,
             True,
+        )
+        mock_business_logic.enrich_authorization_with_identifier_info.return_value = (
+            {
+                "status": "pending",
+                "identifier": {"type": "dns", "value": "example.com"},
+            },
+            False,
         )
         mock_business_logic.extract_identifier_info_for_challenge.return_value = (
             "dns",
@@ -3355,6 +3366,56 @@ class TestAuthorization(unittest.TestCase):
             "authz_3"
         )
         self.authorization.repository.mark_order_as_ready.assert_called_with("order_3")
+
+    def test_152_get_authorization_details_details_lookup_empty(self):
+        """Test get_authorization_details raises if the detailed lookup is empty"""
+        mock_repository = Mock()
+        mock_challenge_manager = Mock()
+
+        # what the wsgi handler hands back when the second read hits a locked db
+        mock_repository.find_authorization_by_name.side_effect = [
+            {"name": "test_authz", "token": "existing_token", "expires": 1234567890},
+            None,
+        ]
+
+        self.authorization.server_name = "http://example.com"
+        self.authorization.config.authz_path = "/authz/"
+        self.authorization.repository = mock_repository
+        self.authorization.challenge_manager = mock_challenge_manager
+
+        with self.assertRaises(AuthorizationError):
+            self.authorization.get_authorization_details(
+                "http://example.com/authz/test_authz"
+            )
+
+        # no identifier, so no challenge set may be created or handed out
+        mock_challenge_manager.get_challenge_set_for_authorization.assert_not_called()
+
+    def test_153_authorization_payload_details_lookup_empty(self):
+        """Test POST maps an empty detailed lookup to serverInternal"""
+        mock_repository = Mock()
+        mock_challenge_manager = Mock()
+        mock_repository.find_authorization_by_name.side_effect = [
+            {"name": "test_authz", "token": "existing_token", "expires": 1234567890},
+            None,
+        ]
+
+        self.authorization.server_name = "http://example.com"
+        self.authorization.config.authz_path = "/authz/"
+        self.authorization.repository = mock_repository
+        self.authorization.challenge_manager = mock_challenge_manager
+
+        code, message, detail, payload = (
+            self.authorization._authorization_payload_from_url(
+                "http://example.com/authz/test_authz", 200, None, None
+            )
+        )
+
+        self.assertEqual(code, 500)
+        self.assertEqual(message, "urn:ietf:params:acme:error:serverInternal")
+        self.assertEqual(detail, "Database error")
+        self.assertEqual(payload, {})
+        mock_challenge_manager.get_challenge_set_for_authorization.assert_not_called()
 
 
 class TestAuthorizationExceptions(unittest.TestCase):
