@@ -69,7 +69,9 @@ def jwk_thumbprint_get(logger: logging.Logger, pub_key: Dict[str, str]) -> str:
     logger.debug("Helper.jwk_thumbprint_get()")
     if pub_key:
         try:
-            jwkey = jwk.JWK(**pub_key)
+            # load the key only
+            jwkey = jwk.JWK()
+            jwkey.import_key(**pub_key)
             thumbprint = jwkey.thumbprint()
         except Exception as err:
             logger.error("Could not get the JWKEY thumbprint from public key: %s", err)
@@ -138,7 +140,10 @@ def signature_check(
                 jwkey = jwk.JWK.from_json(pub_key)
             else:
                 logger.debug("Helper.signature_check(): load plain json")
-                jwkey = jwk.JWK(**pub_key)
+                # load the key only - JWK(**pub_key) creates a new one if the
+                # jwk sent by the client has a "generate" member
+                jwkey = jwk.JWK()
+                jwkey.import_key(**pub_key)
         except Exception as err:
             logger.error("Loading of public key failed %s", err)
             jwkey = None
