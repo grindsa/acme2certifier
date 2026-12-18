@@ -817,17 +817,16 @@ class Authorization(object):
             ],
         )
 
-        if auth_details:
-            (
-                identifier_info,
-                is_tnauth,
-            ) = self.business_logic.enrich_authorization_with_identifier_info(
-                auth_details
+        if not auth_details:
+            raise AuthorizationError(
+                f"Failed to load details of authorization '{authz_name}'"
             )
-            authz_info.update(identifier_info)
-        else:
-            authz_info["status"] = "pending"
-            is_tnauth = False
+
+        (
+            identifier_info,
+            is_tnauth,
+        ) = self.business_logic.enrich_authorization_with_identifier_info(auth_details)
+        authz_info.update(identifier_info)
 
         # Extract identifier type and value
         id_type, id_value, is_wildcard = (
