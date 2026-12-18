@@ -79,6 +79,15 @@ def _build_csr_b64(
     return base64.b64encode(csr_obj.public_bytes(serialization.Encoding.DER)).decode()
 
 
+def _csr_spki_der(csr_b64: str) -> bytes:
+    """Return the DER SubjectPublicKeyInfo carried by a base64 DER CSR."""
+    csr_obj = x509.load_der_x509_csr(base64.b64decode(csr_b64))
+    return csr_obj.public_key().public_bytes(
+        serialization.Encoding.DER,
+        serialization.PublicFormat.SubjectPublicKeyInfo,
+    )
+
+
 def _identifiers_json(*pairs: tuple[str, str]) -> str:
     return json.dumps([{"type": t, "value": v} for t, v in pairs])
 
@@ -1150,6 +1159,24 @@ class TestCsrBinding:
                 "identifiers": identifiers,
             }
             assert certificate._validate_csr_against_order("cert1", csr) is True
+
+    def test_059_csr_with_foreign_public_key_not_stored(self, certificate) -> None:
+        """A CSR not signed by the key it carries is neither stored nor named."""
+        csr = _build_csr_b64(cn="example.com", dns_sans=["example.com"])
+        der = base64.b64decode(csr)
+        own_spki = _csr_spki_der(csr)
+        foreign_spki = _csr_spki_der(_build_csr_b64(cn="victim.example"))
+        assert der.count(own_spki) == 1 and len(own_spki) == len(foreign_spki)
+        # swap in another party's public key; the signature is still our key's
+        csr_forged = base64.b64encode(der.replace(own_spki, foreign_spki)).decode()
+
+        certificate.certificate_manager.repository = MagicMock()
+        repository = certificate.certificate_manager.repository
+        assert certificate.store_csr("order1", csr_forged, None) == ""
+        repository.add_certificate.assert_not_called()
+
+        assert certificate.store_csr("order1", csr, None)
+        repository.add_certificate.assert_called_once()
 
 
 class TestClientHeaderParameterGate:
