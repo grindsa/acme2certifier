@@ -1256,7 +1256,7 @@ class TestACMEHandler(unittest.TestCase):
         self.assertIn("bad", err["data"]["detail"])
         self.assertNotIn("Replay-Nonce", err.get("header", {}))
 
-    def test_073_handle_missing_eab_credentials_jwk_marker(self):
+    def test_070_handle_missing_eab_credentials_jwk_marker(self):
         """jwk is a unique column - each account needs a marker of its own"""
         self.message.repo = MagicMock()
         self.message.config.invalid_eabkid_deactivate = True

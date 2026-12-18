@@ -97,40 +97,40 @@ def test_030_helper_duration_to_seconds_invalid() -> None:
             duration_to_seconds(value)
 
 
-def test_071_helper_date_to_datestr() -> None:
+def test_031_helper_date_to_datestr() -> None:
     """convert dateobj to date-string with default format"""
     assert "2019-10-27T00:00:00Z" == date_to_datestr(datetime.date(2019, 10, 27))
 
 
-def test_072_helper_date_to_datestr() -> None:
+def test_032_helper_date_to_datestr() -> None:
     """convert dateobj to date-string with a predefined format"""
     assert "2019.10.27" == date_to_datestr(datetime.date(2019, 10, 27), "%Y.%m.%d")
 
 
-def test_073_helper_date_to_datestr() -> None:
+def test_033_helper_date_to_datestr() -> None:
     """convert dateobj to date-string for an knvalid date"""
     assert None == date_to_datestr("foo", "%Y.%m.%d")
 
 
-def test_074_helper_datestr_to_date() -> None:
+def test_034_helper_datestr_to_date() -> None:
     """convert datestr to date with default format"""
     assert datetime.datetime(2019, 11, 27, 0, 1, 2) == datestr_to_date(
         "2019-11-27T00:01:02"
     )
 
 
-def test_075_helper_datestr_to_date() -> None:
+def test_035_helper_datestr_to_date() -> None:
     """convert datestr to date with predefined format"""
     assert datetime.datetime(2019, 11, 27, 0, 0, 0) == datestr_to_date(
         "2019.11.27", "%Y.%m.%d"
     )
 
 
-def test_076_helper_datestr_to_date() -> None:
+def test_036_helper_datestr_to_date() -> None:
     """convert datestr to date with invalid format"""
     assert None == datestr_to_date("foo", "%Y.%m.%d")
 
 
-def test_362_uts_now() -> None:
+def test_037_uts_now() -> None:
     """test uts_now()"""
     assert isinstance(uts_now(), int)

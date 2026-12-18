@@ -732,7 +732,7 @@ def test_440_eab_profile_check(
 
 
 @patch("acme2certifier.acme_srv.helpers.eab.cn_validate")
-def test_448_eab_profile_subjet_string_check(
+def test_441_eab_profile_subjet_string_check(
     mock_validate: MagicMock, logger: logging.Logger
 ) -> None:
     """test eab_profile_subject_string_check()"""
@@ -744,7 +744,7 @@ def test_448_eab_profile_subjet_string_check(
 
 
 @patch("acme2certifier.acme_srv.helpers.eab.cn_validate")
-def test_449_eab_profile_subjet_string_check(
+def test_442_eab_profile_subjet_string_check(
     mock_validate: MagicMock, logger: logging.Logger
 ) -> None:
     """test eab_profile_subject_string_check()"""
@@ -754,7 +754,7 @@ def test_449_eab_profile_subjet_string_check(
 
 
 @patch("acme2certifier.acme_srv.helpers.eab.cn_validate")
-def test_450_eab_profile_subjet_string_check(
+def test_443_eab_profile_subjet_string_check(
     mock_validate: MagicMock, logger: logging.Logger
 ) -> None:
     """test eab_profile_subject_string_check()"""
@@ -764,7 +764,7 @@ def test_450_eab_profile_subjet_string_check(
 
 
 @patch("acme2certifier.acme_srv.helpers.eab.cn_validate")
-def test_451_eab_profile_subjet_string_check(
+def test_444_eab_profile_subjet_string_check(
     mock_validate: MagicMock, logger: logging.Logger
 ) -> None:
     """test eab_profile_subject_string_check()"""
@@ -776,7 +776,7 @@ def test_451_eab_profile_subjet_string_check(
 
 
 @patch("acme2certifier.acme_srv.helpers.eab.cn_validate")
-def test_452_eab_profile_subjet_string_check(
+def test_445_eab_profile_subjet_string_check(
     mock_validate: MagicMock, logger: logging.Logger
 ) -> None:
     """test eab_profile_subject_string_check()"""
@@ -786,7 +786,7 @@ def test_452_eab_profile_subjet_string_check(
 
 
 @patch("acme2certifier.acme_srv.helpers.eab.cn_validate")
-def test_453_eab_profile_subjet_string_check(
+def test_446_eab_profile_subjet_string_check(
     mock_validate: MagicMock, logger: logging.Logger
 ) -> None:
     """test eab_profile_subject_string_check()"""
@@ -799,7 +799,7 @@ def test_453_eab_profile_subjet_string_check(
 
 
 @patch("acme2certifier.acme_srv.helpers.eab.cn_validate")
-def test_454_eab_profile_subjet_string_check(
+def test_447_eab_profile_subjet_string_check(
     mock_validate: MagicMock, logger: logging.Logger
 ) -> None:
     """test eab_profile_subject_string_check()"""
@@ -813,7 +813,7 @@ def test_454_eab_profile_subjet_string_check(
 
 @patch("acme2certifier.acme_srv.helpers.eab.eab_profile_subject_string_check")
 @patch("acme2certifier.acme_srv.helpers.eab.csr_subject_get")
-def test_455_eab_profile_subject_check(
+def test_448_eab_profile_subject_check(
     mock_cn: MagicMock, mock_strchk: MagicMock, logger: logging.Logger
 ) -> None:
     """test eab_profile_subject_check()"""
@@ -825,7 +825,7 @@ def test_455_eab_profile_subject_check(
 
 @patch("acme2certifier.acme_srv.helpers.eab.eab_profile_subject_string_check")
 @patch("acme2certifier.acme_srv.helpers.eab.csr_subject_get")
-def test_456_eab_profile_subject_check(
+def test_449_eab_profile_subject_check(
     mock_cn: MagicMock, mock_strchk: MagicMock, logger: logging.Logger
 ) -> None:
     """test eab_profile_subject_check()"""
@@ -837,7 +837,7 @@ def test_456_eab_profile_subject_check(
 
 @patch("acme2certifier.acme_srv.helpers.eab.eab_profile_subject_string_check")
 @patch("acme2certifier.acme_srv.helpers.eab.csr_subject_get")
-def test_457_eab_profile_subject_check(
+def test_450_eab_profile_subject_check(
     mock_cn: MagicMock, mock_strchk: MagicMock, logger: logging.Logger
 ) -> None:
     """test eab_profile_subject_check()"""
@@ -849,7 +849,7 @@ def test_457_eab_profile_subject_check(
 
 @patch("acme2certifier.acme_srv.helpers.eab.eab_profile_subject_string_check")
 @patch("acme2certifier.acme_srv.helpers.eab.csr_subject_get")
-def test_458_eab_profile_subject_check(
+def test_451_eab_profile_subject_check(
     mock_cn: MagicMock, mock_strchk: MagicMock, logger: logging.Logger
 ) -> None:
     """test eab_profile_subject_check()"""
@@ -865,7 +865,7 @@ def test_458_eab_profile_subject_check(
     "acme2certifier.acme_srv.helpers.encoding.b64_url_recode",
     return_value="encoded_cert",
 )
-def test_523_eab_profile_revocation_check_str_value(
+def test_452_eab_profile_revocation_check_str_value(
     mock_b64_url_recode: MagicMock, logger: logging.Logger
 ) -> None:
     """eab_profile_dic with a string value"""
@@ -886,7 +886,7 @@ def test_523_eab_profile_revocation_check_str_value(
     "acme2certifier.acme_srv.helpers.encoding.b64_url_recode",
     return_value="encoded_cert",
 )
-def test_524_eab_profile_revocation_check_str_and_ignore_value(
+def test_453_eab_profile_revocation_check_str_and_ignore_value(
     mock_b64_url_recode: MagicMock, logger: logging.Logger
 ) -> None:
     """eab_profile_dic with a string value"""
@@ -907,7 +907,7 @@ def test_524_eab_profile_revocation_check_str_and_ignore_value(
     "acme2certifier.acme_srv.helpers.encoding.b64_url_recode",
     return_value="encoded_cert",
 )
-def test_525_eab_profile_revocation_check_list_value(
+def test_454_eab_profile_revocation_check_list_value(
     mock_b64_url_recode: MagicMock, logger: logging.Logger
 ) -> None:
     """eab_profile_dic with a list value"""
@@ -926,7 +926,7 @@ def test_525_eab_profile_revocation_check_list_value(
     "acme2certifier.acme_srv.helpers.encoding.b64_url_recode",
     return_value="encoded_cert",
 )
-def test_526_eab_profile_revocation_check_list_value_fallback(
+def test_455_eab_profile_revocation_check_list_value_fallback(
     mock_b64_url_recode: MagicMock, logger: logging.Logger
 ) -> None:
     """eab_profile_dic with a list value, fallback to global function"""
@@ -944,7 +944,7 @@ def test_526_eab_profile_revocation_check_list_value_fallback(
         mock_list_check.assert_called_once()
 
 
-def test_675_eab_profile_check_skips_cahandler_name(logger: logging.Logger) -> None:
+def test_456_eab_profile_check_skips_cahandler_name(logger: logging.Logger) -> None:
     """eab_profile_check skips routing-only cahandler_name keys"""
     cahandler = MagicMock()
     eab_handler = MagicMock()
@@ -957,7 +957,7 @@ def test_675_eab_profile_check_skips_cahandler_name(logger: logging.Logger) -> N
     mock_string.assert_not_called()
 
 
-def test_676_eab_profile_string_check_skips_cahandler_name(
+def test_457_eab_profile_string_check_skips_cahandler_name(
     logger: logging.Logger, FakeDBStore: type[Any]
 ) -> None:
     """eab_profile_string_check does not apply cahandler_name to the handler"""
@@ -967,7 +967,7 @@ def test_676_eab_profile_string_check_skips_cahandler_name(
     assert "old" == cahandler.cahandler_name
 
 
-def test_695_eab_profile_check_non_str_non_list_value(logger: logging.Logger) -> None:
+def test_458_eab_profile_check_non_str_non_list_value(logger: logging.Logger) -> None:
     """Non-string, non-list profile values are ignored."""
     cahandler = MagicMock()
     cahandler.header_info_field = False
@@ -978,7 +978,7 @@ def test_695_eab_profile_check_non_str_non_list_value(logger: logging.Logger) ->
     assert eab_profile_check(logger, cahandler, "csr", "boolFlag") is None
 
 
-def test_696_eab_profile_check_cert_chain_skip_list(
+def test_459_eab_profile_check_cert_chain_skip_list(
     logger: logging.Logger, FakeDBStore: type[Any]
 ) -> None:
     """cert_chain_skip_list is validated and not setattr'd onto the handler"""
@@ -1002,7 +1002,7 @@ def test_696_eab_profile_check_cert_chain_skip_list(
     assert not hasattr(cahandler, "cert_chain_skip_list")
 
 
-def test_697_eab_profile_check_cert_chain_skip_list_invalid(
+def test_460_eab_profile_check_cert_chain_skip_list_invalid(
     logger: logging.Logger, FakeDBStore: type[Any]
 ) -> None:
     """invalid kid skip-list fails eab_profile_check"""
@@ -1019,7 +1019,7 @@ def test_697_eab_profile_check_cert_chain_skip_list_invalid(
     assert not hasattr(cahandler, "cert_chain_skip_list")
 
 
-def test_698_eab_profile_check_cert_chain_append_missing_file(
+def test_461_eab_profile_check_cert_chain_append_missing_file(
     logger: logging.Logger, FakeDBStore: type[Any]
 ) -> None:
     """missing kid append PEM fails eab_profile_check"""
@@ -1055,7 +1055,7 @@ def _subject_csr_b64(attributes: list) -> str:
     return base64.b64encode(csr_obj.public_bytes(serialization.Encoding.DER)).decode()
 
 
-def test_699_eab_subject_repeated_org_rejects_unlisted_value(
+def test_462_eab_subject_repeated_org_rejects_unlisted_value(
     logger: logging.Logger,
 ) -> None:
     """O=Other Org, O=Allowed Org fails a profile that allows only Allowed Org"""
@@ -1073,7 +1073,7 @@ def test_699_eab_subject_repeated_org_rejects_unlisted_value(
     assert error == "Profile subject check failed for organizationName"
 
 
-def test_700_eab_subject_repeated_ou_allows_each_listed_value(
+def test_463_eab_subject_repeated_ou_allows_each_listed_value(
     logger: logging.Logger,
 ) -> None:
     """OU=acme1, OU=acme2 passes when both values are on the whitelist"""

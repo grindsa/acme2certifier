@@ -1039,7 +1039,7 @@ class TestChallengeFactory(unittest.TestCase):
         self.assertNotIn("from", challenge)
 
     @patch.dict("sys.modules", {"acme2certifier.acme_srv.email_handler": Mock()})
-    def test_086_create_single_challenge_email_send_failure(self):
+    def test_057_create_single_challenge_email_send_failure(self):
         """Test email-reply challenge when send_email_challenge returns no Message-ID"""
         import logging
 

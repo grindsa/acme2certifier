@@ -963,7 +963,7 @@ class TestHttpChallengeValidator(unittest.TestCase):
 
     @patch("acme2certifier.acme_srv.helper.fqdn_resolve")
     @patch("acme2certifier.acme_srv.helper.url_get_dns_pinned")
-    def test_153_perform_validation_invalid_max_redirects_falls_back(
+    def test_040_perform_validation_invalid_max_redirects_falls_back(
         self, mock_url_get_dns_pinned, mock_fqdn_resolve
     ):
         """Non-integer http01_max_redirects falls back to 5"""

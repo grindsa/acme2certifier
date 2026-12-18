@@ -399,8 +399,7 @@ class TestCrypto:
         finally:
             crypto_mod._AKP_SUPPORTED = None
 
-
-    def test_629_is_ecc_account_jwk(self, logger: logging.Logger) -> None:
+    def test_036_is_ecc_account_jwk(self, logger: logging.Logger) -> None:
         """ECC account keys are JWKs with kty EC."""
         del logger
         assert is_ecc_account_jwk({"kty": "EC", "crv": "P-256", "x": "aa", "y": "bb"})
@@ -410,7 +409,7 @@ class TestCrypto:
         assert not is_ecc_account_jwk({"kty": "AKP", "alg": "ML-DSA-65", "pub": "aa"})
         assert not is_ecc_account_jwk("EC")
 
-    def test_253_jwk_thumbprint_get(
+    def test_037_jwk_thumbprint_get(
         self,
         logger: logging.Logger,
         capture_logs: Callable[..., AbstractContextManager[Any]],
@@ -426,24 +425,23 @@ class TestCrypto:
             for line in lcm.output
         )
 
-
-    def test_337_logger_challenges_modify(self, logger: logging.Logger) -> None:
+    def test_038_logger_challenges_modify(self, logger: logging.Logger) -> None:
         """test string_sanitize()"""
         unsafe_string = "foo"
         assert "foo" == string_sanitize(logger, unsafe_string)
 
-
-    def test_630_is_p256_account_jwk(self, logger: logging.Logger) -> None:
+    def test_039_is_p256_account_jwk(self, logger: logging.Logger) -> None:
         """P-256 is EC with crv P-256 only."""
         del logger
         assert is_p256_account_jwk({"kty": "EC", "crv": "P-256", "x": "aa", "y": "bb"})
-        assert not is_p256_account_jwk({"kty": "EC", "crv": "P-384", "x": "aa", "y": "bb"})
+        assert not is_p256_account_jwk(
+            {"kty": "EC", "crv": "P-384", "x": "aa", "y": "bb"}
+        )
         assert not is_p256_account_jwk({"kty": "EC", "x": "aa", "y": "bb"})
         assert not is_p256_account_jwk({"kty": "RSA", "n": "aa", "e": "AQAB"})
         assert not is_p256_account_jwk("P-256")
 
-
-    def test_631_warn_p256_account_key(self, logger: logging.Logger) -> None:
+    def test_040_warn_p256_account_key(self, logger: logging.Logger) -> None:
         """warn_p256_account_key logs only for a P-256 JWK."""
         with patch.object(logger, "warning") as mock_warning:
             warn_p256_account_key(
@@ -456,7 +454,7 @@ class TestCrypto:
             warn_p256_account_key(logger, {"kty": "EC", "crv": "P-384"}, "acct")
         mock_warning.assert_not_called()
 
-    def test_632_signature_check_rejects_generate(
+    def test_041_signature_check_rejects_generate(
         self,
         logger: logging.Logger,
         capture_logs: Callable[..., AbstractContextManager[Any]],

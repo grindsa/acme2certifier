@@ -1104,7 +1104,7 @@ class TestCsrBinding:
 
     @pytest.mark.parametrize("strict", [True, False])
     @pytest.mark.parametrize("dns_sans", [["ok.example", "unbound.example"], []])
-    def test_057_unreadable_extensions_rejected(
+    def test_048_unreadable_extensions_rejected(
         self, certificate, strict, dns_sans, caplog: pytest.LogCaptureFixture
     ) -> None:
         """A CSR whose extension list cannot be parsed fails closed.
@@ -1142,7 +1142,7 @@ class TestCsrBinding:
                 )
         assert "Error while reading CSR extensions" in caplog.text
 
-    def test_058_readable_key_usage_still_allowed(self, certificate) -> None:
+    def test_049_readable_key_usage_still_allowed(self, certificate) -> None:
         """Counterpart of test_057: a well-formed keyUsage does not block the CSR."""
         csr = _build_csr_b64(
             cn="ok.example",
@@ -1164,7 +1164,7 @@ class TestCsrBinding:
             }
             assert certificate._validate_csr_against_order("cert1", csr) is True
 
-    def test_059_csr_with_foreign_public_key_not_stored(self, certificate) -> None:
+    def test_050_csr_with_foreign_public_key_not_stored(self, certificate) -> None:
         """A CSR not signed by the key it carries is neither stored nor named."""
         csr = _build_csr_b64(cn="example.com", dns_sans=["example.com"])
         der = base64.b64decode(csr)
@@ -1190,7 +1190,7 @@ class TestCsrBinding:
         ],
         ids=["emailAddress", "mail"],
     )
-    def test_060_strict_subject_email_rejected(
+    def test_051_strict_subject_email_rejected(
         self, certificate, subject_email_oid
     ) -> None:
         """An unordered e-mail address in the subject must fail finalize."""
@@ -1228,7 +1228,7 @@ class TestCsrBinding:
         assert detail == "CSR validation failed"
         mock_enroll.assert_not_called()
 
-    def test_061_strict_subject_email_without_cn_rejected(self, certificate) -> None:
+    def test_052_strict_subject_email_without_cn_rejected(self, certificate) -> None:
         """The subject e-mail reject works for a subject without a CN too."""
         csr = _build_csr_b64(
             dns_sans=["ok.example"],
@@ -1245,7 +1245,7 @@ class TestCsrBinding:
             }
             assert certificate._validate_csr_against_order("cert1", csr) is False
 
-    def test_062_legacy_non_strict_still_rejects_subject_email(
+    def test_053_legacy_non_strict_still_rejects_subject_email(
         self, certificate
     ) -> None:
         """Subject e-mail reject is independent of csr_binding_strict."""
@@ -1266,7 +1266,7 @@ class TestCsrBinding:
             }
             assert certificate._validate_csr_against_order("cert1", csr) is False
 
-    def test_063_tnauthlist_order_still_rejects_subject_email(
+    def test_054_tnauthlist_order_still_rejects_subject_email(
         self, certificate
     ) -> None:
         """Subject e-mail reject also covers the TNAuthList branch."""
@@ -1296,7 +1296,7 @@ class TestCsrBinding:
             assert certificate._validate_csr_against_order("cert1", csr_email) is False
 
     @pytest.mark.parametrize("strict", [True, False])
-    def test_064_subject_email_of_order_allowed(self, certificate, strict) -> None:
+    def test_055_subject_email_of_order_allowed(self, certificate, strict) -> None:
         """A subject e-mail address the order has as email identifier passes."""
         certificate.config.csr_binding_strict = strict
         csr = _build_csr_b64(
@@ -1319,7 +1319,7 @@ class TestCsrBinding:
             assert certificate._validate_csr_against_order("cert1", csr) is True
             assert certificate._validate_csr_against_order("cert1", csr_other) is False
 
-    def test_065_rewrite_subject_email_of_order_allowed(self, certificate) -> None:
+    def test_056_rewrite_subject_email_of_order_allowed(self, certificate) -> None:
         """email_identifier_rewrite: a dns:user@host order covers that address."""
         certificate.config.email_identifier_rewrite = True
         csr = _build_csr_b64(
@@ -1346,7 +1346,7 @@ class TestCsrBinding:
             assert certificate._validate_csr_against_order("cert1", csr) is True
             assert certificate._validate_csr_against_order("cert1", csr_other) is False
 
-    def test_066_subject_email_read_error_rejected(
+    def test_057_subject_email_read_error_rejected(
         self, certificate, caplog: pytest.LogCaptureFixture
     ) -> None:
         """Subject e-mail addresses that cannot be read fail closed."""

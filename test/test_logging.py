@@ -153,7 +153,7 @@ def test_224_logger_setup_log_file_open_failure(
     mock_file_handler.assert_called_once()
 
 
-def test_237_log_response(
+def test_225_log_response(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """log_response success dump at INFO"""
@@ -165,7 +165,7 @@ def test_237_log_response(
     assert "INFO:test_a2c:addr url {'foo': 'bar'}" in lcm.output
 
 
-def test_238_log_response(
+def test_226_log_response(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """log_response redacts Nonce in header"""
@@ -180,7 +180,7 @@ def test_238_log_response(
     )
 
 
-def test_239_log_response(
+def test_227_log_response(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """log_response redacts cert body (dict data on /acme/cert path)"""
@@ -195,7 +195,7 @@ def test_239_log_response(
     )
 
 
-def test_240_log_response_redacts_pem_chain(
+def test_228_log_response_redacts_pem_chain(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """log_response redacts PEM certificate chain string on download"""
@@ -212,7 +212,7 @@ def test_240_log_response_redacts_pem_chain(
     assert all(("BEGIN CERTIFICATE" not in line for line in lcm.output))
 
 
-def test_241_log_response_redacts_pem_on_custom_path(
+def test_229_log_response_redacts_pem_on_custom_path(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """log_response redacts PEM body even when locator is a custom cert path"""
@@ -229,7 +229,7 @@ def test_241_log_response_redacts_pem_on_custom_path(
 
 
 @patch("acme2certifier.acme_srv.helpers.logging_utils.load_config")
-def test_242_log_response_keeps_pem_when_log_cert_content(
+def test_230_log_response_keeps_pem_when_log_cert_content(
     mock_load_config: MagicMock,
     logger: logging.Logger,
     capture_logs: Callable[..., AbstractContextManager[Any]],
@@ -251,7 +251,7 @@ def test_242_log_response_keeps_pem_when_log_cert_content(
     assert " - certificate - " not in lcm.output[0]
 
 
-def test_243_log_response(
+def test_231_log_response(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """log_response redacts token"""
@@ -266,7 +266,7 @@ def test_243_log_response(
     )
 
 
-def test_244_log_response(
+def test_232_log_response(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """log_response redacts single token in challenges"""
@@ -284,7 +284,7 @@ def test_244_log_response(
     )
 
 
-def test_245_log_response(
+def test_233_log_response(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """log_response redacts two tokens in challenges"""
@@ -307,7 +307,7 @@ def test_245_log_response(
     )
 
 
-def test_246_log_response_debug_dump_on_4xx(
+def test_234_log_response_debug_dump_on_4xx(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """ACME 4xx responses: edge log_response only dumps at DEBUG"""
@@ -338,7 +338,7 @@ def test_246_log_response_debug_dump_on_4xx(
     )
 
 
-def test_247_log_response_debug_dump_on_5xx(
+def test_235_log_response_debug_dump_on_5xx(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """ACME 5xx responses: edge log_response only dumps at DEBUG"""
@@ -371,21 +371,21 @@ def test_247_log_response_debug_dump_on_5xx(
 
 
 @patch("builtins.print")
-def test_248_print_debug(mock_print: MagicMock) -> None:
+def test_236_print_debug(mock_print: MagicMock) -> None:
     """test print_debug"""
     print_debug(False, "test")
     assert not mock_print.called
 
 
 @patch("builtins.print")
-def test_249_print_debug(mock_print: MagicMock) -> None:
+def test_237_print_debug(mock_print: MagicMock) -> None:
     """test print_debug"""
     print_debug(True, "test")
     assert mock_print.called
 
 
 @patch("sys.__excepthook__")
-def test_283_handle_exception_keyboard_interrupt(mock_excepthook: MagicMock) -> None:
+def test_238_handle_exception_keyboard_interrupt(mock_excepthook: MagicMock) -> None:
     """test handle_exception with KeyboardInterrupt - should call sys.__excepthook__"""
     exc_type = KeyboardInterrupt
     exc_value = KeyboardInterrupt("Test keyboard interrupt")
@@ -396,7 +396,7 @@ def test_283_handle_exception_keyboard_interrupt(mock_excepthook: MagicMock) -> 
 
 
 @patch("logging.exception")
-def test_284_handle_exception_regular_exception(
+def test_239_handle_exception_regular_exception(
     mock_logging_exception: MagicMock,
 ) -> None:
     """test handle_exception with regular exception - should call logging.exception"""
@@ -411,7 +411,7 @@ def test_284_handle_exception_regular_exception(
 
 
 @patch("logging.exception")
-def test_285_handle_exception_runtime_error(mock_logging_exception: MagicMock) -> None:
+def test_240_handle_exception_runtime_error(mock_logging_exception: MagicMock) -> None:
     """test handle_exception with RuntimeError - should call logging.exception"""
     exc_type = RuntimeError
     exc_value = RuntimeError("Test runtime error")
@@ -424,7 +424,7 @@ def test_285_handle_exception_runtime_error(mock_logging_exception: MagicMock) -
 
 
 @patch("logging.exception")
-def test_286_handle_exception_type_error(mock_logging_exception: MagicMock) -> None:
+def test_241_handle_exception_type_error(mock_logging_exception: MagicMock) -> None:
     """test handle_exception with TypeError - should call logging.exception"""
     exc_type = TypeError
     exc_value = TypeError("Test type error")
@@ -438,7 +438,7 @@ def test_286_handle_exception_type_error(mock_logging_exception: MagicMock) -> N
 
 @patch("sys.__excepthook__")
 @patch("logging.exception")
-def test_287_handle_exception_keyboard_interrupt_subclass(
+def test_242_handle_exception_keyboard_interrupt_subclass(
     mock_logging_exception: MagicMock, mock_excepthook: MagicMock
 ) -> None:
     """test handle_exception with KeyboardInterrupt subclass - should call sys.__excepthook__"""
@@ -456,7 +456,7 @@ def test_287_handle_exception_keyboard_interrupt_subclass(
 
 
 @patch("logging.exception")
-def test_288_handle_exception_system_exit(mock_logging_exception: MagicMock) -> None:
+def test_243_handle_exception_system_exit(mock_logging_exception: MagicMock) -> None:
     """test handle_exception with SystemExit - should call logging.exception"""
     exc_type = SystemExit
     exc_value = SystemExit(1)
@@ -469,7 +469,7 @@ def test_288_handle_exception_system_exit(mock_logging_exception: MagicMock) -> 
 
 
 @patch("logging.exception")
-def test_289_handle_exception_custom_exception(
+def test_244_handle_exception_custom_exception(
     mock_logging_exception: MagicMock,
 ) -> None:
     """test handle_exception with custom exception - should call logging.exception"""
@@ -487,19 +487,19 @@ def test_289_handle_exception_custom_exception(
     assert result is None
 
 
-def test_324_logger_nonce_modify() -> None:
+def test_245_logger_nonce_modify() -> None:
     """test _logger_nonce_modify()"""
     data_dic = {"foo": "bar"}
     assert {"foo": "bar"} == _logger_nonce_modify(data_dic)
 
 
-def test_325_logger_nonce_modify() -> None:
+def test_246_logger_nonce_modify() -> None:
     """test _logger_nonce_modify()"""
     data_dic = {"foo": "bar", "header": {"foo": "bar"}}
     assert {"foo": "bar", "header": {"foo": "bar"}} == _logger_nonce_modify(data_dic)
 
 
-def test_326_logger_nonce_modify() -> None:
+def test_247_logger_nonce_modify() -> None:
     """test _logger_nonce_modify()"""
     data_dic = {"foo": "bar", "header": {"Replay-Nonce": "bar"}}
     assert {
@@ -508,13 +508,13 @@ def test_326_logger_nonce_modify() -> None:
     } == _logger_nonce_modify(data_dic)
 
 
-def test_327_logger_certificate_modify() -> None:
+def test_248_logger_certificate_modify() -> None:
     """test _logger_certificate_modify()"""
     data_dic = {"data": "bar"}
     assert {"data": "bar"} == _logger_certificate_modify(data_dic, "locator")
 
 
-def test_328_logger_certificate_modify() -> None:
+def test_249_logger_certificate_modify() -> None:
     """test _logger_certificate_modify()"""
     data_dic = {"data": "bar"}
     assert {"data": " - certificate - "} == _logger_certificate_modify(
@@ -522,7 +522,7 @@ def test_328_logger_certificate_modify() -> None:
     )
 
 
-def test_329_logger_certificate_modify_pem_content() -> None:
+def test_250_logger_certificate_modify_pem_content() -> None:
     """test _logger_certificate_modify() redacts PEM without /acme/cert path"""
     data_dic = {"data": "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----"}
     assert {"data": " - certificate - "} == _logger_certificate_modify(
@@ -530,25 +530,25 @@ def test_329_logger_certificate_modify_pem_content() -> None:
     )
 
 
-def test_330_logger_token_modify() -> None:
+def test_251_logger_token_modify() -> None:
     """test _logger_token_modify()"""
     data_dic = {"data": "bar"}
     assert {"data": "bar"} == _logger_token_modify(data_dic)
 
 
-def test_331_logger_token_modify() -> None:
+def test_252_logger_token_modify() -> None:
     """test _logger_token_modify()"""
     data_dic = {"data": {"token": "token"}}
     assert {"data": {"token": "- modified -"}} == _logger_token_modify(data_dic)
 
 
-def test_332_logger_challenges_modify() -> None:
+def test_253_logger_challenges_modify() -> None:
     """test _logger_challenges_modify()"""
     data_dic = {"data": "bar"}
     assert {"data": "bar"} == _logger_challenges_modify(data_dic)
 
 
-def test_333_logger_challenges_modify() -> None:
+def test_254_logger_challenges_modify() -> None:
     """test _logger_challenges_modify()"""
     data_dic = {"data": {"challenges": [{"token": "token1"}]}}
     assert {
@@ -556,7 +556,7 @@ def test_333_logger_challenges_modify() -> None:
     } == _logger_challenges_modify(data_dic)
 
 
-def test_334_logger_challenges_modify() -> None:
+def test_255_logger_challenges_modify() -> None:
     """test _logger_challenges_modify()"""
     data_dic = {"data": {"challenges": [{"token": "token1"}, {"token": "token2"}]}}
     assert {
@@ -564,7 +564,7 @@ def test_334_logger_challenges_modify() -> None:
     } == _logger_challenges_modify(data_dic)
 
 
-def test_636_response_http_code_non_dict() -> None:
+def test_256_response_http_code_non_dict() -> None:
     """_response_http_code returns None for non-dict payloads"""
     from acme2certifier.acme_srv.helpers.logging_utils import _response_http_code
 
@@ -572,7 +572,7 @@ def test_636_response_http_code_non_dict() -> None:
     assert _response_http_code(None) is None
 
 
-def test_637_response_http_code_invalid_code() -> None:
+def test_257_response_http_code_invalid_code() -> None:
     """_response_http_code returns None when code cannot be converted to int"""
     from acme2certifier.acme_srv.helpers.logging_utils import _response_http_code
 
@@ -580,7 +580,7 @@ def test_637_response_http_code_invalid_code() -> None:
     assert _response_http_code({"code": object()}) is None
 
 
-def test_638_log_response_success_with_code_200(
+def test_258_log_response_success_with_code_200(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """log_response INFO path for successful HTTP codes (< 400)"""
@@ -591,7 +591,7 @@ def test_638_log_response_success_with_code_200(
     )
 
 
-def test_639_syslog_address_host_port_and_fallbacks() -> None:
+def test_259_syslog_address_host_port_and_fallbacks() -> None:
     """_syslog_address parses host:port and falls back for invalid forms"""
     from acme2certifier.acme_srv.helpers.logging_utils import _syslog_address
 
@@ -602,7 +602,7 @@ def test_639_syslog_address_host_port_and_fallbacks() -> None:
 
 @patch("acme2certifier.acme_srv.helpers.logging_utils.logging.handlers.SysLogHandler")
 @patch("acme2certifier.acme_srv.helpers.logging_utils.load_config")
-def test_640_logger_setup_syslog_empty_address(
+def test_260_logger_setup_syslog_empty_address(
     mock_load_cfg: MagicMock, mock_syslog: MagicMock
 ) -> None:
     """empty syslog_address does not attach SysLogHandler"""
@@ -613,7 +613,7 @@ def test_640_logger_setup_syslog_empty_address(
     mock_syslog.assert_not_called()
 
 
-def test_641_logger_setup_syslog_already_attached() -> None:
+def test_261_logger_setup_syslog_already_attached() -> None:
     """existing SysLogHandler is not duplicated"""
     import logging as logging_mod
     from acme2certifier.acme_srv.helpers.logging_utils import _attach_syslog_handler
@@ -636,7 +636,7 @@ def test_641_logger_setup_syslog_already_attached() -> None:
         logger.handlers.clear()
 
 
-def test_642_logger_setup_syslog_oserror(
+def test_262_logger_setup_syslog_oserror(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """SysLogHandler OSError is logged and does not raise"""
@@ -661,7 +661,7 @@ def test_642_logger_setup_syslog_oserror(
 
 @patch("acme2certifier.acme_srv.helpers.logging_utils.logging.FileHandler")
 @patch("acme2certifier.acme_srv.helpers.logging_utils.load_config")
-def test_643_logger_setup_log_file_empty_path(
+def test_263_logger_setup_log_file_empty_path(
     mock_load_cfg: MagicMock, mock_file_handler: MagicMock
 ) -> None:
     """empty log_file does not attach FileHandler"""
@@ -672,7 +672,7 @@ def test_643_logger_setup_log_file_empty_path(
     mock_file_handler.assert_not_called()
 
 
-def test_644_logger_setup_log_file_already_attached() -> None:
+def test_264_logger_setup_log_file_already_attached() -> None:
     """existing FileHandler for same path is not duplicated"""
     import logging as logging_mod
     import os
@@ -699,7 +699,7 @@ def test_644_logger_setup_log_file_already_attached() -> None:
 
 
 @patch("acme2certifier.acme_srv.helpers.logging_utils.load_config")
-def test_645_log_cert_content_enabled_missing_helper_section(
+def test_265_log_cert_content_enabled_missing_helper_section(
     mock_load_config: MagicMock,
 ) -> None:
     """_log_cert_content_enabled returns False when Helper section is absent"""
@@ -711,7 +711,7 @@ def test_645_log_cert_content_enabled_missing_helper_section(
 
 
 @patch("acme2certifier.acme_srv.helpers.logging_utils.load_config")
-def test_646_log_cert_content_enabled_invalid_boolean(
+def test_266_log_cert_content_enabled_invalid_boolean(
     mock_load_config: MagicMock,
 ) -> None:
     """_log_cert_content_enabled returns False when log_cert_content is not a bool"""
@@ -725,7 +725,7 @@ def test_646_log_cert_content_enabled_invalid_boolean(
     assert not _log_cert_content_enabled()
 
 
-def test_692_config_debug_get_cfg_overrides_env() -> None:
+def test_267_config_debug_get_cfg_overrides_env() -> None:
     """DEFAULT.debug overrides ACME2CERTIFIER_DEBUG when set"""
     from acme2certifier.acme_srv.helpers.logging_utils import (
         config_debug_get,
@@ -759,7 +759,7 @@ def test_692_config_debug_get_cfg_overrides_env() -> None:
         assert config_debug_get(None)
 
 
-def test_693_logger_setup_false_filters_load_config_debug(
+def test_268_logger_setup_false_filters_load_config_debug(
     capture_logs: Callable[..., AbstractContextManager[Any]],
 ) -> None:
     """logger_setup(False) applies INFO before load_config DEBUG"""
@@ -782,7 +782,7 @@ def test_693_logger_setup_false_filters_load_config_debug(
     assert not any(("Helper.load_config" in msg for msg in lcm.output))
 
 
-def test_694_apply_log_levels_and_dict_debug_invalid() -> None:
+def test_269_apply_log_levels_and_dict_debug_invalid() -> None:
     """apply_log_levels and non-ConfigParser DEFAULT.debug parsing"""
     import logging
     from acme2certifier.acme_srv.helpers.logging_utils import (

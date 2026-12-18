@@ -100,25 +100,25 @@ def test_016_helper_normalize_email_address_invalid(logger: logging.Logger) -> N
     assert normalize_email_address(logger, "not-an-email") is None
 
 
-def test_077_helper_dkeys_lower() -> None:
+def test_017_helper_dkeys_lower() -> None:
     """dkeys_lower with a simple string"""
     tree = "fOo"
     assert "fOo" == dkeys_lower(tree)
 
 
-def test_078_helper_dkeys_lower() -> None:
+def test_018_helper_dkeys_lower() -> None:
     """dkeys_lower with a simple list"""
     tree = ["fOo", "bAr"]
     assert ["fOo", "bAr"] == dkeys_lower(tree)
 
 
-def test_079_helper_dkeys_lower() -> None:
+def test_019_helper_dkeys_lower() -> None:
     """dkeys_lower with a simple dictionary"""
     tree = {"kEy": "vAlUe"}
     assert {"key": "vAlUe"} == dkeys_lower(tree)
 
 
-def test_080_helper_dkeys_lower() -> None:
+def test_020_helper_dkeys_lower() -> None:
     """dkeys_lower with a nested dictionary containg strings, list and dictionaries"""
     tree = {
         "kEy1": "vAlUe2",
@@ -132,37 +132,37 @@ def test_080_helper_dkeys_lower() -> None:
     } == dkeys_lower(tree)
 
 
-def test_150_helper_validate_email(logger: logging.Logger) -> None:
+def test_021_helper_validate_email(logger: logging.Logger) -> None:
     """validate email containing "-" in domain"""
     assert validate_email(logger, "foo@example-example.com")
 
 
-def test_151_helper_validate_email(logger: logging.Logger) -> None:
+def test_022_helper_validate_email(logger: logging.Logger) -> None:
     """validate email containing "-" in user"""
     assert validate_email(logger, "foo-foo@example.com")
 
 
-def test_158_helper_validate_email(logger: logging.Logger) -> None:
+def test_023_helper_validate_email(logger: logging.Logger) -> None:
     """validate email containing first letter of domain cannot be a number"""
     assert not validate_email(logger, "foo@1example.com")
 
 
-def test_159_helper_validate_email(logger: logging.Logger) -> None:
+def test_024_helper_validate_email(logger: logging.Logger) -> None:
     """validate email containing last letter of domain cannot -"""
     assert not validate_email(logger, "foo@example-.com")
 
 
-def test_160_helper_validate_email_double_dot(logger: logging.Logger) -> None:
+def test_025_helper_validate_email_double_dot(logger: logging.Logger) -> None:
     """validate email rejecting consecutive dots in domain"""
     assert not validate_email(logger, "foo@example..com")
 
 
-def test_161_helper_validate_email_multi_tld(logger: logging.Logger) -> None:
+def test_026_helper_validate_email_multi_tld(logger: logging.Logger) -> None:
     """validate email with multi-label TLD"""
     assert validate_email(logger, "foo@example.co.uk")
 
 
-def test_162_validate_email_rejects_redos_payload(logger: logging.Logger) -> None:
+def test_027_validate_email_rejects_redos_payload(logger: logging.Logger) -> None:
     """adversarial almost-match must fail quickly (no quadratic backtracking)."""
     payload = "mailto:a@a" + (".a" * 8000) + "!"
     started = time.perf_counter()
@@ -171,7 +171,7 @@ def test_162_validate_email_rejects_redos_payload(logger: logging.Logger) -> Non
     assert time.perf_counter() - started < 0.25
 
 
-def test_163_validate_email_multi_label_domain(logger: logging.Logger) -> None:
+def test_028_validate_email_multi_label_domain(logger: logging.Logger) -> None:
     """multi-label domains are still matched up to the last label only."""
     assert validate_email(logger, "foo@mail.sub.example.co.uk")
     assert validate_email(logger, "mailto:a@a" + (".a" * 100))
@@ -180,7 +180,7 @@ def test_163_validate_email_multi_label_domain(logger: logging.Logger) -> None:
     assert not validate_email(logger, "foo@mail.sub.example.co..uk")
 
 
-def test_164_validate_email_rejects_oversized_address(logger: logging.Logger) -> None:
+def test_029_validate_email_rejects_oversized_address(logger: logging.Logger) -> None:
     """addresses longer than 254 octets must be rejected."""
     domain = "@" + ".".join(["a" * 60] * 3) + ".com"
     assert validate_email(logger, ("a" * (254 - len(domain))) + domain)
@@ -191,63 +191,63 @@ def test_164_validate_email_rejects_oversized_address(logger: logging.Logger) ->
     )
 
 
-def test_195_fqdn_in_san_check(logger: logging.Logger) -> None:
+def test_030_fqdn_in_san_check(logger: logging.Logger) -> None:
     """successful check one entry one match"""
     fqdn = "foo.bar.local"
     san_list = ["DNS:foo.bar.local"]
     assert fqdn_in_san_check(logger, san_list, fqdn)
 
 
-def test_196_fqdn_in_san_check(logger: logging.Logger) -> None:
+def test_031_fqdn_in_san_check(logger: logging.Logger) -> None:
     """successful check two entries one match"""
     fqdn = "foo.bar.local"
     san_list = ["DNS:foo1.bar.local", "DNS:foo.bar.local"]
     assert fqdn_in_san_check(logger, san_list, fqdn)
 
 
-def test_197_fqdn_in_san_check(logger: logging.Logger) -> None:
+def test_032_fqdn_in_san_check(logger: logging.Logger) -> None:
     """successful check two entries no DNS one match"""
     fqdn = "foo.bar.local"
     san_list = ["IP: 10.0.0.l", "DNS:foo.bar.local"]
     assert fqdn_in_san_check(logger, san_list, fqdn)
 
 
-def test_198_fqdn_in_san_check(logger: logging.Logger) -> None:
+def test_033_fqdn_in_san_check(logger: logging.Logger) -> None:
     """successful check no fqdn"""
     fqdn = None
     san_list = ["IP: 10.0.0.l", "DNS:foo.bar.local"]
     assert not fqdn_in_san_check(logger, san_list, fqdn)
 
 
-def test_199_fqdn_in_san_check(logger: logging.Logger) -> None:
+def test_034_fqdn_in_san_check(logger: logging.Logger) -> None:
     """successful check no fqdn"""
     fqdn = ""
     san_list = ["IP: 10.0.0.l", "DNS:foo.bar.local"]
     assert not fqdn_in_san_check(logger, san_list, fqdn)
 
 
-def test_200_fqdn_in_san_check(logger: logging.Logger) -> None:
+def test_035_fqdn_in_san_check(logger: logging.Logger) -> None:
     """successful check blank fqdn"""
     fqdn = " "
     san_list = ["IP: 10.0.0.l", "DNS:foo.bar.local"]
     assert not fqdn_in_san_check(logger, san_list, fqdn)
 
 
-def test_201_fqdn_in_san_check(logger: logging.Logger) -> None:
+def test_036_fqdn_in_san_check(logger: logging.Logger) -> None:
     """successful check empty san_list"""
     fqdn = "foo.bar.local"
     san_list = []
     assert not fqdn_in_san_check(logger, san_list, fqdn)
 
 
-def test_202_fqdn_in_san_check(logger: logging.Logger) -> None:
+def test_037_fqdn_in_san_check(logger: logging.Logger) -> None:
     """successful check two entries one match"""
     fqdn = "foo.bar.local"
     san_list = ["foo1.bar.local", "DNS:foo.bar.local"]
     assert fqdn_in_san_check(logger, san_list, fqdn)
 
 
-def test_203_fqdn_in_san_check(
+def test_038_fqdn_in_san_check(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """successful check two entries one match"""
@@ -261,91 +261,91 @@ def test_203_fqdn_in_san_check(
     )
 
 
-def test_254_validate_csr(logger: logging.Logger) -> None:
+def test_039_validate_csr(logger: logging.Logger) -> None:
     """patched_create_connection"""
     assert validate_csr(logger, "oder_dic", "csr")
 
 
-def test_353_ipv6_chk(logger: logging.Logger) -> None:
+def test_040_ipv6_chk(logger: logging.Logger) -> None:
     """test ipv6_chk()"""
     addr_obj = "fe80::215:5dff:fec0:102"
     assert ipv6_chk(logger, addr_obj)
 
 
-def test_354_ipv6_chk(logger: logging.Logger) -> None:
+def test_041_ipv6_chk(logger: logging.Logger) -> None:
     """test ipv6_chk()"""
     addr_obj = "foo.bar.local"
     assert not ipv6_chk(logger, addr_obj)
 
 
-def test_355_ipv6_chk(logger: logging.Logger) -> None:
+def test_042_ipv6_chk(logger: logging.Logger) -> None:
     """test ipv6_chk()"""
     addr_obj = "192.168.123.10"
     assert not ipv6_chk(logger, addr_obj)
 
 
-def test_356_ipv6_chk(logger: logging.Logger) -> None:
+def test_043_ipv6_chk(logger: logging.Logger) -> None:
     """test ipv6_chk()"""
     addr_obj = None
     assert not ipv6_chk(logger, addr_obj)
 
 
-def test_363_ip_validate(logger: logging.Logger) -> None:
+def test_044_ip_validate(logger: logging.Logger) -> None:
     """test ip validate"""
     assert ("1.0.0.10.in-addr.arpa", False) == ip_validate(logger, "10.0.0.1")
 
 
-def test_364_ip_validate(logger: logging.Logger) -> None:
+def test_045_ip_validate(logger: logging.Logger) -> None:
     """test ip validate"""
     assert (None, True) == ip_validate(logger, "1000.0.0.1")
 
 
-def test_369_validate_fqdn(logger: logging.Logger) -> None:
+def test_046_validate_fqdn(logger: logging.Logger) -> None:
     """test validate_fqdn()"""
     assert validate_fqdn(logger, "foo.bar.com")
 
 
-def test_370_validate_fqdn(logger: logging.Logger) -> None:
+def test_047_validate_fqdn(logger: logging.Logger) -> None:
     """test validate_fqdn()"""
     assert not validate_fqdn(logger, "-foo.bar.com")
 
 
-def test_371_validate_fqdn(logger: logging.Logger) -> None:
+def test_048_validate_fqdn(logger: logging.Logger) -> None:
     """test validate_fqdn()"""
     assert not validate_fqdn(logger, "foo.bar.com/foo")
 
 
-def test_372_validate_fqdn(logger: logging.Logger) -> None:
+def test_049_validate_fqdn(logger: logging.Logger) -> None:
     """test validate_fqdn()"""
     assert not validate_fqdn(logger, "foo.bar.com#foo")
 
 
-def test_373_validate_fqdn(logger: logging.Logger) -> None:
+def test_050_validate_fqdn(logger: logging.Logger) -> None:
     """test validate_fqdn()"""
     assert not validate_fqdn(logger, "foo.bar.com?foo=foo")
 
 
-def test_374_validate_fqdn(logger: logging.Logger) -> None:
+def test_051_validate_fqdn(logger: logging.Logger) -> None:
     """test validate_fqdn()"""
     assert not validate_fqdn(logger, "2a01:c22:b0cf:600:74be:80a7:4feb:bfe8")
 
 
-def test_375_validate_fqdn(logger: logging.Logger) -> None:
+def test_052_validate_fqdn(logger: logging.Logger) -> None:
     """test validate_fqdn()"""
     assert not validate_fqdn(logger, "foo.bar.com:8080")
 
 
-def test_376_validate_fqdn(logger: logging.Logger) -> None:
+def test_053_validate_fqdn(logger: logging.Logger) -> None:
     """test validate_fqdn()"""
     assert not validate_fqdn(logger, "foo@bar.local")
 
 
-def test_377_validate_fqdn(logger: logging.Logger) -> None:
+def test_054_validate_fqdn(logger: logging.Logger) -> None:
     """test validate_fqdn()"""
     assert validate_fqdn(logger, "*.bar.local")
 
 
-def test_378_validate_fqdn_rejects_redos_payload(logger: logging.Logger) -> None:
+def test_055_validate_fqdn_rejects_redos_payload(logger: logging.Logger) -> None:
     """H1: adversarial almost-match must fail quickly (no nested-quantifier ReDoS)."""
     payload = ("a" * 40) + "!"
     started = time.perf_counter()
@@ -353,20 +353,20 @@ def test_378_validate_fqdn_rejects_redos_payload(logger: logging.Logger) -> None
     assert time.perf_counter() - started < 0.05
 
 
-def test_379_validate_fqdn_rejects_oversized_label(logger: logging.Logger) -> None:
+def test_056_validate_fqdn_rejects_oversized_label(logger: logging.Logger) -> None:
     """Labels longer than 63 octets must be rejected."""
     assert not validate_fqdn(logger, ("a" * 64) + ".com")
     assert validate_fqdn(logger, ("a" * 63) + ".com")
 
 
-def test_380_validate_fqdn_rejects_oversized_name(logger: logging.Logger) -> None:
+def test_057_validate_fqdn_rejects_oversized_name(logger: logging.Logger) -> None:
     """DNS names longer than 253 octets are rejected."""
     long_name = ".".join(["abcd"] * 64)  # 64*4 + 63 dots = 319
     assert len(long_name) > 253
     assert not validate_fqdn(logger, long_name)
 
 
-def test_381_validate_fqdn_accepts_trailing_dot_and_shortname(
+def test_058_validate_fqdn_accepts_trailing_dot_and_shortname(
     logger: logging.Logger,
 ) -> None:
     """Trailing root dot and single-label names remain valid."""
@@ -375,27 +375,27 @@ def test_381_validate_fqdn_accepts_trailing_dot_and_shortname(
     assert not validate_fqdn(logger, "*.bar.local.")
 
 
-def test_382_validate_ip(logger: logging.Logger) -> None:
+def test_059_validate_ip(logger: logging.Logger) -> None:
     """test validate_ip()"""
     assert validate_ip(logger, "10.0.0.1")
 
 
-def test_383_validate_ip(logger: logging.Logger) -> None:
+def test_060_validate_ip(logger: logging.Logger) -> None:
     """test validate_ip()"""
     assert validate_ip(logger, "2a01:c22:b0cf:600:74be:80a7:4feb:bfe8")
 
 
-def test_384_validate_ip(logger: logging.Logger) -> None:
+def test_061_validate_ip(logger: logging.Logger) -> None:
     """test validate_ip()"""
     assert not validate_ip(logger, "foo.bar.local")
 
 
-def test_385_validate_ip(logger: logging.Logger) -> None:
+def test_062_validate_ip(logger: logging.Logger) -> None:
     """test validate_ip()"""
     assert not validate_ip(logger, "foo@bar.local")
 
 
-def test_386_validate_ip(logger: logging.Logger) -> None:
+def test_063_validate_ip(logger: logging.Logger) -> None:
     """test validate_ip()"""
     assert not validate_ip(logger, "301.0.0.1")
 
@@ -403,7 +403,7 @@ def test_386_validate_ip(logger: logging.Logger) -> None:
 @patch("acme2certifier.acme_srv.helpers.validation.validate_email")
 @patch("acme2certifier.acme_srv.helpers.validation.validate_fqdn")
 @patch("acme2certifier.acme_srv.helpers.validation.validate_ip")
-def test_387_validate_identifier(
+def test_064_validate_identifier(
     mock_ip: MagicMock,
     mock_fqdn: MagicMock,
     mock_email: MagicMock,
@@ -421,7 +421,7 @@ def test_387_validate_identifier(
 @patch("acme2certifier.acme_srv.helpers.validation.validate_email")
 @patch("acme2certifier.acme_srv.helpers.validation.validate_fqdn")
 @patch("acme2certifier.acme_srv.helpers.validation.validate_ip")
-def test_388_validate_identifier(
+def test_065_validate_identifier(
     mock_ip: MagicMock,
     mock_fqdn: MagicMock,
     mock_email: MagicMock,
@@ -439,7 +439,7 @@ def test_388_validate_identifier(
 @patch("acme2certifier.acme_srv.helpers.validation.validate_email")
 @patch("acme2certifier.acme_srv.helpers.validation.validate_fqdn")
 @patch("acme2certifier.acme_srv.helpers.validation.validate_ip")
-def test_389_validate_identifier(
+def test_066_validate_identifier(
     mock_ip: MagicMock,
     mock_fqdn: MagicMock,
     mock_email: MagicMock,
@@ -457,7 +457,7 @@ def test_389_validate_identifier(
 @patch("acme2certifier.acme_srv.helpers.validation.validate_email")
 @patch("acme2certifier.acme_srv.helpers.validation.validate_fqdn")
 @patch("acme2certifier.acme_srv.helpers.validation.validate_ip")
-def test_390_validate_identifier(
+def test_067_validate_identifier(
     mock_ip: MagicMock,
     mock_fqdn: MagicMock,
     mock_email: MagicMock,
@@ -475,7 +475,7 @@ def test_390_validate_identifier(
 @patch("acme2certifier.acme_srv.helpers.validation.validate_email")
 @patch("acme2certifier.acme_srv.helpers.validation.validate_fqdn")
 @patch("acme2certifier.acme_srv.helpers.validation.validate_ip")
-def test_391_validate_identifier(
+def test_068_validate_identifier(
     mock_ip: MagicMock,
     mock_fqdn: MagicMock,
     mock_email: MagicMock,
@@ -493,7 +493,7 @@ def test_391_validate_identifier(
 @patch("acme2certifier.acme_srv.helpers.validation.validate_email")
 @patch("acme2certifier.acme_srv.helpers.validation.validate_fqdn")
 @patch("acme2certifier.acme_srv.helpers.validation.validate_ip")
-def test_392_validate_identifier(
+def test_069_validate_identifier(
     mock_ip: MagicMock,
     mock_fqdn: MagicMock,
     mock_email: MagicMock,
@@ -510,7 +510,7 @@ def test_392_validate_identifier(
 
 @patch("acme2certifier.acme_srv.helpers.validation.validate_fqdn")
 @patch("acme2certifier.acme_srv.helpers.validation.validate_ip")
-def test_441_cn_validate(
+def test_070_cn_validate(
     mock_ip: MagicMock, mock_fqdn: MagicMock, logger: logging.Logger
 ) -> None:
     """test cn_validate()"""
@@ -522,7 +522,7 @@ def test_441_cn_validate(
 
 @patch("acme2certifier.acme_srv.helpers.validation.validate_fqdn")
 @patch("acme2certifier.acme_srv.helpers.validation.validate_ip")
-def test_442_cn_validate(
+def test_071_cn_validate(
     mock_ip: MagicMock, mock_fqdn: MagicMock, logger: logging.Logger
 ) -> None:
     """test cn_validate()"""
@@ -534,7 +534,7 @@ def test_442_cn_validate(
 
 @patch("acme2certifier.acme_srv.helpers.validation.validate_fqdn")
 @patch("acme2certifier.acme_srv.helpers.validation.validate_ip")
-def test_443_cn_validate(
+def test_072_cn_validate(
     mock_ip: MagicMock, mock_fqdn: MagicMock, logger: logging.Logger
 ) -> None:
     """test cn_validate()"""
@@ -548,7 +548,7 @@ def test_443_cn_validate(
 
 @patch("acme2certifier.acme_srv.helpers.validation.validate_fqdn")
 @patch("acme2certifier.acme_srv.helpers.validation.validate_ip")
-def test_444_cn_validate(
+def test_073_cn_validate(
     mock_ip: MagicMock, mock_fqdn: MagicMock, logger: logging.Logger
 ) -> None:
     """test cn_validate()"""
@@ -560,7 +560,7 @@ def test_444_cn_validate(
     assert not mock_fqdn.called
 
 
-def test_673_normalize_email_address_empty_local_or_domain(
+def test_074_normalize_email_address_empty_local_or_domain(
     logger: logging.Logger,
 ) -> None:
     """normalize_email_address returns None when local or domain is empty"""
@@ -568,7 +568,7 @@ def test_673_normalize_email_address_empty_local_or_domain(
     assert normalize_email_address(logger, "user@") is None
 
 
-def test_674_normalize_email_address_idna_error(logger: logging.Logger) -> None:
+def test_075_normalize_email_address_idna_error(logger: logging.Logger) -> None:
     """normalize_email_address returns None when IDNA encoding fails"""
     import idna
 

@@ -3315,7 +3315,7 @@ class TestAuthorization(unittest.TestCase):
             )
         )
 
-    def test_150_eab_profile_authorization_cfg_non_dict(self):
+    def test_138_eab_profile_authorization_cfg_non_dict(self):
         """Non-dict authorization entry is treated as empty config"""
         self._mock_eab_profile({"kid": {"authorization": "not-a-dict"}})
         self.authorization.config.prevalidated_domainlist = None
@@ -3324,7 +3324,7 @@ class TestAuthorization(unittest.TestCase):
         )
         self.assertIsNone(self.authorization.config.prevalidated_domainlist)
 
-    def test_151_handle_domain_prevalidation_wildcard_not_matched_by_exact_entry(self):
+    def test_139_handle_domain_prevalidation_wildcard_not_matched_by_exact_entry(self):
         """An exact prevalidation entry does not cover the wildcard of that name."""
         self.authorization.config.prevalidated_domainlist = ["bar.local"]
         self.authorization.repository.mark_authorization_as_valid = Mock()
@@ -3367,7 +3367,7 @@ class TestAuthorization(unittest.TestCase):
         )
         self.authorization.repository.mark_order_as_ready.assert_called_with("order_3")
 
-    def test_152_get_authorization_details_details_lookup_empty(self):
+    def test_140_get_authorization_details_details_lookup_empty(self):
         """Test get_authorization_details raises if the detailed lookup is empty"""
         mock_repository = Mock()
         mock_challenge_manager = Mock()
@@ -3391,7 +3391,7 @@ class TestAuthorization(unittest.TestCase):
         # no identifier, so no challenge set may be created or handed out
         mock_challenge_manager.get_challenge_set_for_authorization.assert_not_called()
 
-    def test_153_authorization_payload_details_lookup_empty(self):
+    def test_141_authorization_payload_details_lookup_empty(self):
         """Test POST maps an empty detailed lookup to serverInternal"""
         mock_repository = Mock()
         mock_challenge_manager = Mock()

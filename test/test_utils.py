@@ -47,7 +47,7 @@ def test_323_error_dic_get(logger: logging.Logger) -> None:
     assert result == error_dic_get(logger)
 
 
-def test_469_enrollment_config_log(
+def test_324_enrollment_config_log(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """test enrollment_config_log()"""
@@ -68,7 +68,7 @@ def test_469_enrollment_config_log(
     )
 
 
-def test_470_enrollment_config_log_sensitive_name_fragment(
+def test_325_enrollment_config_log_sensitive_name_fragment(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """test enrollment_config_log() skips secret-like attribute name fragments"""
@@ -83,14 +83,14 @@ def test_470_enrollment_config_log_sensitive_name_fragment(
     assert "INFO:test_a2c:Enrollment configuration: ['visible: ok']" in lcm.output
 
 
-def test_471_kerberos_kinit_command_resolve_default(logger: logging.Logger) -> None:
+def test_326_kerberos_kinit_command_resolve_default(logger: logging.Logger) -> None:
     """bare/default kinit is allowed for PATH lookup"""
     assert "kinit" == kerberos_kinit_command_resolve(logger, None)
     assert "kinit" == kerberos_kinit_command_resolve(logger, "kinit")
     assert "kinit" == kerberos_kinit_command_resolve(logger, "  kinit  ")
 
 
-def test_472_kerberos_kinit_command_resolve_absolute(logger: logging.Logger) -> None:
+def test_327_kerberos_kinit_command_resolve_absolute(logger: logging.Logger) -> None:
     """absolute path with basename kinit is accepted"""
     with TemporaryDirectory() as tmpdir:
         kinit_bin = os.path.join(tmpdir, "kinit")
@@ -101,7 +101,7 @@ def test_472_kerberos_kinit_command_resolve_absolute(logger: logging.Logger) -> 
         )
 
 
-def test_473_kerberos_kinit_command_resolve_debian_alternatives(
+def test_328_kerberos_kinit_command_resolve_debian_alternatives(
     logger: logging.Logger,
 ) -> None:
     """Debian/Ubuntu kinit -> kinit.mit symlink is accepted"""
@@ -116,7 +116,7 @@ def test_473_kerberos_kinit_command_resolve_debian_alternatives(
         )
 
 
-def test_474_kerberos_kinit_command_resolve_rejects_relative(
+def test_329_kerberos_kinit_command_resolve_rejects_relative(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """relative paths are rejected"""
@@ -125,7 +125,7 @@ def test_474_kerberos_kinit_command_resolve_rejects_relative(
     assert any(("must be absolute" in msg for msg in lcm.output))
 
 
-def test_475_kerberos_kinit_command_resolve_rejects_wrong_basename(
+def test_330_kerberos_kinit_command_resolve_rejects_wrong_basename(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """absolute paths not named kinit are rejected"""
@@ -134,7 +134,7 @@ def test_475_kerberos_kinit_command_resolve_rejects_wrong_basename(
     assert any(("basename must be 'kinit'" in msg for msg in lcm.output))
 
 
-def test_476_kerberos_kinit_command_resolve_rejects_bad_symlink_target(
+def test_331_kerberos_kinit_command_resolve_rejects_bad_symlink_target(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """kinit symlink pointing at a non-kinit binary is rejected"""
@@ -149,7 +149,7 @@ def test_476_kerberos_kinit_command_resolve_rejects_bad_symlink_target(
         assert any(("resolved basename must be one of" in msg for msg in lcm.output))
 
 
-def test_477_enrollment_config_log(
+def test_332_enrollment_config_log(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """test enrollment_config_log()"""
@@ -169,7 +169,7 @@ def test_477_enrollment_config_log(
     )
 
 
-def test_478_enrollment_config_log(
+def test_333_enrollment_config_log(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """test enrollment_config_log()"""
@@ -191,7 +191,7 @@ def test_478_enrollment_config_log(
 
 
 @patch("acme2certifier.acme_srv.helpers.utils.secrets.randbelow")
-def test_510_radomize_parameter_list(
+def test_334_radomize_parameter_list(
     mock_rand: MagicMock, logger: logging.Logger
 ) -> None:
     """test radomize_parameter_list()"""
@@ -207,7 +207,7 @@ def test_510_radomize_parameter_list(
 
 
 @patch("acme2certifier.acme_srv.helpers.utils.secrets.randbelow")
-def test_511_radomize_parameter_list(
+def test_335_radomize_parameter_list(
     mock_rand: MagicMock, logger: logging.Logger
 ) -> None:
     """test radomize_parameter_list()"""
@@ -223,7 +223,7 @@ def test_511_radomize_parameter_list(
 
 
 @patch("acme2certifier.acme_srv.helpers.utils.secrets.randbelow")
-def test_512_radomize_parameter_list(
+def test_336_radomize_parameter_list(
     mock_rand: MagicMock, logger: logging.Logger
 ) -> None:
     """test radomize_parameter_list()"""
@@ -238,7 +238,7 @@ def test_512_radomize_parameter_list(
     assert "bar1" == myclass.bar
 
 
-def test_527_missing_required_keys(
+def test_337_missing_required_keys(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """test handler_config_check() with missing required keys"""
@@ -262,7 +262,7 @@ def test_527_missing_required_keys(
     )
 
 
-def test_528_all_required_keys_present(logger: logging.Logger) -> None:
+def test_338_all_required_keys_present(logger: logging.Logger) -> None:
 
     class DummyHandler(object):
 
@@ -276,7 +276,7 @@ def test_528_all_required_keys_present(logger: logging.Logger) -> None:
     assert not handler_config_check(logger, dummy_handler, required_keys)
 
 
-def test_529_empty_config(logger: logging.Logger) -> None:
+def test_339_empty_config(logger: logging.Logger) -> None:
 
     class DummyHandler(object):
 
@@ -289,7 +289,7 @@ def test_529_empty_config(logger: logging.Logger) -> None:
     assert not handler_config_check(logger, dummy_handler, required_keys)
 
 
-def test_647_kerberos_kinit_command_resolve_rejects_null_byte(
+def test_340_kerberos_kinit_command_resolve_rejects_null_byte(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """paths containing a NUL byte are rejected"""
