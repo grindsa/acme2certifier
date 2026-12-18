@@ -373,6 +373,10 @@ class TestCertificate(unittest.TestCase):
                 "acme2certifier.acme_srv.certificate.csr_extensions_get",
                 return_value=["tnauth"],
             ),
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_subject_email_get",
+                return_value=[],
+            ),
             patch.object(self.cert, "_csr_extensions_unreadable", return_value=False),
             patch.object(
                 self.cert,
@@ -391,6 +395,10 @@ class TestCertificate(unittest.TestCase):
             patch(
                 "acme2certifier.acme_srv.certificate.csr_bound_names_get",
                 return_value={("dns", "foo")},
+            ),
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_subject_email_get",
+                return_value=[],
             ),
             patch.object(self.cert, "_csr_extensions_unreadable", return_value=False),
             patch.object(
@@ -1649,6 +1657,10 @@ class TestCertificate(unittest.TestCase):
                 "acme2certifier.acme_srv.certificate.csr_bound_names_get",
                 return_value=set(),
             ),
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_subject_email_get",
+                return_value=[],
+            ),
             patch.object(self.cert, "_csr_extensions_unreadable", return_value=False),
         ):
             with self.assertLogs(self.cert.logger, level="ERROR") as lcm:
@@ -1670,6 +1682,10 @@ class TestCertificate(unittest.TestCase):
             patch(
                 "acme2certifier.acme_srv.certificate.csr_extensions_get",
                 side_effect=Exception("fail"),
+            ),
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_subject_email_get",
+                return_value=[],
             ),
             patch.object(self.cert, "_csr_extensions_unreadable", return_value=False),
         ):
@@ -1693,6 +1709,10 @@ class TestCertificate(unittest.TestCase):
             patch(
                 "acme2certifier.acme_srv.certificate.csr_bound_names_get",
                 side_effect=Exception("fail"),
+            ),
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_subject_email_get",
+                return_value=[],
             ),
             patch.object(self.cert, "_csr_extensions_unreadable", return_value=False),
         ):
@@ -3548,6 +3568,10 @@ class TestCertificate(unittest.TestCase):
                 "acme2certifier.acme_srv.certificate.csr_san_get",
                 return_value=["DNS:foo.example.com"],
             ) as mock_san,
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_subject_email_get",
+                return_value=[],
+            ),
             patch.object(self.cert, "_csr_extensions_unreadable", return_value=False),
             patch.object(
                 self.cert, "_validate_identifiers_against_sans", return_value=[True]
