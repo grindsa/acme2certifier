@@ -1619,7 +1619,7 @@ class TestACMEHandler(unittest.TestCase):
         }
         result = self.renewalinfo(environ, Mock())
         self.assertEqual(
-            [b'{\n  "type": "urn:ietf:params:acme:error:unauthorized"\n}'],
+            [b'{"type": "urn:ietf:params:acme:error:unauthorized"}'],
             result,
         )
         mock_header.assert_called_once_with(mock_post.return_value, True)
@@ -1833,6 +1833,27 @@ class TestACMEHandler(unittest.TestCase):
         self.assertEqual([b'"data"'], self.authz(environ, Mock()))
         wsgi_input.read.assert_called_once_with(0)
         mock_post.assert_called_once_with("")
+
+    @patch("acme2certifier.share.acme2certifier_wsgi.log_response")
+    @patch("acme2certifier.share.acme2certifier_wsgi.create_header")
+    @patch("acme2certifier.share.acme2certifier_wsgi.get_url")
+    @patch("acme2certifier.share.acme2certifier_wsgi.get_request_body")
+    @patch("acme2certifier.acme_srv.account.Account.parse")
+    def test_095_acct_nested_data_is_not_indented(
+        self, mock_parse, mock_body, mock_url, mock_header, mock_log
+    ):
+        """acct - body size follows the data and not its nesting depth"""
+        environ = {
+            "REMOTE_ADDR": "REMOTE_ADDR",
+            "PATH_INFO": "PATH_INFO",
+        }
+        data = [0] * 1000
+        for _ in range(300):
+            data = [data]
+        mock_parse.return_value = {"code": 200, "data": {"key": data}}
+        result = self.acct(environ, Mock())
+        self.assertEqual({"key": data}, json.loads(result[0]))
+        self.assertLess(len(result[0]), 5000)
 
 
 if __name__ == "__main__":
