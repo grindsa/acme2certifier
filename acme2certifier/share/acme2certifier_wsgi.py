@@ -51,6 +51,7 @@ HTTP_CODE_DIC = {
     404: "Not Found",
     405: "Method Not Allowed",
     409: "Conflict",
+    413: "Content Too Large",
     429: "Too Many Requests",
     500: "Internal Server Error",
 }
@@ -93,7 +94,19 @@ WRT_ERROR_MSG = json.dumps(
 ACME_GET_ERROR_MSG = json.dumps(acme_get_method_not_allowed_problem(), indent=2).encode(
     "utf-8"
 )
+REQUEST_TOO_LARGE_MSG = json.dumps(
+    {
+        "type": "urn:ietf:params:acme:error:malformed",
+        "detail": "Request body too large",
+        "status": 413,
+    },
+    indent=2,
+).encode("utf-8")
 WSGI_INPUT = "wsgi.input"
+# Cap on the request body: it is read and decoded in full before nonce and
+# signature are verified. ACME requests are a few kB; 1 MiB is nginx's default
+# client_max_body_size, which the packaged nginx configuration does not change.
+MAX_REQUEST_BODY_SIZE = 1024 * 1024
 
 _STACK = boot_acme_http_stack(log_startup_version=False)
 CONFIG = _STACK.config
@@ -150,11 +163,21 @@ def create_header(response_dic, add_json_header=True):
     return headers
 
 
-def get_request_body(environ):
-    """get body from request data"""
+def get_request_body_size(environ):
+    """get size of the request body as announced by the client"""
     try:
         request_body_size = int(environ.get("CONTENT_LENGTH", 0))
-    except ValueError:
+    except (TypeError, ValueError):
+        request_body_size = 0
+    # read() takes a negative size as "everything until EOF" - treat it as empty
+    return max(request_body_size, 0)
+
+
+def get_request_body(environ):
+    """get body from request data"""
+    request_body_size = get_request_body_size(environ)
+    if request_body_size > MAX_REQUEST_BODY_SIZE:
+        # too large to buffer: read nothing, application() answers these with 413
         request_body_size = 0
     if WSGI_INPUT in environ:
         request_body = environ[WSGI_INPUT].read(request_body_size)
@@ -181,7 +204,7 @@ def acct(environ, start_response):
 
         # logging
         log_response(LOGGER, environ["REMOTE_ADDR"], environ["PATH_INFO"], response_dic)
-        return [json.dumps(response_dic["data"], indent=2).encode("utf-8")]
+        return [json.dumps(response_dic["data"]).encode("utf-8")]
 
 
 def acmechallenge_serve(environ, start_response):
@@ -204,11 +227,7 @@ def authz(environ, start_response):
         with Authorization(
             DEBUG, get_url(environ), LOGGER, config_dic=CONFIG
         ) as authorization:
-            try:
-                request_body_size = int(environ.get("CONTENT_LENGTH", 0))
-            except ValueError:
-                request_body_size = 0
-            request_body = environ[WSGI_INPUT].read(request_body_size)
+            request_body = get_request_body(environ)
             _bind_message_request_url(authorization, environ)
             response_dic = authorization.new_post(request_body)
 
@@ -220,7 +239,7 @@ def authz(environ, start_response):
             log_response(
                 LOGGER, environ["REMOTE_ADDR"], environ["PATH_INFO"], response_dic
             )
-            return [json.dumps(response_dic["data"], indent=2).encode("utf-8")]
+            return [json.dumps(response_dic["data"]).encode("utf-8")]
     elif "REQUEST_METHOD" in environ and environ["REQUEST_METHOD"] == "GET":
         if not LEGACY_ACME_GET:
             err_acme_get_not_allowed(start_response)
@@ -235,7 +254,7 @@ def authz(environ, start_response):
             log_response(
                 LOGGER, environ["REMOTE_ADDR"], environ["PATH_INFO"], response_dic
             )
-            return [json.dumps(response_dic["data"], indent=2).encode("utf-8")]
+            return [json.dumps(response_dic["data"]).encode("utf-8")]
     else:
         err_wrong_request_method(start_response)
         return [WRT_ERROR_MSG]
@@ -258,7 +277,7 @@ def newaccount(environ, start_response):
             log_response(
                 LOGGER, environ["REMOTE_ADDR"], environ["PATH_INFO"], response_dic
             )
-            return [json.dumps(response_dic["data"], indent=2).encode("utf-8")]
+            return [json.dumps(response_dic["data"]).encode("utf-8")]
 
     else:
         err_wrong_request_method(start_response)
@@ -326,7 +345,7 @@ def cert(environ, start_response):
                 return [data]
             if isinstance(data, str):
                 return [data.encode("utf-8")]
-            return [json.dumps(data, indent=2).encode("utf-8")]
+            return [json.dumps(data).encode("utf-8")]
 
         else:
             err_wrong_request_method(start_response)
@@ -356,7 +375,7 @@ def chall(environ, start_response):
             log_response(
                 LOGGER, environ["REMOTE_ADDR"], environ["PATH_INFO"], response_dic
             )
-            return [json.dumps(response_dic["data"], indent=2).encode("utf-8")]
+            return [json.dumps(response_dic["data"]).encode("utf-8")]
 
         elif environ["REQUEST_METHOD"] == "GET":
             if not LEGACY_ACME_GET:
@@ -375,7 +394,7 @@ def chall(environ, start_response):
                 LOGGER, environ["REMOTE_ADDR"], environ["PATH_INFO"], response_dic
             )
             # send response
-            return [json.dumps(response_dic["data"], indent=2).encode("utf-8")]
+            return [json.dumps(response_dic["data"]).encode("utf-8")]
 
         else:
             err_wrong_request_method(start_response)
@@ -425,7 +444,7 @@ def neworders(environ, start_response):
             log_response(
                 LOGGER, environ["REMOTE_ADDR"], environ["PATH_INFO"], response_dic
             )
-            return [json.dumps(response_dic["data"], indent=2).encode("utf-8")]
+            return [json.dumps(response_dic["data"]).encode("utf-8")]
 
     else:
         err_wrong_request_method(start_response)
@@ -448,7 +467,7 @@ def order(environ, start_response):
             log_response(
                 LOGGER, environ["REMOTE_ADDR"], environ["PATH_INFO"], response_dic
             )
-            return [json.dumps(response_dic["data"], indent=2).encode("utf-8")]
+            return [json.dumps(response_dic["data"]).encode("utf-8")]
 
     else:
         err_wrong_request_method(start_response)
@@ -473,7 +492,7 @@ def renewalinfo(environ, start_response):
                 LOGGER, environ["REMOTE_ADDR"], environ["PATH_INFO"], response_dic
             )
             if error_body:
-                return [json.dumps(response_dic["data"], indent=2).encode("utf-8")]
+                return [json.dumps(response_dic["data"]).encode("utf-8")]
             return []
 
         elif environ["REQUEST_METHOD"] == "GET":
@@ -491,7 +510,7 @@ def renewalinfo(environ, start_response):
 
             # send response
             if "data" in response_dic:
-                return [json.dumps(response_dic["data"], indent=2).encode("utf-8")]
+                return [json.dumps(response_dic["data"]).encode("utf-8")]
             else:
                 return []
 
@@ -519,7 +538,7 @@ def revokecert(environ, start_response):
                 LOGGER, environ["REMOTE_ADDR"], environ["PATH_INFO"], response_dic
             )
             if "data" in response_dic:
-                return [json.dumps(response_dic["data"], indent=2).encode("utf-8")]
+                return [json.dumps(response_dic["data"]).encode("utf-8")]
             else:
                 return []
     else:
@@ -544,7 +563,7 @@ def trigger(environ, start_response):
             log_response(
                 LOGGER, environ["REMOTE_ADDR"], environ["PATH_INFO"], response_dic
             )
-            return [json.dumps(response_dic["data"], indent=2).encode("utf-8")]
+            return [json.dumps(response_dic["data"]).encode("utf-8")]
         with Trigger(DEBUG, get_url(environ), LOGGER, config_dic=CONFIG) as trigger_:
             request_body = get_request_body(environ)
             response_dic = trigger_.parse(request_body, headers=environ)
@@ -559,7 +578,7 @@ def trigger(environ, start_response):
             )
 
             if "data" in response_dic:
-                return [json.dumps(response_dic["data"], indent=2).encode("utf-8")]
+                return [json.dumps(response_dic["data"]).encode("utf-8")]
             else:
                 return []
     else:
@@ -584,7 +603,7 @@ def housekeeping(environ, start_response):
             log_response(
                 LOGGER, environ["REMOTE_ADDR"], environ["PATH_INFO"], response_dic
             )
-            return [json.dumps(response_dic["data"], indent=2).encode("utf-8")]
+            return [json.dumps(response_dic["data"]).encode("utf-8")]
         with Housekeeping(DEBUG, LOGGER, config_dic=CONFIG) as housekeeping_:
             request_body = get_request_body(environ)
             response_dic = housekeeping_.parse(request_body)
@@ -597,7 +616,7 @@ def housekeeping(environ, start_response):
             log_response(LOGGER, environ["REMOTE_ADDR"], environ["PATH_INFO"], "****")
 
             if "data" in response_dic:
-                return [json.dumps(response_dic["data"], indent=2).encode("utf-8")]
+                return [json.dumps(response_dic["data"]).encode("utf-8")]
             else:
                 return []
     else:
@@ -614,6 +633,14 @@ def not_found(_environ, start_response):
             indent=2,
         ).encode("utf-8")
     ]
+
+
+def request_too_large(_environ, start_response):
+    """called if the request body exceeds MAX_REQUEST_BODY_SIZE"""
+    start_response(
+        http_status_line(413), [("Content-Type", acme_response_content_type(413))]
+    )
+    return [REQUEST_TOO_LARGE_MSG]
 
 
 def redirect(environ, start_response):
@@ -714,6 +741,8 @@ def application(environ, start_response):
             return start_response(status, headers, exc_info)
 
         try:
+            if get_request_body_size(environ) > MAX_REQUEST_BODY_SIZE:
+                return request_too_large(environ, _start_response)
             for regex, callback in URLS:
                 match = re.search(regex, path)
                 if match is not None:

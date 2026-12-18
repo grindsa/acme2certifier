@@ -1711,7 +1711,7 @@ class TestOrderClass(unittest.TestCase):
                 )
 
     def test_107_process_csr_certificate_store_failure(self):
-        # Covers: store_csr returns falsy leading to 500 and CSR processing failed detail
+        # Covers: store_csr returns falsy (CSR refused) leading to 400 badCSR
         with patch(
             "acme2certifier.acme_srv.helper.b64_url_recode", return_value="csrval"
         ):
@@ -1722,17 +1722,16 @@ class TestOrderClass(unittest.TestCase):
                 cert_class.return_value.__enter__.return_value = cert_mock
                 with self.assertLogs("test_a2c", level="DEBUG") as log_cm:
                     result = self.order._process_csr("order1", "csr", "header")
-                    self.assertEqual(result[0], 500)
-                    self.assertEqual(
-                        result[1], self.order.error_msg_dic["serverinternal"]
-                    )
-                    self.assertEqual(result[2], "CSR processing failed")
+                    self.assertEqual(result[0], 400)
+                    self.assertEqual(result[1], self.order.error_msg_dic["badcsr"])
+                    self.assertEqual(result[2], "CSR validation failed")
+                    cert_mock.enroll_and_store.assert_not_called()
 
                 self.assertIn(
                     "DEBUG:test_a2c:Order._process_csr(order1)", log_cm.output
                 )
                 self.assertIn(
-                    "DEBUG:test_a2c:Order._process_csr() ended with order:order1 500:{urn:ietf:params:acme:error:serverInternal:CSR processing failed",
+                    "DEBUG:test_a2c:Order._process_csr() ended with order:order1 400:{urn:ietf:params:acme:error:badCSR:CSR validation failed",
                     log_cm.output,
                 )
 
@@ -4001,9 +4000,12 @@ class TestOrderClass(unittest.TestCase):
         self.assertEqual(
             "not-a-dict", self.order._identifier_for_persistence("not-a-dict")
         )
+        self.assertIsNone(self.order._identifier_for_persistence(None))
 
     def test_239_identifiers_for_persistence_non_list(self):
         """A non-list identifier payload is stored unchanged."""
+        payload = {"type": "dns", "value": "a.example"}
+        self.assertIs(payload, self.order._identifiers_for_persistence(payload))
         self.assertIsNone(self.order._identifiers_for_persistence(None))
 
     def test_240_create_from_content_warns_on_p256(self):

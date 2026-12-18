@@ -1619,7 +1619,7 @@ class TestACMEHandler(unittest.TestCase):
         }
         result = self.renewalinfo(environ, Mock())
         self.assertEqual(
-            [b'{\n  "type": "urn:ietf:params:acme:error:unauthorized"\n}'],
+            [b'{"type": "urn:ietf:params:acme:error:unauthorized"}'],
             result,
         )
         mock_header.assert_called_once_with(mock_post.return_value, True)
@@ -1763,6 +1763,97 @@ class TestACMEHandler(unittest.TestCase):
             wsgi_mod = importlib.import_module(_WSGI_MODULE)
         patterns = [pattern for pattern, _callback in wsgi_mod.URLS]
         self.assertIn("^.well-known/acme-challenge/", patterns)
+
+    def test_091_get_request_body_negative_content_length(self):
+        """get_request_body does not read until EOF on a negative CONTENT_LENGTH"""
+        environ = {"wsgi.input": StringIO("""foo"""), "CONTENT_LENGTH": "-1"}
+        self.assertFalse(self.get_request_body(environ))
+
+    def test_092_get_request_body_too_large(self):
+        """get_request_body does not buffer a body above MAX_REQUEST_BODY_SIZE"""
+        wsgi_mod = importlib.import_module(_WSGI_MODULE)
+
+        wsgi_input = Mock()
+        wsgi_input.read.return_value = ""
+        environ = {
+            "wsgi.input": wsgi_input,
+            "CONTENT_LENGTH": str(wsgi_mod.MAX_REQUEST_BODY_SIZE + 1),
+        }
+        self.assertFalse(self.get_request_body(environ))
+        wsgi_input.read.assert_called_once_with(0)
+
+        wsgi_input.reset_mock()
+        environ["CONTENT_LENGTH"] = str(wsgi_mod.MAX_REQUEST_BODY_SIZE)
+        self.get_request_body(environ)
+        wsgi_input.read.assert_called_once_with(wsgi_mod.MAX_REQUEST_BODY_SIZE)
+
+    def test_093_application_request_too_large(self):
+        """application() answers 413 without reading an oversized body"""
+        wsgi_mod = importlib.import_module(_WSGI_MODULE)
+
+        wsgi_input = Mock()
+        start_response = Mock()
+        for path in ("/acme/newaccount", "/acme/authz/foo", "/doesnotmatch"):
+            start_response.reset_mock()
+            environ = {
+                "PATH_INFO": path,
+                "REQUEST_METHOD": "POST",
+                "REMOTE_ADDR": "REMOTE_ADDR",
+                "CONTENT_LENGTH": str(wsgi_mod.MAX_REQUEST_BODY_SIZE + 1),
+                "wsgi.input": wsgi_input,
+            }
+            result = wsgi_mod.application(environ, start_response)
+            self.assertEqual(
+                (
+                    "413 Content Too Large",
+                    [("Content-Type", "application/problem+json")],
+                ),
+                start_response.call_args[0],
+            )
+            self.assertEqual(413, json.loads(result[0])["status"])
+        self.assertFalse(wsgi_input.read.called)
+
+    @patch("acme2certifier.share.acme2certifier_wsgi.create_header")
+    @patch("acme2certifier.acme_srv.authorization.Authorization.new_post")
+    def test_094_authz_request_too_large(self, mock_post, mock_header):
+        """authz post does not buffer a body above MAX_REQUEST_BODY_SIZE"""
+        wsgi_mod = importlib.import_module(_WSGI_MODULE)
+
+        wsgi_input = Mock()
+        wsgi_input.read.return_value = ""
+        environ = {
+            "CONTENT_LENGTH": str(wsgi_mod.MAX_REQUEST_BODY_SIZE + 1),
+            "REQUEST_METHOD": "POST",
+            "REMOTE_ADDR": "REMOTE_ADDR",
+            "PATH_INFO": "PATH_INFO",
+            "wsgi.input": wsgi_input,
+        }
+        mock_header.return_value = {"header": "foo"}
+        mock_post.return_value = {"code": 200, "data": "data"}
+        self.assertEqual([b'"data"'], self.authz(environ, Mock()))
+        wsgi_input.read.assert_called_once_with(0)
+        mock_post.assert_called_once_with("")
+
+    @patch("acme2certifier.share.acme2certifier_wsgi.log_response")
+    @patch("acme2certifier.share.acme2certifier_wsgi.create_header")
+    @patch("acme2certifier.share.acme2certifier_wsgi.get_url")
+    @patch("acme2certifier.share.acme2certifier_wsgi.get_request_body")
+    @patch("acme2certifier.acme_srv.account.Account.parse")
+    def test_095_acct_nested_data_is_not_indented(
+        self, mock_parse, mock_body, mock_url, mock_header, mock_log
+    ):
+        """acct - body size follows the data and not its nesting depth"""
+        environ = {
+            "REMOTE_ADDR": "REMOTE_ADDR",
+            "PATH_INFO": "PATH_INFO",
+        }
+        data = [0] * 1000
+        for _ in range(300):
+            data = [data]
+        mock_parse.return_value = {"code": 200, "data": {"key": data}}
+        result = self.acct(environ, Mock())
+        self.assertEqual({"key": data}, json.loads(result[0]))
+        self.assertLess(len(result[0]), 5000)
 
 
 if __name__ == "__main__":

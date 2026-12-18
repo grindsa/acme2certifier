@@ -1759,10 +1759,11 @@ class Order(object):
             )
             certificate_name = certificate.store_csr(order_name, csr, header_info)
             if not certificate_name:
+                # store_csr() hands back no name for a CSR it refused
                 return (
-                    500,
-                    self.error_msg_dic["serverinternal"],
-                    "CSR processing failed",
+                    400,
+                    self.error_msg_dic["badcsr"],
+                    "CSR validation failed",
                 )
 
             error, detail = certificate.enroll_and_store(

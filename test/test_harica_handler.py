@@ -1578,6 +1578,65 @@ class TestHaricaCAhandler(unittest.TestCase):
         self.assertFalse(self.cahandler._txn_cert_serial_match("txn-bad", "aabb"))
         mock_fetch.assert_called_once_with("txn-bad")
 
+    def test_096_domains_build_www_only(self):
+        """a lone www name is requested as it is, not as its parent."""
+        domains = self.cahandler._domains_build(["www.example.com"])
+        self.assertEqual(len(domains), 1)
+        self.assertEqual(domains[0]["domain"], "www.example.com")
+        self.assertFalse(domains[0]["includeWWW"])
+        self.assertFalse(domains[0]["isWildcard"])
+
+    def test_097_domains_build_www_wildcard(self):
+        """a wildcard under a www label keeps that label."""
+        domains = self.cahandler._domains_build(["*.www.example.com"])
+        self.assertEqual(len(domains), 1)
+        self.assertEqual(domains[0]["domain"], "*.www.example.com")
+        self.assertTrue(domains[0]["isWildcard"])
+        self.assertFalse(domains[0]["includeWWW"])
+
+    def test_098_domains_build_www_inside_name(self):
+        """'www.' anywhere but at the start of a name is not touched."""
+        domains = self.cahandler._domains_build(
+            ["exwww.ample.com", "*.exwww.ample.org", "foo.www.example.com"]
+        )
+        self.assertEqual(
+            [dom["domain"] for dom in domains],
+            ["exwww.ample.com", "*.exwww.ample.org", "foo.www.example.com"],
+        )
+        self.assertFalse(any(dom["includeWWW"] for dom in domains))
+
+    def test_099_domains_build_www_folding(self):
+        """a www name is merged only if its parent or wildcard is requested."""
+        domains = self.cahandler._domains_build(
+            ["www.example.com", "example.com", "www.example.org", "example.com"]
+        )
+        self.assertEqual(
+            [(dom["domain"], dom["includeWWW"]) for dom in domains],
+            [("example.com", True), ("www.example.org", False)],
+        )
+        domains = self.cahandler._domains_build(["www.example.com", "*.example.com"])
+        self.assertEqual(
+            [(dom["domain"], dom["isWildcard"]) for dom in domains],
+            [("*.example.com", True)],
+        )
+
+    def test_100_domains_build_www_www(self):
+        """stacked www labels do not make a requested name disappear."""
+        domains = self.cahandler._domains_build(
+            ["example.com", "www.example.com", "www.www.example.com"]
+        )
+        self.assertEqual(
+            [(dom["domain"], dom["includeWWW"]) for dom in domains],
+            [("example.com", True), ("www.www.example.com", False)],
+        )
+        domains = self.cahandler._domains_build(
+            ["www.example.com", "www.www.example.com"]
+        )
+        self.assertEqual(
+            [(dom["domain"], dom["includeWWW"]) for dom in domains],
+            [("www.example.com", False), ("www.www.example.com", False)],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

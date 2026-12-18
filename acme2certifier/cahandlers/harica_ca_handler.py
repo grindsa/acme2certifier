@@ -416,16 +416,24 @@ class CAhandler(object):
             if "*" in dom:
                 wildcard_bases.add(dom.replace("*.", ""))
         for dom in domains:
-            base_domain = dom.replace("www.", "")
-            if base_domain in processed_domains:
+            if dom in processed_domains:
                 continue
-            if "*" not in dom and base_domain in wildcard_bases:
+            # names go out exactly as ordered: "www.<name>" gets no entry of its
+            # own only if <name> (includeWWW) or "*.<name>" is in the request too
+            parent = dom[4:] if dom.startswith("www.") else None
+            if parent and (
+                parent in wildcard_bases
+                or (parent in domains and not parent.startswith("www."))
+            ):
                 continue
+            if "*" not in dom and dom in wildcard_bases:
+                continue
+            include_www = not dom.startswith("www.") and f"www.{dom}" in domains
             domains_info.append(
                 {
                     "isWildcard": "*" in dom,
-                    "domain": base_domain,
-                    "includeWWW": f"www.{base_domain}" in domains,
+                    "domain": dom,
+                    "includeWWW": include_www,
                     "isPrevalidated": True,
                     "isValid": True,
                     "isFreeDomain": True,
@@ -437,7 +445,7 @@ class CAhandler(object):
                     "warningMessage": "",
                 }
             )
-            processed_domains.add(base_domain)
+            processed_domains.add(dom)
         return domains_info
 
     def _organization_dn_build(self, organization: Dict[str, str]) -> str:

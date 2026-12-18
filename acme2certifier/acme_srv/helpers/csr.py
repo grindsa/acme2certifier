@@ -19,6 +19,13 @@ from .encoding import (
 # SAN GeneralName types covered by ACME identifier binding (dns / ip / email).
 _ACME_BOUND_SAN_TYPES = (x509.DNSName, x509.IPAddress, x509.RFC822Name)
 
+# Subject DN attributes whose value is an e-mail address: PKCS #9 emailAddress
+# and the RFC 4524 mail (rfc822Mailbox) attribute, which has no NameOID alias.
+_SUBJECT_EMAIL_OIDS = (
+    x509.NameOID.EMAIL_ADDRESS,
+    x509.ObjectIdentifier("0.9.2342.19200300.100.1.3"),
+)
+
 
 def san_general_names_acme_bound(
     san_extension: x509.SubjectAlternativeName,
@@ -115,6 +122,27 @@ def csr_extra_cn_get(logger: logging.Logger, csr: str) -> List[str]:
 
     logger.debug("Helper.csr_extra_cn_get() ended with: %s", extra_cn_list)
     return extra_cn_list
+
+
+def csr_subject_email_get(logger: logging.Logger, csr: str) -> List[str]:
+    """Every e-mail address carried in a CSR subject (emailAddress and mail).
+
+    Identifier binding looks at the SANs and the first subject CN. These
+    attributes are outside both, yet relying parties treat them as an identity
+    and handlers that pass the CSR on unchanged hand them to the CA.
+    Raises if the CSR or its subject cannot be parsed.
+    """
+    logger.debug("Helper.csr_subject_email_get()")
+
+    csr_obj = csr_load(logger, csr)
+    email_list = [
+        attribute.value
+        for attribute in csr_obj.subject
+        if attribute.oid in _SUBJECT_EMAIL_OIDS
+    ]
+
+    logger.debug("Helper.csr_subject_email_get() ended with: %s", email_list)
+    return email_list
 
 
 def csr_subject_cn_only(subject: x509.Name) -> x509.Name:

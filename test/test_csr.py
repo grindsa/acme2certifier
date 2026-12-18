@@ -17,6 +17,7 @@ from acme2certifier.acme_srv.helpers.csr import (
     csr_cn_get,
     csr_cn_lookup,
     csr_extra_cn_get,
+    csr_subject_email_get,
     csr_subject_cn_only,
     csr_dn_get,
     csr_extensions_get,
@@ -803,40 +804,106 @@ class TestCsr:
             warn_p256_csr_public_key(logger, "not-a-csr", "order1")
         mock_warning.assert_not_called()
 
-        with patch.object(logger, "warning") as mock_warning:
-            warn_p256_csr_public_key(logger, "", "order1")
-            warn_p256_csr_public_key(logger, None, "order1")
-        mock_warning.assert_not_called()
-
-    def test_049_csr_unbound_san_types_no_san_and_errors(
-        self, logger: logging.Logger
+    def test_049_csr_subject_email_get_reports_every_email(
+        self,
+        logger: logging.Logger,
     ) -> None:
-        """Missing SAN is empty; other errors log and return []."""
+        """csr_subject_email_get returns all e-mail addresses of the subject"""
         from cryptography import x509
         from cryptography.hazmat.primitives import hashes, serialization
         from cryptography.hazmat.primitives.asymmetric import rsa
         from cryptography.x509.oid import NameOID
 
         key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        # address two shares a multi-valued RDN with O, address three uses the
+        # mail (rfc822Mailbox) attribute instead of emailAddress
+        subject = x509.Name(
+            [
+                x509.RelativeDistinguishedName(
+                    [x509.NameAttribute(NameOID.COMMON_NAME, "ok.example")]
+                ),
+                x509.RelativeDistinguishedName(
+                    [x509.NameAttribute(NameOID.EMAIL_ADDRESS, "one@victim.example")]
+                ),
+                x509.RelativeDistinguishedName(
+                    [
+                        x509.NameAttribute(NameOID.ORGANIZATION_NAME, "Org"),
+                        x509.NameAttribute(NameOID.EMAIL_ADDRESS, "two@victim.example"),
+                    ]
+                ),
+                x509.RelativeDistinguishedName(
+                    [
+                        x509.NameAttribute(
+                            x509.ObjectIdentifier("0.9.2342.19200300.100.1.3"),
+                            "three@victim.example",
+                        )
+                    ]
+                ),
+            ]
+        )
         csr_obj = (
             x509.CertificateSigningRequestBuilder()
-            .subject_name(
-                x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "nosan.example")])
+            .subject_name(subject)
+            .add_extension(
+                x509.SubjectAlternativeName([x509.DNSName("ok.example")]),
+                critical=False,
             )
             .sign(key, hashes.SHA256())
         )
         csr = base64.b64encode(
             csr_obj.public_bytes(serialization.Encoding.DER)
         ).decode()
+        assert [
+            "one@victim.example",
+            "three@victim.example",
+            "two@victim.example",
+        ] == sorted(csr_subject_email_get(logger, csr))
+        # none of them is a bound name: that set holds SANs and the CN only
+        assert {("dns", "ok.example")} == csr_bound_names_get(logger, csr)
+
+    def test_050_csr_subject_email_get_empty_without_email(
+        self,
+        logger: logging.Logger,
+    ) -> None:
+        """csr_subject_email_get is empty when the subject has no e-mail address"""
+        csr = "MIIClzCCAX8CAQAwGTEXMBUGA1UEAwwOZm9vMS5iYXIubG9jYWwwggEiMA0GCSqGSIb3DQEBAQUAA4IBDwAwggEKAoIBAQDMwfxxbCCTsZY8mTFZkoQ5cAJyQZLUiz34sDDRvEpI9ZzdNNm2AEZR7AgKNuBkLwzUzY5iQ182huNzYJYZZEvYX++ocF2ngapTMQgfB+bWS5bpWIdjnAcz1/86jmJgTciwL25dSnEWL17Yn3pAWweoewr730rq/PMyIbviQrasksnSo7abe2mctxkHjHb5sZ+Z1yRTN6ir/bObXmxr+vHeeD2vLRv4Hd5XaA1d+k31J2FVMnrn5OpWbxGHo49zd0xdy2mgTdZ9UraLaQnyGlkjYzV0rqHIAIm8HOUjGN5U75/rlOPF0x62FCICZU/z1AgRvugaA5eO8zTSQJiMiBe3AgMBAAGgOTA3BgkqhkiG9w0BCQ4xKjAoMAsGA1UdDwQEAwIF4DAZBgNVHREEEjAQgg5mb28xLmJhci5sb2NhbDANBgkqhkiG9w0BAQsFAAOCAQEANAXOIkv0CovmdzyoAv1dsiK0TK2XHBdBTEPFDsrT7MnrIXOFS4FnDrg8zpn7QBzBRTl3HaKN8fnpIHkA/6ZRDqaEJq0AeskjxIg9LKDBBx5TEdgPh1CwruRWLlXtrqU7XXQmk0wLIo/kfaDRcTjyJ3yHTEK06mCAaws0sTKlTw2D4pIiDRp8zbLHeSEUX5UKOSGbLSSUY/F2XwgPB8nC2BCD/gkvHRR+dMQSdOCiS9GLwZdYAAyESw6WhmGPjmVbeTRgSt/9//yx3JKQgkFYmpSMLKR2G525M+l1qfku/4b0iMOa4vQjFRj5AXZH0SBpAKtvnFxUpP6P9mTE7+akOQ=="
+        assert [] == csr_subject_email_get(logger, csr)
+
+    def test_051_csr_subject_email_get_raises_on_unparseable_input(
+        self,
+        logger: logging.Logger,
+    ) -> None:
+        """csr_subject_email_get lets parse errors through (callers fail closed)"""
+        for csr in ("not-a-csr", "", None):
+            with pytest.raises(Exception):
+                csr_subject_email_get(logger, csr)
+
+    def test_052_csr_unbound_san_types_empty_without_san(
+        self, logger: logging.Logger
+    ) -> None:
+        """A CSR with no SAN extension reports no unbound SAN types"""
+        from cryptography.hazmat.primitives.asymmetric import rsa
+
+        csr = self._csr_b64(
+            rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        )
         assert csr_unbound_san_types(logger, csr) == []
 
-        with patch(
-            "acme2certifier.acme_srv.helpers.csr.csr_load",
-            side_effect=RuntimeError("boom"),
-        ):
-            with patch.object(logger, "error") as mock_error:
-                assert csr_unbound_san_types(logger, "ignored") == []
-        mock_error.assert_called_once_with(
-            "Error while checking unbound SAN types: %s", mock_error.call_args[0][1]
-        )
-        assert "boom" in str(mock_error.call_args[0][1])
+    def test_053_csr_unbound_san_types_logs_parse_error(
+        self, logger: logging.Logger, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Unparseable CSR input is logged and yields no unbound SAN types"""
+        with caplog.at_level(logging.ERROR, logger=logger.name):
+            assert csr_unbound_san_types(logger, "not-a-csr") == []
+        assert "Error while checking unbound SAN types" in caplog.text
+
+    def test_054_warn_p256_csr_public_key_skips_empty_csr(
+        self, logger: logging.Logger
+    ) -> None:
+        """Empty CSR input does not warn and does not attempt to load a key"""
+        from acme2certifier.acme_srv.helpers.csr import warn_p256_csr_public_key
+
+        with patch.object(logger, "warning") as mock_warning:
+            warn_p256_csr_public_key(logger, "", "order1")
+            warn_p256_csr_public_key(logger, None, "order1")
+        mock_warning.assert_not_called()

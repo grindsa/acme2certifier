@@ -19,6 +19,17 @@ This is a high-level summary of the most important changes. For a full list of c
 - Account keyChange now updates the stored `alg` together with `jwk`, so rollovers across algorithms (RSA↔EC↔ML-DSA) keep verifying. See [`docs/ml-dsa.md`](docs/ml-dsa.md).
 - Security: the OpenSSL handler's `/trigger` path keeps only the first certificate from the payload. Further PEM certificates in the request are not added to the bundle. Reported by Ahmed Mohamed Sabri ([Amsamms](https://github.com/Amsamms)) in [#432](https://github.com/grindsa/acme2certifier/pull/432).
 
+## Changes in 0.47.3
+
+**Bug Fixes and Improvements**:
+
+- Security: finalize rejects a CSR whose extension list cannot be read, instead of continuing with an incomplete SAN set
+- Security: an exact `prevalidated_domainlist` entry no longer also prevalidates the matching wildcard
+- Security: the WSGI SQLite handler rolls back and closes the connection when a database operation fails, so a failed write cannot leave the database locked. Deactivation JWK markers include the account name so two deactivations in the same second stay unique
+- Security: client JWKs are imported with `import_key()`; a `generate` member in the request JWK can no longer make the server create a key
+- Security: the WSGI adapter rejects request bodies larger than 1 MiB with `413` before the body is read or decoded
+- Security: `validate_email()` no longer uses a quadratic-backtracking regex. Contact addresses and `email` identifiers longer than 254 characters are rejected (`invalidContact`)
+
 ## Changes in 0.47.2
 
 **New Features**:

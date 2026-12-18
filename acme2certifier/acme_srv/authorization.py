@@ -817,17 +817,16 @@ class Authorization(object):
             ],
         )
 
-        if auth_details:
-            (
-                identifier_info,
-                is_tnauth,
-            ) = self.business_logic.enrich_authorization_with_identifier_info(
-                auth_details
+        if not auth_details:
+            raise AuthorizationError(
+                f"Failed to load details of authorization '{authz_name}'"
             )
-            authz_info.update(identifier_info)
-        else:
-            authz_info["status"] = "pending"
-            is_tnauth = False
+
+        (
+            identifier_info,
+            is_tnauth,
+        ) = self.business_logic.enrich_authorization_with_identifier_info(auth_details)
+        authz_info.update(identifier_info)
 
         # Extract identifier type and value
         id_type, id_value, is_wildcard = (
@@ -1071,7 +1070,12 @@ class Authorization(object):
             bool(authz_info.get("wildcard")),
         )
 
-        is_whitelisted = is_domain_whitelisted(self.logger, id_value, domainlist)
+        # For a wildcard identifier id_value is the base name, the '*.' was removed
+        # earlier. Looking that up would let an exact entry 'example.org' prevalidate
+        # '*.example.org', so a wildcard is only checked in its '*.' form further down.
+        is_whitelisted = False
+        if not authz_info.get("wildcard"):
+            is_whitelisted = is_domain_whitelisted(self.logger, id_value, domainlist)
         self.logger.debug(
             "Authorization._handle_domain_prevalidation() - Whitelist check result for id_value='%s': %s",
             id_value,

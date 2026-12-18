@@ -193,7 +193,7 @@ class TestCrypto:
         elif py_ver >= (3, 15):
             error = "Value after ** must be a mapping, not str"
         else:
-            error = "jwcrypto.jwk.JWK() argument after ** must be a mapping, not str"
+            error = "jwcrypto.jwk.JWK.import_key() argument after ** must be a mapping, not str"
         with capture_logs("test_a2c", level="INFO") as lcm:
             assert (False, error) == signature_check(logger, message, mkey)
         assert "ERROR:test_a2c:No jwkey extracted" in lcm.output
@@ -400,36 +400,74 @@ class TestCrypto:
             crypto_mod._AKP_SUPPORTED = None
 
 
-def test_629_is_ecc_account_jwk(logger: logging.Logger) -> None:
-    """ECC account keys are JWKs with kty EC."""
-    del logger
-    assert is_ecc_account_jwk({"kty": "EC", "crv": "P-256", "x": "aa", "y": "bb"})
-    assert is_ecc_account_jwk({"kty": "EC", "crv": "P-384", "x": "aa", "y": "bb"})
-    assert not is_ecc_account_jwk({"kty": "RSA", "n": "aa", "e": "AQAB"})
-    assert not is_ecc_account_jwk({"kty": "OKP", "crv": "Ed25519", "x": "aa"})
-    assert not is_ecc_account_jwk({"kty": "AKP", "alg": "ML-DSA-65", "pub": "aa"})
-    assert not is_ecc_account_jwk("EC")
+    def test_629_is_ecc_account_jwk(self, logger: logging.Logger) -> None:
+        """ECC account keys are JWKs with kty EC."""
+        del logger
+        assert is_ecc_account_jwk({"kty": "EC", "crv": "P-256", "x": "aa", "y": "bb"})
+        assert is_ecc_account_jwk({"kty": "EC", "crv": "P-384", "x": "aa", "y": "bb"})
+        assert not is_ecc_account_jwk({"kty": "RSA", "n": "aa", "e": "AQAB"})
+        assert not is_ecc_account_jwk({"kty": "OKP", "crv": "Ed25519", "x": "aa"})
+        assert not is_ecc_account_jwk({"kty": "AKP", "alg": "ML-DSA-65", "pub": "aa"})
+        assert not is_ecc_account_jwk("EC")
 
-
-def test_630_is_p256_account_jwk(logger: logging.Logger) -> None:
-    """P-256 is EC with crv P-256 only."""
-    del logger
-    assert is_p256_account_jwk({"kty": "EC", "crv": "P-256", "x": "aa", "y": "bb"})
-    assert not is_p256_account_jwk({"kty": "EC", "crv": "P-384", "x": "aa", "y": "bb"})
-    assert not is_p256_account_jwk({"kty": "EC", "x": "aa", "y": "bb"})
-    assert not is_p256_account_jwk({"kty": "RSA", "n": "aa", "e": "AQAB"})
-    assert not is_p256_account_jwk("P-256")
-
-
-def test_631_warn_p256_account_key(logger: logging.Logger) -> None:
-    """warn_p256_account_key logs only for a P-256 JWK."""
-    with patch.object(logger, "warning") as mock_warning:
-        warn_p256_account_key(
-            logger, {"kty": "EC", "crv": "P-256", "x": "aa", "y": "bb"}, "acct"
+    def test_253_jwk_thumbprint_get(
+        self,
+        logger: logging.Logger,
+        capture_logs: Callable[..., AbstractContextManager[Any]],
+    ) -> None:
+        """test jwk_thumbprint_get with pubkey requesting a key generation"""
+        pub_key = {"generate": "RSA", "size": 2048}
+        with patch("jwcrypto.jwk.JWK.generate_key") as mock_generate:
+            with capture_logs("test_a2c", level="INFO") as lcm:
+                assert not jwk_thumbprint_get(logger, pub_key)
+        assert not mock_generate.called
+        assert any(
+            "Could not get the JWKEY thumbprint from public key" in line
+            for line in lcm.output
         )
-    mock_warning.assert_called_once_with(
-        "P-256 account key signed request account=%s crv=P-256", "acct"
-    )
-    with patch.object(logger, "warning") as mock_warning:
-        warn_p256_account_key(logger, {"kty": "EC", "crv": "P-384"}, "acct")
-    mock_warning.assert_not_called()
+
+
+    def test_337_logger_challenges_modify(self, logger: logging.Logger) -> None:
+        """test string_sanitize()"""
+        unsafe_string = "foo"
+        assert "foo" == string_sanitize(logger, unsafe_string)
+
+
+    def test_630_is_p256_account_jwk(self, logger: logging.Logger) -> None:
+        """P-256 is EC with crv P-256 only."""
+        del logger
+        assert is_p256_account_jwk({"kty": "EC", "crv": "P-256", "x": "aa", "y": "bb"})
+        assert not is_p256_account_jwk({"kty": "EC", "crv": "P-384", "x": "aa", "y": "bb"})
+        assert not is_p256_account_jwk({"kty": "EC", "x": "aa", "y": "bb"})
+        assert not is_p256_account_jwk({"kty": "RSA", "n": "aa", "e": "AQAB"})
+        assert not is_p256_account_jwk("P-256")
+
+
+    def test_631_warn_p256_account_key(self, logger: logging.Logger) -> None:
+        """warn_p256_account_key logs only for a P-256 JWK."""
+        with patch.object(logger, "warning") as mock_warning:
+            warn_p256_account_key(
+                logger, {"kty": "EC", "crv": "P-256", "x": "aa", "y": "bb"}, "acct"
+            )
+        mock_warning.assert_called_once_with(
+            "P-256 account key signed request account=%s crv=P-256", "acct"
+        )
+        with patch.object(logger, "warning") as mock_warning:
+            warn_p256_account_key(logger, {"kty": "EC", "crv": "P-384"}, "acct")
+        mock_warning.assert_not_called()
+
+    def test_632_signature_check_rejects_generate(
+        self,
+        logger: logging.Logger,
+        capture_logs: Callable[..., AbstractContextManager[Any]],
+    ) -> None:
+        """failed validation jwk requesting a key generation, no key gets generated"""
+        mkey = {"generate": "RSA", "size": 2048}
+        message = '{"protected": "eyJub25jZSI6ICI3N2M3MmViMDE5NDc0YzBjOWIzODk5MmU4ZjRkMDIzYSIsICJ1cmwiOiAiaHR0cDovL2xhcHRvcC5uY2xtLXNhbWJhLmxvY2FsL2FjbWUvYWNjdC8xIiwgImFsZyI6ICJSUzI1NiIsICJraWQiOiAiaHR0cDovL2xhcHRvcC5uY2xtLXNhbWJhLmxvY2FsL2FjbWUvYWNjdC8xIn0","payload": "eyJzdGF0dXMiOiJkZWFjdGl2YXRlZCJ9","signature": "QYbMYZ1Dk8dHKqOwWBQHvWdnGD7donGZObb2Ry_Y5PsHpcTrj8Y2CM57SNVAR9V0ePg4vhK3-IbwYAKbhZV8jF7E-ylZaYm4PSQcumKLI55qvDiEvDiZ0gmjf_GAcsC40TwBa11lzR1u0dQYxOlQ_y9ak6705c5bM_V4_ttQeslJXCfVIQoV-sZS0Z6tJfy5dPVDR7JYG77bZbD3K-HCCaVbT7ilqcf00rA16lvw13zZnIgbcZsbW-eJ2BM_QxE24PGqc_vMfAxIiUG0VY7DqrKumLs91lHHTEie8I-CapH6AetsBhGtRcB6EL_Rn6qGQZK9YBpvoXANv_qF2-zQkQ"}'
+        with patch("jwcrypto.jwk.JWK.generate_key") as mock_generate:
+            with capture_logs("test_a2c", level="INFO") as lcm:
+                ok, detail = signature_check(logger, message, mkey)
+        assert not ok
+        assert detail.startswith('Unknown type "None", valid types are:'), detail
+        assert not mock_generate.called
+        assert "ERROR:test_a2c:No jwkey extracted" in lcm.output
