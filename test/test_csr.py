@@ -879,3 +879,33 @@ class TestCsr:
         for csr in ("not-a-csr", "", None):
             with pytest.raises(Exception):
                 csr_subject_email_get(logger, csr)
+
+    def test_052_csr_unbound_san_types_empty_without_san(
+        self, logger: logging.Logger
+    ) -> None:
+        """A CSR with no SAN extension reports no unbound SAN types"""
+        from cryptography.hazmat.primitives.asymmetric import rsa
+
+        csr = self._csr_b64(
+            rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        )
+        assert csr_unbound_san_types(logger, csr) == []
+
+    def test_053_csr_unbound_san_types_logs_parse_error(
+        self, logger: logging.Logger, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Unparseable CSR input is logged and yields no unbound SAN types"""
+        with caplog.at_level(logging.ERROR, logger=logger.name):
+            assert csr_unbound_san_types(logger, "not-a-csr") == []
+        assert "Error while checking unbound SAN types" in caplog.text
+
+    def test_054_warn_p256_csr_public_key_skips_empty_csr(
+        self, logger: logging.Logger
+    ) -> None:
+        """Empty CSR input does not warn and does not attempt to load a key"""
+        from acme2certifier.acme_srv.helpers.csr import warn_p256_csr_public_key
+
+        with patch.object(logger, "warning") as mock_warning:
+            warn_p256_csr_public_key(logger, "", "order1")
+            warn_p256_csr_public_key(logger, None, "order1")
+        mock_warning.assert_not_called()

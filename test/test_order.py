@@ -4263,6 +4263,37 @@ class TestOrderClass(unittest.TestCase):
         mock_warn.assert_called_once_with(self.order.logger, "csr", "order1")
         cert_mock.enroll_and_store.assert_called_once()
 
+    def test_246_identifier_for_persistence_passthrough_non_dict(self):
+        """Non-dict identifier values are stored unchanged."""
+        self.assertEqual(
+            "dns:a.example", self.order._identifier_for_persistence("dns:a.example")
+        )
+        self.assertIsNone(self.order._identifier_for_persistence(None))
+
+    def test_247_identifiers_for_persistence_passthrough_non_list(self):
+        """A non-list identifier payload is returned unchanged."""
+        payload = {"type": "dns", "value": "a.example"}
+        self.assertIs(payload, self.order._identifiers_for_persistence(payload))
+        self.assertIsNone(self.order._identifiers_for_persistence(None))
+
+    def test_248_warn_p256_account_key_skips_empty_name(self):
+        """Missing account name skips the P-256 account-key lookup."""
+        self.assertIsNone(self.order._warn_p256_account_key(None))
+        self.assertIsNone(self.order._warn_p256_account_key(""))
+        self.order.repository.account_lookup.assert_not_called()
+
+    def test_249_warn_p256_account_key_lookup_error(self):
+        """Account lookup errors skip the P-256 warning."""
+        self.order.repository.account_lookup.side_effect = Exception("db down")
+        self.assertIsNone(self.order._warn_p256_account_key("account"))
+
+    def test_250_warn_p256_account_key_invalid_jwk_json(self):
+        """Unparseable stored JWK text skips the P-256 warning."""
+        self.order.repository.account_lookup.return_value = {"jwk": "not-json"}
+        with patch.object(self.order.logger, "warning") as mock_warning:
+            self.assertIsNone(self.order._warn_p256_account_key("account"))
+        mock_warning.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
