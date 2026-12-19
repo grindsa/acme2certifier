@@ -60,6 +60,7 @@ from .helpers.csr import (
     csr_san_byte_get,
     csr_extensions_get,
     csr_tnauthlist_extension_get,
+    csr_ca_extensions_get,
     csr_subject_get,
     csr_cn_lookup,
     csr_unbound_content_get,

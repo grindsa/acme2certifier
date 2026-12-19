@@ -14,6 +14,7 @@ import pytest
 
 from acme2certifier.acme_srv.helpers.csr import (
     csr_bound_names_get,
+    csr_ca_extensions_get,
     csr_cn_get,
     csr_cn_lookup,
     csr_extra_cn_get,
@@ -1074,3 +1075,73 @@ class TestCsr:
         """A CSR without the TNAuthList extension yields None."""
         csr = "MIIClzCCAX8CAQAwGTEXMBUGA1UEAwwOZm9vMS5iYXIubG9jYWwwggEiMA0GCSqGSIb3DQEBAQUAA4IBDwAwggEKAoIBAQDMwfxxbCCTsZY8mTFZkoQ5cAJyQZLUiz34sDDRvEpI9ZzdNNm2AEZR7AgKNuBkLwzUzY5iQ182huNzYJYZZEvYX++ocF2ngapTMQgfB+bWS5bpWIdjnAcz1/86jmJgTciwL25dSnEWL17Yn3pAWweoewr730rq/PMyIbviQrasksnSo7abe2mctxkHjHb5sZ+Z1yRTN6ir/bObXmxr+vHeeD2vLRv4Hd5XaA1d+k31J2FVMnrn5OpWbxGHo49zd0xdy2mgTdZ9UraLaQnyGlkjYzV0rqHIAIm8HOUjGN5U75/rlOPF0x62FCICZU/z1AgRvugaA5eO8zTSQJiMiBe3AgMBAAGgOTA3BgkqhkiG9w0BCQ4xKjAoMAsGA1UdDwQEAwIF4DAZBgNVHREEEjAQgg5mb28xLmJhci5sb2NhbDANBgkqhkiG9w0BAQsFAAOCAQEANAXOIkv0CovmdzyoAv1dsiK0TK2XHBdBTEPFDsrT7MnrIXOFS4FnDrg8zpn7QBzBRTl3HaKN8fnpIHkA/6ZRDqaEJq0AeskjxIg9LKDBBx5TEdgPh1CwruRWLlXtrqU7XXQmk0wLIo/kfaDRcTjyJ3yHTEK06mCAaws0sTKlTw2D4pIiDRp8zbLHeSEUX5UKOSGbLSSUY/F2XwgPB8nC2BCD/gkvHRR+dMQSdOCiS9GLwZdYAAyESw6WhmGPjmVbeTRgSt/9//yx3JKQgkFYmpSMLKR2G525M+l1qfku/4b0iMOa4vQjFRj5AXZH0SBpAKtvnFxUpP6P9mTE7+akOQ"
         assert csr_tnauthlist_extension_get(logger, csr) is None
+
+    def test_062_csr_ca_extensions_get(self, logger: logging.Logger) -> None:
+        """csr_ca_extensions_get names each extension requesting CA or OCSP powers."""
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from cryptography.x509.oid import ExtendedKeyUsageOID
+
+        def _csr(ca: bool, cert_sign: bool, crl_sign: bool, usages: list) -> str:
+            csr_obj = (
+                x509.CertificateSigningRequestBuilder()
+                .subject_name(
+                    x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "ok.example")])
+                )
+                .add_extension(
+                    x509.SubjectAlternativeName([x509.DNSName("ok.example")]),
+                    critical=False,
+                )
+                .add_extension(
+                    x509.BasicConstraints(ca=ca, path_length=None), critical=True
+                )
+                .add_extension(
+                    x509.KeyUsage(
+                        digital_signature=True,
+                        content_commitment=False,
+                        key_encipherment=True,
+                        data_encipherment=False,
+                        key_agreement=False,
+                        key_cert_sign=cert_sign,
+                        crl_sign=crl_sign,
+                        encipher_only=False,
+                        decipher_only=False,
+                    ),
+                    critical=True,
+                )
+                .add_extension(x509.ExtendedKeyUsage(usages), critical=False)
+                .sign(ec.generate_private_key(ec.SECP384R1()), hashes.SHA256())
+            )
+            return base64.b64encode(
+                csr_obj.public_bytes(serialization.Encoding.DER)
+            ).decode()
+
+        server_auth = [ExtendedKeyUsageOID.SERVER_AUTH, ExtendedKeyUsageOID.CLIENT_AUTH]
+        ocsp = [ExtendedKeyUsageOID.SERVER_AUTH, ExtendedKeyUsageOID.OCSP_SIGNING]
+        any_usage = [ExtendedKeyUsageOID.ANY_EXTENDED_KEY_USAGE]
+        for csr, expected in (
+            (_csr(False, False, False, server_auth), []),
+            (_csr(True, False, False, server_auth), ["basicConstraints:CA"]),
+            (_csr(False, True, False, server_auth), ["keyUsage:keyCertSign"]),
+            (_csr(False, False, True, server_auth), ["keyUsage:cRLSign"]),
+            (_csr(False, False, False, ocsp), ["extendedKeyUsage:OCSPSigning"]),
+            (
+                _csr(True, True, False, any_usage),
+                [
+                    "basicConstraints:CA",
+                    "keyUsage:keyCertSign",
+                    "extendedKeyUsage:anyExtendedKeyUsage",
+                ],
+            ),
+            (self._csr_b64(ec.generate_private_key(ec.SECP384R1())), []),
+        ):
+            assert expected == csr_ca_extensions_get(logger, csr)
+
+    def test_063_csr_ca_extensions_get_raises_on_unparseable_input(
+        self, logger: logging.Logger
+    ) -> None:
+        """csr_ca_extensions_get lets parse errors through so callers fail closed."""
+        for csr in ("not-a-csr", "", None):
+            with pytest.raises(Exception):
+                csr_ca_extensions_get(logger, csr)

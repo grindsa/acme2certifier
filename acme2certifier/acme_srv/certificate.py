@@ -24,6 +24,7 @@ from acme2certifier.acme_srv.helper import (
     csr_bound_names_get,
     csr_extensions_get,
     csr_tnauthlist_extension_get,
+    csr_ca_extensions_get,
     csr_extra_cn_get,
     csr_subject_email_get,
     csr_unbound_content_get,
@@ -1062,6 +1063,31 @@ class Certificate(object):
         self.logger.debug("Certificate._csr_content_unbound() ended with %s", result)
         return result
 
+    def _csr_ca_extensions_requested(self, csr: str) -> bool:
+        """True when the CSR requests CA or OCSP responder signing authority.
+
+        An order proves control of names, and some CA handlers hand the CSR
+        unchanged to a CA that may copy its extensions into the certificate.
+        Extensions that cannot be parsed are rejected as well (fail closed).
+        """
+        self.logger.debug("Certificate._csr_ca_extensions_requested()")
+        try:
+            ca_extensions = csr_ca_extensions_get(self.logger, csr)
+        except Exception as err_:
+            self.logger.warning("Error while reading CSR CA extensions: %s", err_)
+            return True
+
+        result = bool(ca_extensions)
+        if result:
+            self.logger.warning(
+                "CSR requests extensions not covered by an ACME order: %s",
+                ca_extensions,
+            )
+        self.logger.debug(
+            "Certificate._csr_ca_extensions_requested() ended with %s", result
+        )
+        return result
+
     def _load_and_validate_identifiers(
         self, identifier_dic: Dict[str, str], csr: str
     ) -> List[str]:
@@ -1092,6 +1118,8 @@ class Certificate(object):
         elif self._csr_content_unbound(
             csr, bool(self.config.tnauthlist_support and tnauthlist_identifer_in)
         ):
+            identifier_status = [False]
+        elif self._csr_ca_extensions_requested(csr):
             identifier_status = [False]
         elif self.config.tnauthlist_support and tnauthlist_identifer_in:
             try:

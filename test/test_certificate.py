@@ -385,6 +385,10 @@ class TestCertificate(unittest.TestCase):
                 "acme2certifier.acme_srv.certificate.csr_unbound_content_get",
                 return_value=[],
             ),
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_ca_extensions_get",
+                return_value=[],
+            ),
             patch.object(self.cert, "_csr_extensions_unreadable", return_value=False),
             patch.object(
                 self.cert,
@@ -419,6 +423,10 @@ class TestCertificate(unittest.TestCase):
             ),
             patch(
                 "acme2certifier.acme_srv.certificate.csr_unbound_content_get",
+                return_value=[],
+            ),
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_ca_extensions_get",
                 return_value=[],
             ),
             patch.object(self.cert, "_csr_extensions_unreadable", return_value=False),
@@ -1690,6 +1698,10 @@ class TestCertificate(unittest.TestCase):
                 "acme2certifier.acme_srv.certificate.csr_unbound_content_get",
                 return_value=[],
             ),
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_ca_extensions_get",
+                return_value=[],
+            ),
             patch.object(self.cert, "_csr_extensions_unreadable", return_value=False),
         ):
             with self.assertLogs(self.cert.logger, level="ERROR") as lcm:
@@ -1722,6 +1734,10 @@ class TestCertificate(unittest.TestCase):
             ),
             patch(
                 "acme2certifier.acme_srv.certificate.csr_unbound_content_get",
+                return_value=[],
+            ),
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_ca_extensions_get",
                 return_value=[],
             ),
             patch.object(self.cert, "_csr_extensions_unreadable", return_value=False),
@@ -1757,6 +1773,10 @@ class TestCertificate(unittest.TestCase):
             ),
             patch(
                 "acme2certifier.acme_srv.certificate.csr_unbound_content_get",
+                return_value=[],
+            ),
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_ca_extensions_get",
                 return_value=[],
             ),
             patch.object(self.cert, "_csr_extensions_unreadable", return_value=False),
@@ -3626,6 +3646,10 @@ class TestCertificate(unittest.TestCase):
                 return_value=[],
             ),
             patch(
+                "acme2certifier.acme_srv.certificate.csr_ca_extensions_get",
+                return_value=[],
+            ),
+            patch(
                 "acme2certifier.acme_srv.certificate.csr_bound_names_get",
                 return_value={("dns", "foo.example.com")},
             ) as mock_bound,
@@ -4755,6 +4779,38 @@ class TestCertificate(unittest.TestCase):
         self.assertEqual(result, [True, True])
         mock_sans.assert_called_once_with(
             [{"type": "dns", "value": "ok.example"}], "cert"
+        )
+
+    def test_293_csr_ca_extensions_requested(self):
+        """CA or OCSP responder extensions fail the CSR check."""
+        with patch(
+            "acme2certifier.acme_srv.certificate.csr_ca_extensions_get",
+            return_value=["basicConstraints:CA"],
+        ):
+            with self.assertLogs("test_a2c", level="WARNING") as lcm:
+                self.assertTrue(self.cert._csr_ca_extensions_requested("csr"))
+        self.assertTrue(
+            any(
+                "CSR requests extensions not covered by an ACME order:" in line
+                for line in lcm.output
+            )
+        )
+        with patch(
+            "acme2certifier.acme_srv.certificate.csr_ca_extensions_get",
+            return_value=[],
+        ):
+            self.assertFalse(self.cert._csr_ca_extensions_requested("csr"))
+
+    def test_294_csr_ca_extensions_requested_unreadable(self):
+        """CA extensions that cannot be read fail closed."""
+        with patch(
+            "acme2certifier.acme_srv.certificate.csr_ca_extensions_get",
+            side_effect=Exception("fail"),
+        ):
+            with self.assertLogs("test_a2c", level="WARNING") as lcm:
+                self.assertTrue(self.cert._csr_ca_extensions_requested("csr"))
+        self.assertTrue(
+            any("Error while reading CSR CA extensions: fail" in line for line in lcm.output)
         )
 
 

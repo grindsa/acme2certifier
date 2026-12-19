@@ -53,6 +53,13 @@ _CSR_BOUND_EXTENSION_OIDS = (
 )
 _CSR_TNAUTHLIST_EXTENSION_OID = "1.3.6.1.5.5.7.1.26"
 
+# Extended key usages no ACME order can grant: a delegated OCSP responder
+# answers in the name of the issuing CA, and "any" includes that usage.
+_CA_EXTENDED_KEY_USAGES = {
+    x509.ExtendedKeyUsageOID.OCSP_SIGNING: "OCSPSigning",
+    x509.ExtendedKeyUsageOID.ANY_EXTENDED_KEY_USAGE: "anyExtendedKeyUsage",
+}
+
 
 def san_general_names_acme_bound(
     san_extension: x509.SubjectAlternativeName,
@@ -460,6 +467,38 @@ def csr_tnauthlist_extension_get(logger: logging.Logger, csr: str) -> Optional[s
     )
     logger.debug("Helper.csr_tnauthlist_extension_get() ended with: %s", value)
     return value
+
+
+def csr_ca_extensions_get(logger: logging.Logger, csr: str) -> List[str]:
+    """CSR extensions that request CA or OCSP responder signing authority.
+
+    Finalize binds the names of a CSR to the order. Handlers which pass the
+    CSR on untouched can end up at a CA that takes basicConstraints, keyUsage
+    and extendedKeyUsage over from the request. Raises if the CSR or its
+    extensions cannot be parsed.
+    """
+    logger.debug("Helper.csr_ca_extensions_get()")
+
+    ca_extensions: List[str] = []
+    for extension in csr_load(logger, csr).extensions:
+        value = extension.value
+        if isinstance(value, x509.BasicConstraints):
+            if value.ca:
+                ca_extensions.append("basicConstraints:CA")
+        elif isinstance(value, x509.KeyUsage):
+            if value.key_cert_sign:
+                ca_extensions.append("keyUsage:keyCertSign")
+            if value.crl_sign:
+                ca_extensions.append("keyUsage:cRLSign")
+        elif isinstance(value, x509.ExtendedKeyUsage):
+            for usage in value:
+                if usage in _CA_EXTENDED_KEY_USAGES:
+                    ca_extensions.append(
+                        f"extendedKeyUsage:{_CA_EXTENDED_KEY_USAGES[usage]}"
+                    )
+
+    logger.debug("Helper.csr_ca_extensions_get() ended with: %s", ca_extensions)
+    return ca_extensions
 
 
 def csr_subject_get(logger: logging.Logger, csr: str) -> Dict[str, List[str]]:
