@@ -2026,7 +2026,7 @@ def _http01_mock_response(
     is_redirect: bool = False,
     headers: Optional[Dict[str, str]] = None,
 ) -> Mock:
-    """Build a streamed HTTP-01 response mock for requests.get."""
+    """Build a streamed HTTP-01 response mock for HTTP-01 Session.get."""
     resp = Mock()
     resp.status_code = status_code
     resp.reason = reason
@@ -2149,7 +2149,7 @@ def test_240_http01_redirect_target_validate_allows_ip_when_enabled(
 
 
 @patch("acme2certifier.acme_srv.helpers.network.fqdn_resolve")
-@patch("acme2certifier.acme_srv.helpers.network.requests.Session")
+@patch("acme2certifier.acme_srv.helpers.network._Http01Session")
 def test_241_url_get_dns_pinned_follows_https_redirect(
     mock_session_cls: MagicMock,
     mock_resolve: MagicMock,
@@ -2242,7 +2242,7 @@ def test_242_url_get_dns_pinned_rejects_metadata_redirect(
 
 
 @patch("acme2certifier.acme_srv.helpers.network.fqdn_resolve")
-@patch("acme2certifier.acme_srv.helpers.network.requests.Session")
+@patch("acme2certifier.acme_srv.helpers.network._Http01Session")
 def test_243_url_get_dns_pinned_enforces_max_redirects(
     mock_session_cls: MagicMock,
     mock_resolve: MagicMock,
@@ -2985,4 +2985,50 @@ def test_270_http01_fetch_via_pins_passes_shared_deadline(
     assert err is None
     assert mock_single.call_args.kwargs["deadline"] == deadline
     assert 0 < mock_single.call_args.kwargs["timeout"] <= 5
+
+
+def test_271_http01_single_get_leaves_redirect_body_unread(
+    logger: logging.Logger,
+) -> None:
+    """A redirect response comes back with its body still unread by requests"""
+    import io
+
+    from requests.adapters import HTTPAdapter
+    from urllib3 import HTTPResponse
+
+    from acme2certifier.acme_srv.helpers.network import _http01_single_get
+
+    body = io.BytesIO(b"x" * 4096)
+    raw = HTTPResponse(
+        body=body,
+        status=302,
+        headers={
+            "Location": "http://example.com/next",
+            "Content-Encoding": "gzip",
+            "Content-Length": "4096",
+        },
+        preload_content=False,
+    )
+
+    def _send(adapter: Any, request: Any, **_kwargs: Any) -> Any:
+        return adapter.build_response(request, raw)
+
+    with patch.object(HTTPAdapter, "send", autospec=True, side_effect=_send):
+        req, status, err = _http01_single_get(
+            logger,
+            "http://192.0.2.1/tok",
+            {"Host": "example.com"},
+            verify=False,
+            timeout=5,
+            proxies={},
+        )
+
+    assert err is None
+    assert 302 == status
+    assert req.is_redirect
+    assert "http://example.com/next" == req.headers["Location"]
+    assert 0 == body.tell()
+    assert req.next is None
+    req.close()
+
 
