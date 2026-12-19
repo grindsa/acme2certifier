@@ -91,7 +91,7 @@ ______________________________________________________________________
   - [RFC 8737](https://www.rfc-editor.org/rfc/rfc8737.html) – **TLS ALPN-01 Challenge**
   - [RFC 8738](https://www.rfc-editor.org/rfc/rfc8738.html) – **IP Address Certificates**
   - [RFC 8823](https://www.rfc-editor.org/rfc/rfc8823.html) - **Automatic Certificate Management Environment for End-User S/MIME Certificates**
-  - [RFC 9773](https://datatracker.ietf.org/doc/rfc9773/) - **ACME Renewal Information (ARI) Extension**
+  - [RFC 9773](https://www.rfc-editor.org/rfc/rfc9773) - **[ACME Renewal Information (ARI)](docs/ari.md)**
   - [draft-ietf-acme-dns-persist](https://datatracker.ietf.org/doc/draft-ietf-acme-dns-persist/) - **Persistent DNS TXT Record Validation**
   - [ACME Profiles Extension](docs/acme_profiling.md)
   - **TNAuthList identifiers** ([TNAuthList Profile](docs/tnauthlist.md))

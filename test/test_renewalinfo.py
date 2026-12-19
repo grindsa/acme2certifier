@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 import os
 import sys
+import tempfile
 
 # Add the parent directory to sys.path so we can import acme_srv
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -82,6 +83,22 @@ class TestRenewalinfoRepository(unittest.TestCase):
         self.mock_dbstore.certificate_lookup.return_value = {"foo": "bar"}
         result = self.repo.get_certificate_by_certid("abc")
         self.assertEqual(result, {"foo": "bar"})
+        self.mock_dbstore.certificate_lookup.assert_called_once_with(
+            "renewal_info",
+            "abc",
+            (
+                "id",
+                "name",
+                "cert",
+                "cert_raw",
+                "expire_uts",
+                "issue_uts",
+                "serial",
+                "created_at",
+                "order__account__name",
+                "order__account__eab_kid",
+            ),
+        )
 
     def test_008_get_certificate_by_certid_exception(self):
         self.mock_dbstore.certificate_lookup.side_effect = Exception("fail")
@@ -103,9 +120,11 @@ class TestRenewalinfoRepository(unittest.TestCase):
                 "cert_raw",
                 "expire_uts",
                 "issue_uts",
+                "serial",
                 "aki",
                 "created_at",
                 "order__account__name",
+                "order__account__eab_kid",
             ],
         )
 
@@ -866,7 +885,13 @@ class TestRenewalinfo(unittest.TestCase):
         self.renewalinfo._lookup_certificate_by_renewalinfo.assert_called_once_with(
             "foo.bar"
         )
-        self.renewalinfo._generate_renewalinfo_window.assert_called_once_with(cert_dic)
+        called_cert, called_config = (
+            self.renewalinfo._generate_renewalinfo_window.call_args[0]
+        )
+        self.assertEqual(called_cert, cert_dic)
+        self.assertIsInstance(called_config, RenewalinfoConfig)
+        self.assertTrue(called_config.renewal_force)
+        self.assertIsNot(called_config, self.renewalinfo.config)
         self.assertEqual(result, renewalinfo_dic)
 
     def test_055__load_ca_handler_success(self):
@@ -1089,6 +1114,494 @@ class TestRenewalinfo(unittest.TestCase):
             self.renewalinfo.cahandler = None
             self.renewalinfo._load_ca_handler({})
         self.assertIs(self.renewalinfo.cahandler, bound)
+
+    def _enable_eab(self, profiles):
+        """Point Renewalinfo at an in-memory kid profile store."""
+        handler = MagicMock()
+        instance = MagicMock()
+        instance.key_file_load.return_value = profiles
+        handler.return_value.__enter__.return_value = instance
+        handler.return_value.__exit__.return_value = None
+        self.renewalinfo.eab_profiling = True
+        self.renewalinfo.eab_handler = handler
+        return handler
+
+    def _issued_cert(self, kid="kid-1"):
+        return {
+            "expire_uts": 100000,
+            "issue_uts": 90000,
+            "order__account__eab_kid": kid,
+        }
+
+    def test_069_eab_renewal_force_true_overrides_global_false(self):
+        self.renewalinfo.config.renewal_force = False
+        self._enable_eab({"kid-1": {"renewalinfo": {"renewal_force": True}}})
+        self.renewalinfo._lookup_certificate_by_renewalinfo = MagicMock(
+            return_value=self._issued_cert()
+        )
+        with patch(
+            "acme2certifier.acme_srv.renewalinfo.uts_now", return_value=1_000_000
+        ):
+            result = self.renewalinfo._get_renewalinfo_data("certid")
+        expire = 1_000_000 + 86400
+        start = expire - (365 * 86400)
+        self.assertEqual(result["suggestedWindow"]["start"], uts_to_date_utc(start))
+        self.assertEqual(result["suggestedWindow"]["end"], uts_to_date_utc(expire))
+        self.assertFalse(self.renewalinfo.config.renewal_force)
+        self.assertTrue(self.renewalinfo._effective_config.renewal_force)
+
+    def test_070_eab_renewal_force_false_overrides_global_true(self):
+        self.assertTrue(self.renewalinfo.config.renewal_force)
+        self.renewalinfo.config.renewalthreshold_pctg = 90.0
+        self.renewalinfo.config.renewal_window_duration = None
+        self._enable_eab({"kid-1": {"Renewalinfo": {"renewal_force": "False"}}})
+        cert = self._issued_cert()
+        self.renewalinfo._lookup_certificate_by_renewalinfo = MagicMock(
+            return_value=cert
+        )
+        result = self.renewalinfo._get_renewalinfo_data("certid")
+        self.assertEqual(result["suggestedWindow"]["start"], uts_to_date_utc(99000))
+        self.assertEqual(result["suggestedWindow"]["end"], uts_to_date_utc(100000))
+        self.assertTrue(self.renewalinfo.config.renewal_force)
+        self.assertFalse(self.renewalinfo._effective_config.renewal_force)
+        self.assertEqual(cert["expire_uts"], 100000)
+
+    def test_071_eab_omitted_renewal_force_keeps_global(self):
+        self.renewalinfo.config.renewal_force = True
+        self.renewalinfo.config.retry_after_timeout = 1234
+        self._enable_eab({"kid-1": {"renewalinfo": {"retry_after_timeout": 3600}}})
+        self.mock_repository.get_housekeeping_param.return_value = True
+        self.renewalinfo._lookup_certificate_by_renewalinfo = MagicMock(
+            return_value=self._issued_cert()
+        )
+        with (
+            patch(
+                "acme2certifier.acme_srv.renewalinfo.string_sanitize",
+                return_value="foo",
+            ),
+            patch(
+                "acme2certifier.acme_srv.renewalinfo.uts_now", return_value=1_000_000
+            ),
+        ):
+            result = self.renewalinfo.get("/acme/renewal-info/foo")
+        expire = 1_000_000 + 86400
+        start = expire - (365 * 86400)
+        self.assertEqual(result["code"], 200)
+        self.assertEqual(
+            result["data"]["suggestedWindow"]["start"], uts_to_date_utc(start)
+        )
+        self.assertEqual(result["header"]["Retry-After"], "3600")
+        self.assertEqual(self.renewalinfo.config.retry_after_timeout, 1234)
+        self.assertTrue(self.renewalinfo.config.renewal_force)
+
+    def test_072_eab_denied_and_unknown_keys_ignored(self):
+        self.renewalinfo.config.renewal_force = False
+        self.renewalinfo.config.renewalinfo_disable = False
+        self.renewalinfo.config.acme_url = "https://keep.example"
+        self._enable_eab(
+            {
+                "kid-1": {
+                    "renewalinfo": {
+                        "renewal_force": True,
+                        "renewalinfo_disable": True,
+                        "renewalinfo_lookup": True,
+                        "acme_url": "https://evil.example",
+                        "not_a_key": 1,
+                    }
+                }
+            }
+        )
+        self.renewalinfo._lookup_certificate_by_renewalinfo = MagicMock(
+            return_value=self._issued_cert()
+        )
+        with patch(
+            "acme2certifier.acme_srv.renewalinfo.uts_now", return_value=1_000_000
+        ):
+            self.renewalinfo._get_renewalinfo_data("certid")
+        self.assertTrue(self.renewalinfo._effective_config.renewal_force)
+        self.assertFalse(self.renewalinfo._effective_config.renewalinfo_disable)
+        self.assertFalse(self.renewalinfo.config.renewalinfo_disable)
+        self.assertEqual(self.renewalinfo.config.acme_url, "https://keep.example")
+        self.assertFalse(self.renewalinfo._effective_config.renewalinfo_lookup)
+        ignored = [
+            call.args[1]
+            for call in self.mock_logger.warning.call_args_list
+            if call.args
+            and call.args[0] == "EAB profile: ignoring renewalinfo attribute: key: %s"
+        ]
+        self.assertEqual(
+            ignored,
+            ["renewalinfo_disable", "renewalinfo_lookup", "acme_url", "not_a_key"],
+        )
+
+    def test_073_eab_bad_value_keeps_global(self):
+        self.renewalinfo.config.renewal_force = True
+        self.renewalinfo.config.renewalthreshold_pctg = 90.0
+        self.renewalinfo.config.renewal_window_duration = None
+        self._enable_eab(
+            {
+                "kid-1": {
+                    "renewalinfo": {
+                        "renewal_force": "maybe",
+                        "renewalthreshold_pctg": "nope",
+                    }
+                }
+            }
+        )
+        self.renewalinfo._lookup_certificate_by_renewalinfo = MagicMock(
+            return_value=self._issued_cert()
+        )
+        with patch(
+            "acme2certifier.acme_srv.renewalinfo.uts_now", return_value=1_000_000
+        ):
+            result = self.renewalinfo._get_renewalinfo_data("certid")
+        expire = 1_000_000 + 86400
+        start = expire - (365 * 86400)
+        self.assertEqual(result["suggestedWindow"]["start"], uts_to_date_utc(start))
+        self.assertTrue(self.renewalinfo._effective_config.renewal_force)
+        self.assertEqual(self.renewalinfo._effective_config.renewalthreshold_pctg, 90.0)
+        self.assertTrue(self.renewalinfo.config.renewal_force)
+        self.mock_logger.error.assert_any_call(
+            "EAB profile: ignoring invalid renewalinfo %s for kid %s: %s",
+            "renewal_force",
+            "kid-1",
+            unittest.mock.ANY,
+        )
+
+    def test_074_eab_profile_load_error_keeps_global(self):
+        handler = self._enable_eab({})
+        handler.return_value.__enter__.return_value.key_file_load.side_effect = (
+            RuntimeError("boom")
+        )
+        self.renewalinfo.config.renewal_force = False
+        self.renewalinfo.config.renewalthreshold_pctg = 90.0
+        self.renewalinfo.config.renewal_window_duration = None
+        self.renewalinfo._lookup_certificate_by_renewalinfo = MagicMock(
+            return_value=self._issued_cert()
+        )
+        result = self.renewalinfo._get_renewalinfo_data("certid")
+        self.assertEqual(result["suggestedWindow"]["start"], uts_to_date_utc(99000))
+        self.assertFalse(self.renewalinfo.config.renewal_force)
+        self.assertFalse(self.renewalinfo._effective_config.renewal_force)
+        self.mock_logger.error.assert_any_call(
+            "Failed to process EAB renewalinfo profile (kid: %s): %s",
+            "kid-1",
+            unittest.mock.ANY,
+        )
+
+    def test_075_eab_without_kid_skips_overlay(self):
+        handler = self._enable_eab(
+            {"kid-1": {"renewalinfo": {"renewal_force": True}}}
+        )
+        self.renewalinfo.config.renewal_force = False
+        self.renewalinfo.config.renewalthreshold_pctg = 90.0
+        self.renewalinfo.config.renewal_window_duration = None
+        self.renewalinfo._lookup_certificate_by_renewalinfo = MagicMock(
+            return_value={"expire_uts": 100000, "issue_uts": 90000}
+        )
+        result = self.renewalinfo._get_renewalinfo_data("certid")
+        self.assertEqual(result["suggestedWindow"]["start"], uts_to_date_utc(99000))
+        self.assertFalse(self.renewalinfo._effective_config.renewal_force)
+        handler.assert_not_called()
+
+    def test_076_lookup_eab_force_replaces_upstream_window(self):
+        self.renewalinfo.config.renewal_force = False
+        self.renewalinfo.config.renewalinfo_lookup = True
+        self.renewalinfo.config.acme_url = "https://acme.example.com"
+        self._enable_eab({"kid-1": {"renewalinfo": {"renewal_force": True}}})
+        self.renewalinfo._lookup_certificate_by_renewalinfo = MagicMock(
+            return_value=self._issued_cert()
+        )
+        upstream = {
+            "suggestedWindow": {"start": "upstream", "end": "upstream"},
+            "explanationURL": "https://example.invalid/why",
+        }
+        mock_cahandler_instance = MagicMock()
+        mock_cahandler_instance.lookup_renewalinfo.return_value = (200, upstream)
+        mock_cahandler_class = MagicMock()
+        mock_cahandler_class.return_value.__enter__.return_value = (
+            mock_cahandler_instance
+        )
+        mock_cahandler_class.return_value.__exit__.return_value = None
+        self.renewalinfo.cahandler = mock_cahandler_class
+        with (
+            patch(
+                "acme2certifier.acme_srv.renewalinfo.string_sanitize",
+                return_value="foo",
+            ),
+            patch(
+                "acme2certifier.acme_srv.renewalinfo.uts_now", return_value=1_000_000
+            ),
+        ):
+            result = self.renewalinfo.get("/acme/renewal-info/foo")
+        expire = 1_000_000 + 86400
+        start = expire - (365 * 86400)
+        self.assertEqual(result["code"], 200)
+        self.assertEqual(
+            result["data"]["suggestedWindow"]["start"], uts_to_date_utc(start)
+        )
+        self.assertEqual(
+            result["data"]["explanationURL"], "https://example.invalid/why"
+        )
+        self.assertEqual(upstream["suggestedWindow"]["start"], "upstream")
+        self.assertFalse(self.renewalinfo.config.renewal_force)
+
+    def test_077_lookup_without_force_keeps_upstream_window(self):
+        self.renewalinfo.config.renewal_force = False
+        self.renewalinfo.config.retry_after_timeout = 1234
+        self.renewalinfo.config.renewalinfo_lookup = True
+        self.renewalinfo.config.acme_url = "https://acme.example.com"
+        self._enable_eab({"kid-1": {"renewalinfo": {"retry_after_timeout": 42}}})
+        self.renewalinfo._lookup_certificate_by_renewalinfo = MagicMock(
+            return_value=self._issued_cert()
+        )
+        upstream = {"suggestedWindow": {"start": "upstream", "end": "upstream"}}
+        mock_cahandler_instance = MagicMock()
+        mock_cahandler_instance.lookup_renewalinfo.return_value = (200, upstream)
+        mock_cahandler_class = MagicMock()
+        mock_cahandler_class.return_value.__enter__.return_value = (
+            mock_cahandler_instance
+        )
+        mock_cahandler_class.return_value.__exit__.return_value = None
+        self.renewalinfo.cahandler = mock_cahandler_class
+        with patch(
+            "acme2certifier.acme_srv.renewalinfo.string_sanitize", return_value="foo"
+        ):
+            result = self.renewalinfo.get("/acme/renewal-info/foo")
+        self.assertEqual(result["data"], upstream)
+        self.assertEqual(result["header"]["Retry-After"], "42")
+        self.assertEqual(self.renewalinfo.config.retry_after_timeout, 1234)
+
+    def test_078_eab_threshold_and_window_override_global(self):
+        issue = 1_000_000
+        lifetime = 100 * 86400
+        expire = issue + lifetime
+        self.renewalinfo.config.renewal_force = False
+        self.renewalinfo.config.renewalthreshold_pctg = 90.0
+        self.renewalinfo.config.renewal_window_duration = None
+        self._enable_eab(
+            {
+                "kid-1": {
+                    "renewalinfo": {
+                        "renewalthreshold_pctg": 50,
+                        "renewal_window_duration": "2d",
+                    }
+                }
+            }
+        )
+        cert = self._issued_cert()
+        cert["issue_uts"] = issue
+        cert["expire_uts"] = expire
+        self.renewalinfo._lookup_certificate_by_renewalinfo = MagicMock(
+            return_value=cert
+        )
+        result = self.renewalinfo._get_renewalinfo_data("certid")
+        start = issue + int(lifetime * 0.5)
+        self.assertEqual(result["suggestedWindow"]["start"], uts_to_date_utc(start))
+        self.assertEqual(
+            result["suggestedWindow"]["end"], uts_to_date_utc(start + 2 * 86400)
+        )
+        self.assertEqual(self.renewalinfo.config.renewalthreshold_pctg, 90.0)
+        self.assertIsNone(self.renewalinfo.config.renewal_window_duration)
+
+    def _write_force_file(self, text, suffix=".yml"):
+        """Write a force file and point Renewalinfo at it."""
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = os.path.join(directory.name, "renewal_force" + suffix)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        self.renewalinfo.config.renewal_force_file = path
+        return path
+
+    def _bump_mtime(self, path):
+        stat_result = os.stat(path)
+        os.utime(path, ns=(stat_result.st_atime_ns, stat_result.st_mtime_ns + 1000000))
+
+    def test_079_force_serial_normalization(self):
+        normalize = self.renewalinfo._normalize_force_serial
+        self.assertEqual(normalize("serial=5AF3"), "5af3")
+        self.assertEqual(normalize("5a:f3:00"), "5af300")
+        self.assertEqual(normalize("0x05af300"), "5af300")
+        self.assertEqual(normalize("0000"), "0")
+        self.assertIsNone(normalize("zz"))
+        self.assertIsNone(normalize(""))
+        self.assertIsNone(normalize(12))
+
+    def test_080_force_document_skips_bad_entries(self):
+        serials, names = self.renewalinfo._parse_force_document(
+            {
+                "serials": ["serial=00AB", "zz", 12],
+                "names": ["*.Example.COM", "*", "", "vpn.example"],
+                "other": True,
+            }
+        )
+        self.assertEqual(serials, frozenset({"ab"}))
+        self.assertEqual(names, ("*.example.com", "vpn.example"))
+        self.mock_logger.warning.assert_any_call(
+            "renewal_force_file: ignoring unknown key: %s", "other"
+        )
+        self.mock_logger.warning.assert_any_call(
+            "renewal_force_file: ignoring match-all name '*'"
+        )
+
+    def test_081_force_name_apex_and_wildcard_san_miss(self):
+        certificate = {"cert_raw": "pem"}
+        self.renewalinfo._force_names = ("*.affected.example",)
+        with (
+            patch(
+                "acme2certifier.acme_srv.renewalinfo.cert_cn_get",
+                return_value="affected.example",
+            ),
+            patch(
+                "acme2certifier.acme_srv.renewalinfo.cert_san_get",
+                return_value=[],
+            ),
+        ):
+            self.assertFalse(self.renewalinfo._force_name_matches(certificate))
+        self.renewalinfo._force_names = ("www.affected.example",)
+        with (
+            patch(
+                "acme2certifier.acme_srv.renewalinfo.cert_cn_get",
+                return_value=None,
+            ),
+            patch(
+                "acme2certifier.acme_srv.renewalinfo.cert_san_get",
+                return_value=["DNS:*.affected.example"],
+            ),
+        ):
+            self.assertFalse(self.renewalinfo._force_name_matches(certificate))
+        self.renewalinfo._force_names = ("*.affected.example",)
+        with (
+            patch(
+                "acme2certifier.acme_srv.renewalinfo.cert_cn_get",
+                return_value="www.affected.example",
+            ),
+            patch(
+                "acme2certifier.acme_srv.renewalinfo.cert_san_get",
+                return_value=[],
+            ),
+        ):
+            self.assertTrue(self.renewalinfo._force_name_matches(certificate))
+
+    def test_082_force_file_overrides_eab_false(self):
+        self.renewalinfo.config.renewal_force = False
+        self.renewalinfo.config.renewalthreshold_pctg = 90.0
+        self.renewalinfo.config.renewal_window_duration = None
+        self._enable_eab({"kid-1": {"renewalinfo": {"renewal_force": False}}})
+        self._write_force_file("serials:\n  - 'serial=5AF3'\n")
+        cert = self._issued_cert()
+        cert["serial"] = "5af3"
+        self.renewalinfo._lookup_certificate_by_renewalinfo = MagicMock(
+            return_value=cert
+        )
+        with patch(
+            "acme2certifier.acme_srv.renewalinfo.uts_now", return_value=1_000_000
+        ):
+            result = self.renewalinfo._get_renewalinfo_data("certid")
+        expire = 1_000_000 + 86400
+        start = expire - (365 * 86400)
+        self.assertEqual(result["suggestedWindow"]["start"], uts_to_date_utc(start))
+        self.assertFalse(self.renewalinfo.config.renewal_force)
+        self.assertTrue(self.renewalinfo._effective_config.renewal_force)
+
+    def test_083_bad_force_file_keeps_previous_snapshot(self):
+        path = self._write_force_file("serials:\n  - abcd\n")
+        self.renewalinfo._refresh_force_rules()
+        self.assertEqual(self.renewalinfo._force_serials, frozenset({"abcd"}))
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write("- not-a-mapping\n")
+        self._bump_mtime(path)
+        self.renewalinfo._refresh_force_rules()
+        self.assertEqual(self.renewalinfo._force_serials, frozenset({"abcd"}))
+        self.mock_logger.error.assert_any_call(
+            "Failed to load renewal_force_file %s: %s", path, unittest.mock.ANY
+        )
+
+    def test_084_empty_name_list_does_not_parse_certificate(self):
+        self.renewalinfo.config.renewal_force = False
+        self._write_force_file("serials:\n  - abcd\nnames: []\n")
+        cert = self._issued_cert()
+        cert["serial"] = "ffff"
+        cert["cert_raw"] = "pem"
+        with patch(
+            "acme2certifier.acme_srv.renewalinfo.cert_cn_get"
+        ) as common_name:
+            self.renewalinfo._apply_force_file(
+                self.renewalinfo.config, cert, "certid"
+            )
+            common_name.assert_not_called()
+        self.assertFalse(self.renewalinfo.config.renewal_force)
+
+    def test_085_force_file_replaces_upstream_window(self):
+        self.renewalinfo.config.renewal_force = False
+        self.renewalinfo.config.renewalinfo_lookup = True
+        self.renewalinfo.config.acme_url = "https://acme.example.com"
+        self._write_force_file("names:\n  - lego.acme\n")
+        cert = self._issued_cert()
+        cert["cert_raw"] = "pem"
+        self.renewalinfo._lookup_certificate_by_renewalinfo = MagicMock(
+            return_value=cert
+        )
+        upstream = {
+            "suggestedWindow": {"start": "upstream", "end": "upstream"},
+            "explanationURL": "https://example.invalid/why",
+        }
+        mock_cahandler_instance = MagicMock()
+        mock_cahandler_instance.lookup_renewalinfo.return_value = (200, upstream)
+        mock_cahandler_class = MagicMock()
+        mock_cahandler_class.return_value.__enter__.return_value = (
+            mock_cahandler_instance
+        )
+        mock_cahandler_class.return_value.__exit__.return_value = None
+        self.renewalinfo.cahandler = mock_cahandler_class
+        with (
+            patch(
+                "acme2certifier.acme_srv.renewalinfo.string_sanitize",
+                return_value="foo",
+            ),
+            patch(
+                "acme2certifier.acme_srv.renewalinfo.uts_now", return_value=1_000_000
+            ),
+            patch(
+                "acme2certifier.acme_srv.renewalinfo.cert_cn_get",
+                return_value="lego.acme",
+            ),
+            patch(
+                "acme2certifier.acme_srv.renewalinfo.cert_san_get",
+                return_value=[],
+            ),
+        ):
+            result = self.renewalinfo.get("/acme/renewal-info/foo")
+        expire = 1_000_000 + 86400
+        start = expire - (365 * 86400)
+        self.assertEqual(result["code"], 200)
+        self.assertEqual(
+            result["data"]["suggestedWindow"]["start"], uts_to_date_utc(start)
+        )
+        self.assertEqual(
+            result["data"]["explanationURL"], "https://example.invalid/why"
+        )
+        self.assertEqual(upstream["suggestedWindow"]["start"], "upstream")
+        self.assertFalse(self.renewalinfo.config.renewal_force)
+
+    def test_086_url_serial_used_when_row_serial_empty(self):
+        self.renewalinfo.config.renewal_force = False
+        self.renewalinfo.config.renewal_window_duration = None
+        renewalinfo_string = "o7HC1OX2BxgpOktcbX6PkBEiM0Q.ewAADk0fJjMDAA"
+        self._write_force_file("serials:\n  - 7b00000e4d1f26330300\n")
+        cert = self._issued_cert()
+        self.renewalinfo._lookup_certificate_by_renewalinfo = MagicMock(
+            return_value=cert
+        )
+        with patch(
+            "acme2certifier.acme_srv.renewalinfo.uts_now", return_value=1_000_000
+        ):
+            result = self.renewalinfo._get_renewalinfo_data(renewalinfo_string)
+        expire = 1_000_000 + 86400
+        start = expire - (365 * 86400)
+        self.assertEqual(result["suggestedWindow"]["start"], uts_to_date_utc(start))
+        self.assertTrue(self.renewalinfo._effective_config.renewal_force)
 
 
 if __name__ == "__main__":

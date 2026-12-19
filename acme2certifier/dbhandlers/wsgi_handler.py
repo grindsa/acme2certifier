@@ -1493,7 +1493,8 @@ class DBstore(object):
                             orders.profile as order__profile,
                             orders.cahandler as order__cahandler,
                             orders.status_id as order__status_id,
-                            account.name as order__account__name
+                            account.name as order__account__name,
+                            account.eab_kid as order__account__eab_kid
                             from certificate
                             INNER JOIN orders on orders.id = certificate.order_id
                             INNER JOIN account on account.id = orders.account_id
