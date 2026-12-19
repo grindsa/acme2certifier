@@ -3397,7 +3397,8 @@ class TestChallenge(unittest.TestCase):
             args=(challenge_name, payload),
         )
         mock_thread.start.assert_called_once()
-        mock_thread.join.assert_called_once_with(timeout=30)
+        # the configured validation_timeout plus VALIDATION_JOIN_GRACE
+        mock_thread.join.assert_called_once_with(timeout=31)
 
         # Verify logging
         self.assertTrue(
@@ -3475,7 +3476,7 @@ class TestChallenge(unittest.TestCase):
             args=(challenge_name, payload),
         )
         mock_thread.start.assert_called_once()
-        mock_thread.join.assert_called_once_with(timeout=15)
+        mock_thread.join.assert_called_once_with(timeout=16)
 
     @patch("acme2certifier.acme_srv.challenge.ThreadWithReturnValue")
     def test_168_start_async_validation_complex_payload(self, mock_thread_class):
@@ -3530,7 +3531,7 @@ class TestChallenge(unittest.TestCase):
                 self.challenge._start_async_validation(challenge_name, payload)
 
                 # Verify correct timeout is used
-                mock_thread.join.assert_called_once_with(timeout=timeout)
+                mock_thread.join.assert_called_once_with(timeout=timeout + 1)
 
     @patch("acme2certifier.acme_srv.challenge.ThreadWithReturnValue")
     def test_170_start_async_validation_thread_target_arguments(
@@ -3697,7 +3698,7 @@ class TestChallenge(unittest.TestCase):
         with self.assertLogs("test_a2c", level="WARNING") as lcm:
             self.challenge._start_async_validation("slow_chal", {})
 
-        mock_thread.join.assert_called_once_with(timeout=7)
+        mock_thread.join.assert_called_once_with(timeout=8)
         self.assertIn(
             "WARNING:test_a2c:Challenge validation still processing after timeout: "
             "challenge=slow_chal timeout=7 (marking invalid)",

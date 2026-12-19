@@ -61,7 +61,7 @@ class TestAcmeSrvCoverageEdges(unittest.TestCase):
             "acme.example.com",
         )
 
-    @patch("acme2certifier.acme_srv.helpers.network.requests.get")
+    @patch("acme2certifier.acme_srv.helpers.network.requests.Session.get")
     def test_004_url_get_dns_pinned_invalid_ip_then_non_200_and_path_normalization(
         self, mock_get: Mock
     ) -> None:
@@ -92,7 +92,7 @@ class TestAcmeSrvCoverageEdges(unittest.TestCase):
         self.assertEqual(mock_get.call_args.args[0], "http://203.0.113.10/token-path")
         self.assertEqual(mock_get.call_args.kwargs["headers"]["Host"], "example.org")
 
-    @patch("acme2certifier.acme_srv.helpers.network.requests.get")
+    @patch("acme2certifier.acme_srv.helpers.network.requests.Session.get")
     def test_005_url_get_dns_pinned_read_timeout_returns_last_error(
         self, mock_get: Mock
     ) -> None:
@@ -105,7 +105,7 @@ class TestAcmeSrvCoverageEdges(unittest.TestCase):
         self.assertEqual(code, 500)
         self.assertIn("Read timeout", str(error))
 
-    @patch("acme2certifier.acme_srv.helpers.network.requests.get")
+    @patch("acme2certifier.acme_srv.helpers.network.requests.Session.get")
     def test_006_url_get_dns_pinned_connection_and_generic_exception_paths(
         self, mock_get: Mock
     ) -> None:
