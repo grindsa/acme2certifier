@@ -803,6 +803,76 @@ class TestMsWcceRequest(unittest.TestCase):
             any("no CA certificates could be extracted" in msg for msg in lcm.output)
         )
 
+    def test_043_certtransblob_marshalling(self):
+        """CERTTRANSBLOB packs bytes at once, with the result of impacket's PBYTE"""
+        import random
+        from impacket.dcerpc.v5.dtypes import PBYTE, ULONG
+        from impacket.dcerpc.v5.ndr import NDRCALL, NDRSTRUCT, NDRUniConformantArray
+        from acme2certifier.cahandlers.ms_icpr.request import CERTTRANSBLOB
+
+        class GenericBlob(NDRSTRUCT):
+            structure = (("cb", ULONG), ("pb", PBYTE))
+
+        class GenericCall(NDRCALL):
+            structure = (("first", GenericBlob), ("second", GenericBlob))
+
+        class Call(NDRCALL):
+            structure = (("first", CERTTRANSBLOB), ("second", CERTTRANSBLOB))
+
+        for ndr64 in (False, True):
+            for size in (0, 1, 2, 3, 4, 5, 1000, 1001):
+                data = bytes(i % 251 for i in range(size))
+                # every pointer draws a random referent id when it is created
+                random.seed(size)
+                generic = GenericCall(isNDR64=ndr64)
+                for name in ("first", "second"):
+                    blob = GenericBlob(isNDR64=ndr64)
+                    blob["cb"] = size
+                    blob["pb"] = data
+                    generic[name] = blob
+                expected = generic.getData()
+
+                random.seed(size)
+                call = Call(isNDR64=ndr64)
+                for name in ("first", "second"):
+                    blob = CERTTRANSBLOB(isNDR64=ndr64)
+                    blob["cb"] = size
+                    blob["pb"] = data
+                    call[name] = blob
+                # impacket's own pack() handles one byte per iteration
+                with patch.object(NDRUniConformantArray, "pack") as mock_pack:
+                    self.assertEqual(expected, call.getData())
+                mock_pack.assert_not_called()
+
+    def test_044_certtransblob_unmarshalling(self):
+        """CERTTRANSBLOB of a parsed response keeps its values and packs again"""
+        from acme2certifier.cahandlers.ms_icpr.request import (
+            CertServerRequestResponse,
+            _blob_bytes,
+            _certtransblob,
+        )
+
+        response = CertServerRequestResponse()
+        response["pdwRequestId"] = 11
+        response["pdwDisposition"] = 3
+        response["pctbCert"] = _certtransblob(b"")
+        response["pctbEncodedCert"] = _certtransblob(b"DER-CERT")
+        response["pctbDispositionMessage"] = _certtransblob(
+            "Issued".encode("utf-16le")
+        )
+        data = response.getData()
+
+        parsed = CertServerRequestResponse(data)
+        self.assertEqual(11, parsed["pdwRequestId"])
+        self.assertEqual(3, parsed["pdwDisposition"])
+        self.assertEqual(b"", _blob_bytes(parsed["pctbCert"]))
+        self.assertEqual(b"DER-CERT", _blob_bytes(parsed["pctbEncodedCert"]))
+        self.assertEqual(
+            "Issued", _blob_bytes(parsed["pctbDispositionMessage"]).decode("utf-16le")
+        )
+        # after parsing, the array is a list with one bytes object per byte
+        self.assertEqual(data, parsed.getData())
+
 
 if __name__ == "__main__":
 
