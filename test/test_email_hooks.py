@@ -1487,6 +1487,11 @@ class TestHooks(unittest.TestCase):
 
         self.assertIn("email already sent", "\n".join(cm.output))
 
+    def test_074_clean_san_ipv6(self):
+        """_clean_san keeps every group of an IPv6 SAN address"""
+        result = self.hooks._clean_san(["IP:fdca:10::40"])
+        self.assertEqual(result, "fdca:10::40")
+
 
 if __name__ == "__main__":
     unittest.main()
