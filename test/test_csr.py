@@ -615,3 +615,42 @@ def test_668_csr_subject_cn_only_drops_ou_and_extra_cn() -> None:
         )
         == []
     )
+
+
+def _csr_b64(key: Any) -> str:
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+
+    csr_obj = (
+        x509.CertificateSigningRequestBuilder()
+        .subject_name(
+            x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "a.example")])
+        )
+        .sign(key, hashes.SHA256())
+    )
+    return base64.b64encode(csr_obj.public_bytes(serialization.Encoding.DER)).decode()
+
+
+def test_669_warn_p256_csr_public_key(logger: logging.Logger) -> None:
+    """Warn only when the CSR public key is P-256."""
+    from cryptography.hazmat.primitives.asymmetric import ec, rsa
+
+    from acme2certifier.acme_srv.helpers.csr import warn_p256_csr_public_key
+
+    p256 = _csr_b64(ec.generate_private_key(ec.SECP256R1()))
+    with patch.object(logger, "warning") as mock_warning:
+        warn_p256_csr_public_key(logger, p256, "order1")
+    mock_warning.assert_called_once_with("CSR public key is P-256 order=%s", "order1")
+
+    for key in (
+        ec.generate_private_key(ec.SECP384R1()),
+        ec.generate_private_key(ec.SECP256K1()),
+        rsa.generate_private_key(public_exponent=65537, key_size=2048),
+    ):
+        with patch.object(logger, "warning") as mock_warning:
+            warn_p256_csr_public_key(logger, _csr_b64(key), "order1")
+        mock_warning.assert_not_called()
+
+    with patch.object(logger, "warning") as mock_warning:
+        warn_p256_csr_public_key(logger, "not-a-csr", "order1")
+    mock_warning.assert_not_called()
