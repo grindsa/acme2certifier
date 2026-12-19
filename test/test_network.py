@@ -3032,3 +3032,229 @@ def test_271_http01_single_get_leaves_redirect_body_unread(
     req.close()
 
 
+def test_272_http01_capped_reader_limits_wire_bytes() -> None:
+    """No more than HTTP01_MAX_WIRE_BYTES are taken from the peer of one reply"""
+    import http.client
+    import io
+
+    from acme2certifier.acme_srv.helpers.network import (
+        HTTP01_MAX_RESPONSE_BYTES,
+        HTTP01_MAX_WIRE_BYTES,
+        _Http01CappedReader,
+    )
+
+    # the largest permitted body must fit together with ordinary headers
+    assert HTTP01_MAX_WIRE_BYTES >= HTTP01_MAX_RESPONSE_BYTES + 32 * 1024
+
+    data = b"x" * (HTTP01_MAX_WIRE_BYTES + 1)
+    # exactly the limit passes through unchanged
+    raw = io.BytesIO(data[:-1])
+    reader = io.BufferedReader(_Http01CappedReader(raw, HTTP01_MAX_WIRE_BYTES))
+    assert data[:-1] == reader.read()
+    assert b"" == reader.read()
+    reader.close()
+    assert raw.closed
+
+    # a single byte beyond the limit fails, whichever read call is used
+    for read in (
+        lambda fp: fp.read(),
+        lambda fp: fp.read(len(data)),
+        lambda fp: fp.readline(),
+        lambda fp: [fp.read1(4096) for _ in range(len(data) // 4096 + 1)],
+    ):
+        reader = io.BufferedReader(
+            _Http01CappedReader(io.BytesIO(data), HTTP01_MAX_WIRE_BYTES)
+        )
+        with pytest.raises(http.client.HTTPException) as err:
+            read(reader)
+        assert f"exceeds {HTTP01_MAX_WIRE_BYTES} bytes" in str(err.value)
+
+    with open(__file__, "rb") as this_file:
+        assert this_file.fileno() == _Http01CappedReader(this_file, 1).fileno()
+
+
+def test_273_http01_deadline_response_caps_wire_bytes() -> None:
+    """Deadline adapters install a response class that enforces the wire cap"""
+    import socket
+    import threading
+    import time
+    import warnings
+
+    from urllib3.connection import HTTPConnection
+
+    from acme2certifier.acme_srv.helpers.network import (
+        HTTP01_MAX_WIRE_BYTES,
+        _HostHeaderSSLAdapter,
+        _Http01DeadlineAdapter,
+        _Http01Session,
+    )
+
+    deadline = time.monotonic() + 5
+    adapters = (
+        _Http01DeadlineAdapter(deadline),
+        _HostHeaderSSLAdapter(deadline),
+    )
+    request = requests.Request("GET", "http://192.0.2.1/tok").prepare()
+    for adapter in adapters:
+        pool = adapter.get_connection_with_tls_context(request, False)
+        response_cls = pool.ConnectionCls.response_class
+        assert issubclass(pool.ConnectionCls, HTTPConnection)
+        assert response_cls is not HTTPConnection.response_class
+        cached = adapter.get_connection_with_tls_context(request, False)
+        assert cached.ConnectionCls is pool.ConnectionCls
+
+        def _serve(payload: bytes) -> Any:
+            left, right = socket.socketpair()
+
+            def _send() -> None:
+                try:
+                    right.sendall(payload)
+                finally:
+                    right.close()
+
+            thread = threading.Thread(target=_send, daemon=True)
+            thread.start()
+            return left, thread
+
+        left, thread = _serve(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+        try:
+            resp = response_cls(left, method="GET")
+            resp.begin()
+            assert b"ok" == resp.read()
+            resp.close()
+        finally:
+            left.close()
+            thread.join(5)
+
+        left, thread = _serve(
+            b"HTTP/1.1 200 OK\r\nX: "
+            + b"a" * (HTTP01_MAX_WIRE_BYTES + 1)
+            + b"\r\n\r\n"
+        )
+        try:
+            resp = response_cls(left, method="GET")
+            with pytest.raises(Exception) as err:
+                resp.begin()
+            assert f"exceeds {HTTP01_MAX_WIRE_BYTES} bytes" in str(err.value)
+            resp.close()
+        finally:
+            left.close()
+            thread.join(5)
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            old_pool = adapter.get_connection("http://192.0.2.1/tok", {})
+        assert old_pool.ConnectionCls.response_class is not HTTPConnection.response_class
+        assert hasattr(old_pool.ConnectionCls, "http01_deadline")
+
+    with _Http01Session() as session:
+        assert session.get_redirect_target(Mock(is_redirect=True)) is None
+
+    with requests.Session() as session:
+        pool = session.get_adapter(request.url).get_connection_with_tls_context(
+            request, False
+        )
+        assert pool.ConnectionCls.response_class is HTTPConnection.response_class
+
+
+
+def _http01_serve_once(reply: bytes) -> Any:
+    """Answer one HTTP request on a loopback port with *reply*."""
+    import socket
+    import threading
+
+    listener = socket.create_server(("127.0.0.1", 0))
+
+    def _answer() -> None:
+        conn, _addr = listener.accept()
+        with listener, conn:
+            conn.recv(65536)
+            try:
+                conn.sendall(reply)
+            except OSError:
+                # the client hung up before it had read everything
+                pass
+
+    thread = threading.Thread(target=_answer, daemon=True)
+    thread.start()
+    return listener.getsockname()[1], thread
+
+
+def test_274_http01_single_get_caps_header_section(logger: logging.Logger) -> None:
+    """A reply with an oversized header section is not parsed at all"""
+    from http.cookiejar import CookieJar
+
+    from acme2certifier.acme_srv.helpers.network import (
+        HTTP01_MAX_WIRE_BYTES,
+        _http01_read_body_capped,
+        _http01_single_get,
+    )
+
+    def _get(reply: bytes) -> Any:
+        port, thread = _http01_serve_once(reply)
+        result = _http01_single_get(
+            logger,
+            f"http://127.0.0.1:{port}/tok",
+            {"Host": "example.com", "Connection": "close"},
+            verify=False,
+            timeout=5,
+            proxies={},
+        )
+        thread.join(5)
+        return result
+
+    # well-formed replies of ordinary size still validate
+    for reply in (
+        b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\ntoken.thumb",
+        b"HTTP/1.1 200 OK\r\n\r\ntoken.thumb",
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+        b"5\r\ntoken\r\n6\r\n.thumb\r\n0\r\n\r\n",
+        b"HTTP/1.1 200 OK\r\nX: " + b"a" * 32768 + b"\r\n\r\ntoken.thumb",
+    ):
+        req, status, err = _get(reply)
+        assert err is None
+        assert 200 == status
+        assert ("token.thumb", None) == _http01_read_body_capped(logger, req)
+
+    # 6.4 MB of headers in 98 lines, which http.client lets through; the bare
+    # CRs make the header parser turn each line into 3400 cookies
+    cookies = b"\r".join(b"Set-Cookie:%06d=" % number for number in range(3400))
+    header_lines = (cookies + b"\r\n") * 98
+    assert len(header_lines) > 90 * HTTP01_MAX_WIRE_BYTES
+    with patch.object(CookieJar, "extract_cookies") as mock_extract:
+        req, status, err = _get(
+            b"HTTP/1.1 200 OK\r\n" + header_lines + b"\r\ntoken.thumb"
+        )
+    assert req is None
+    assert 500 == status
+    assert err is not None
+    mock_extract.assert_not_called()
+
+    # chunk framing and trailers are counted like the body itself
+    req, status, err = _get(
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+        b"5\r\ntoken\r\n0\r\n" + b"Trailer: x\r\n" * 8192 + b"\r\n"
+    )
+    assert err is None
+    body, err = _http01_read_body_capped(logger, req)
+    assert body is None
+    assert "HTTP-01 response read failed" in err
+    assert f"exceeds {HTTP01_MAX_WIRE_BYTES} bytes" in err
+
+    # chunk size -1 must not read the rest of the connection in one piece
+    req, status, err = _get(
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+        b"-1\r\n" + b"A" * (HTTP01_MAX_WIRE_BYTES + 1024)
+    )
+    if req is None:
+        assert 500 == status
+        assert err is not None
+        assert f"exceeds {HTTP01_MAX_WIRE_BYTES} bytes" in err or "Connection" in err
+    else:
+        body, err = _http01_read_body_capped(logger, req)
+        assert body is None
+        assert err is not None
+        assert f"exceeds {HTTP01_MAX_WIRE_BYTES} bytes" in err
+
+
+

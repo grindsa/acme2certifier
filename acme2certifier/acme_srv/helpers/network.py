@@ -33,6 +33,11 @@ _HTTP01_VALIDATION_TIMED_OUT = "HTTP-01 validation timed out"
 # HTTP-01 key authorization is ~80–100 bytes; keep a small hard cap against
 # oversize / gzip-bomb responses (M9).
 HTTP01_MAX_RESPONSE_BYTES = 10 * 1024
+# Upper bound for one complete HTTP-01 reply as it arrives on the connection:
+# status line, headers, chunk framing, body and trailers. The body cap above is
+# checked only after http.client and requests have read and parsed the whole
+# header section (and looked through it for cookies).
+HTTP01_MAX_WIRE_BYTES = 64 * 1024
 
 
 def _caaidentities_parse(logger: logging.Logger, value: str) -> List[str]:
@@ -847,6 +852,46 @@ class _Http01DeadlineReader(io.RawIOBase):
         super().close()
 
 
+class _Http01CappedReader(io.RawIOBase):
+    """Raw reader of one HTTP-01 reply which raises beyond *limit* bytes."""
+
+    def __init__(self, raw_fp: Any, limit: int) -> None:
+        super().__init__()
+        self._raw_fp = raw_fp
+        self._limit = limit
+        self._left = limit
+
+    def readable(self) -> bool:
+        """The stream can be read (io.BufferedReader requires it)."""
+        return True
+
+    def fileno(self) -> int:
+        """File descriptor of the underlying connection."""
+        return self._raw_fp.fileno()
+
+    def readinto(self, buffer: Any) -> Optional[int]:
+        """Do a single read on the connection and account for its bytes."""
+        # readinto1: take what is there; do not wait until the buffer is full
+        readinto1 = getattr(self._raw_fp, "readinto1", None)
+        if readinto1 is not None:
+            count = readinto1(buffer)
+        else:
+            count = self._raw_fp.readinto(buffer)
+        self._left -= count or 0
+        if self._left < 0:
+            raise http.client.HTTPException(
+                f"HTTP-01 reply exceeds {self._limit} bytes"
+            )
+        return count
+
+    def close(self) -> None:
+        """Close the file object of the connection together with the reader."""
+        try:
+            self._raw_fp.close()
+        finally:
+            super().close()
+
+
 def _http01_deadline_connection_cls(base: Any, deadline: float) -> Any:
     """Derive a urllib3 connection class whose responses are read until *deadline*."""
 
@@ -854,7 +899,10 @@ def _http01_deadline_connection_cls(base: Any, deadline: float) -> Any:
         def __init__(self, sock: Any, *args: Any, **kwargs: Any) -> None:
             super().__init__(sock, *args, **kwargs)
             self.fp = io.BufferedReader(
-                _Http01DeadlineReader(sock, self.fp.detach(), deadline)
+                _Http01CappedReader(
+                    _Http01DeadlineReader(sock, self.fp.detach(), deadline),
+                    HTTP01_MAX_WIRE_BYTES,
+                )
             )
 
     class _Http01DeadlineConnection(base):
@@ -941,6 +989,7 @@ def _http01_single_get(
     """One HTTP GET with redirects disabled. Returns (response, status, error).
 
     Uses ``stream=True`` so the caller can enforce ``HTTP01_MAX_RESPONSE_BYTES``.
+    The session takes no more than ``HTTP01_MAX_WIRE_BYTES`` of the reply.
     No read of the response (headers or streamed body) goes past *deadline*,
     a ``time.monotonic()`` value; without one it is *timeout* seconds from now.
     """
