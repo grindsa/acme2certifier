@@ -914,6 +914,20 @@ class _HostHeaderSSLAdapter(_Http01DeadlineAdapter):
         return super().send(request, **kwargs)
 
 
+class _Http01Session(requests.Session):
+    """Session that leaves the body of a redirect response on the socket.
+
+    ``allow_redirects=False`` and ``stream=True`` are not enough: to fill in
+    ``Response.next`` requests still reads, and transparently decompresses, the
+    whole body of a redirect response. Announcing no redirect target skips that
+    step; ``Response.is_redirect`` and the ``Location`` header stay as they are.
+    """
+
+    def get_redirect_target(self, resp: Any) -> Optional[str]:
+        """Always None: the caller validates and follows redirects on its own."""
+        return None
+
+
 def _http01_single_get(
     logger: logging.Logger,
     connect_url: str,
@@ -934,7 +948,7 @@ def _http01_single_get(
     if deadline is None:
         deadline = time.monotonic() + timeout
     is_https = connect_url.lower().startswith("https:")
-    session = requests.Session()
+    session = _Http01Session()
     try:
         if is_https and _http01_sni_hostname(headers.get("Host", "")):
             # Pin to IP in the URL while presenting the logical name via SNI.
