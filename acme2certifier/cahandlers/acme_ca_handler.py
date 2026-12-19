@@ -5,7 +5,6 @@ from __future__ import print_function
 
 # pylint: disable= e0401, w0105, w0212
 import json
-import textwrap
 import os
 from typing import Any, Dict, Optional, Tuple
 import requests
@@ -26,6 +25,7 @@ from acme2certifier.acme_srv.helper import (
     b64_url_encode,
     b64_url_recode,
     b64_url_decode,
+    b64_wrap,
     cert_pem2der,
     client_parameter_validate,
     config_eab_profile_load,
@@ -1192,7 +1192,7 @@ class CAhandler(object):
         # pylint: disable=R0915
         self.logger.debug("CAhandler.enroll()")
 
-        csr_pem = f"-----BEGIN CERTIFICATE REQUEST-----\n{textwrap.fill(str(b64_url_recode(self.logger, csr)), 64)}\n-----END CERTIFICATE REQUEST-----\n".encode(
+        csr_pem = f"-----BEGIN CERTIFICATE REQUEST-----\n{b64_wrap(str(b64_url_recode(self.logger, csr)))}\n-----END CERTIFICATE REQUEST-----\n".encode(
             "utf-8"
         )  # noqa
 

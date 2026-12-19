@@ -606,7 +606,7 @@ class TestACMEHandler(unittest.TestCase):
 
     @patch("acme2certifier.cahandlers.mscertsrv_ca_handler.CAhandler._pkcs7_to_pem")
     @patch("acme2certifier.cahandlers.mscertsrv_ca_handler.convert_byte_to_string")
-    @patch("textwrap.fill")
+    @patch("acme2certifier.cahandlers.mscertsrv_ca_handler.b64_wrap")
     @patch(
         "acme2certifier.cahandlers.mscertsrv_ca_handler.CAhandler._check_credentials"
     )
@@ -633,7 +633,7 @@ class TestACMEHandler(unittest.TestCase):
 
     @patch("acme2certifier.cahandlers.mscertsrv_ca_handler.CAhandler._pkcs7_to_pem")
     @patch("acme2certifier.cahandlers.mscertsrv_ca_handler.convert_byte_to_string")
-    @patch("textwrap.fill")
+    @patch("acme2certifier.cahandlers.mscertsrv_ca_handler.b64_wrap")
     @patch(
         "acme2certifier.cahandlers.mscertsrv_ca_handler.CAhandler._check_credentials"
     )
@@ -665,7 +665,7 @@ class TestACMEHandler(unittest.TestCase):
 
     @patch("acme2certifier.cahandlers.mscertsrv_ca_handler.CAhandler._pkcs7_to_pem")
     @patch("acme2certifier.cahandlers.mscertsrv_ca_handler.convert_byte_to_string")
-    @patch("textwrap.fill")
+    @patch("acme2certifier.cahandlers.mscertsrv_ca_handler.b64_wrap")
     @patch(
         "acme2certifier.cahandlers.mscertsrv_ca_handler.CAhandler._check_credentials"
     )
@@ -700,7 +700,7 @@ class TestACMEHandler(unittest.TestCase):
     )
     @patch("acme2certifier.cahandlers.mscertsrv_ca_handler.CAhandler._pkcs7_to_pem")
     @patch("acme2certifier.cahandlers.mscertsrv_ca_handler.convert_byte_to_string")
-    @patch("textwrap.fill")
+    @patch("acme2certifier.cahandlers.mscertsrv_ca_handler.b64_wrap")
     @patch(
         "acme2certifier.cahandlers.mscertsrv_ca_handler.CAhandler._check_credentials"
     )
@@ -734,7 +734,7 @@ class TestACMEHandler(unittest.TestCase):
     )
     @patch("acme2certifier.cahandlers.mscertsrv_ca_handler.CAhandler._pkcs7_to_pem")
     @patch("acme2certifier.cahandlers.mscertsrv_ca_handler.convert_byte_to_string")
-    @patch("textwrap.fill")
+    @patch("acme2certifier.cahandlers.mscertsrv_ca_handler.b64_wrap")
     @patch(
         "acme2certifier.cahandlers.mscertsrv_ca_handler.CAhandler._check_credentials"
     )
@@ -827,7 +827,7 @@ class TestACMEHandler(unittest.TestCase):
     )
     @patch("acme2certifier.cahandlers.mscertsrv_ca_handler.CAhandler._pkcs7_to_pem")
     @patch("acme2certifier.cahandlers.mscertsrv_ca_handler.convert_byte_to_string")
-    @patch("textwrap.fill")
+    @patch("acme2certifier.cahandlers.mscertsrv_ca_handler.b64_wrap")
     @patch(
         "acme2certifier.cahandlers.mscertsrv_ca_handler.CAhandler._check_credentials"
     )
@@ -858,7 +858,7 @@ class TestACMEHandler(unittest.TestCase):
 
     @patch("acme2certifier.cahandlers.mscertsrv_ca_handler.CAhandler._pkcs7_to_pem")
     @patch("acme2certifier.cahandlers.mscertsrv_ca_handler.convert_byte_to_string")
-    @patch("textwrap.fill")
+    @patch("acme2certifier.cahandlers.mscertsrv_ca_handler.b64_wrap")
     @patch(
         "acme2certifier.cahandlers.mscertsrv_ca_handler.CAhandler._check_credentials"
     )
@@ -900,7 +900,7 @@ class TestACMEHandler(unittest.TestCase):
 
     @patch("acme2certifier.cahandlers.mscertsrv_ca_handler.CAhandler._pkcs7_to_pem")
     @patch("acme2certifier.cahandlers.mscertsrv_ca_handler.convert_byte_to_string")
-    @patch("textwrap.fill")
+    @patch("acme2certifier.cahandlers.mscertsrv_ca_handler.b64_wrap")
     @patch(
         "acme2certifier.cahandlers.mscertsrv_ca_handler.CAhandler._check_credentials"
     )

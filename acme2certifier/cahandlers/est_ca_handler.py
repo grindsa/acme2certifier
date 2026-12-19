@@ -2,7 +2,6 @@
 """ca handler for generic EST server"""
 
 from __future__ import print_function
-import textwrap
 from typing import Any, List, Tuple, Dict
 import requests
 from requests.auth import HTTPBasicAuth
@@ -18,6 +17,7 @@ from acme2certifier.acme_srv.helper import (
     load_config,
     b64_decode,
     b64_url_recode,
+    b64_wrap,
     convert_byte_to_string,
     convert_string_to_byte,
     config_proxy_load,
@@ -327,7 +327,7 @@ class CAhandler(object):
         cert_raw = None
 
         # recode csr
-        csr = textwrap.fill(b64_url_recode(self.logger, csr), 64) + "\n"
+        csr = b64_wrap(b64_url_recode(self.logger, csr)) + "\n"
 
         if self.est_host:
             error, ca_pem = self._cacerts_get()

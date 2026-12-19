@@ -3,7 +3,6 @@
 
 from __future__ import print_function
 import os
-import textwrap
 import json
 import tempfile
 import importlib
@@ -20,6 +19,7 @@ from acme2certifier.cahandlers.certsrv import (
 )
 from acme2certifier.acme_srv.helper import (
     b64_url_recode,
+    b64_wrap,
     config_allowed_templates_load,
     config_eab_profile_load,
     config_enroll_config_log_load,
@@ -532,7 +532,7 @@ class CAhandler(KerberosAuthMixin):
     def _csr_process(self, ca_server, csr: str) -> Tuple[str, str, str]:
 
         # recode csr
-        csr = textwrap.fill(b64_url_recode(self.logger, csr), 64) + "\n"
+        csr = b64_wrap(b64_url_recode(self.logger, csr)) + "\n"
         error = None
 
         # get ca_chain
