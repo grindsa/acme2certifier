@@ -1047,3 +1047,15 @@ class TestCsr:
         assert "ok.example" == csr_cn_get(logger, csr)
         with pytest.raises(Exception):
             csr_unbound_content_get(logger, csr)
+
+    @patch("acme2certifier.acme_srv.helpers.csr.csr_san_get")
+    @patch("acme2certifier.acme_srv.helpers.csr.csr_cn_get")
+    def test_059_csr_cn_lookup_ipv6_san(
+        self, mock_cnget: MagicMock, mock_san_get: MagicMock, logger: logging.Logger
+    ) -> None:
+        """csr_cn_lookup returns an IPv6 first SAN without cutting it short"""
+        mock_cnget.return_value = None
+        mock_san_get.return_value = ["IP:fdca:10::40", "DNS:san2"]
+        assert "fdca:10::40" == csr_cn_lookup(logger, "csr")
+        mock_san_get.return_value = ["IP:::1"]
+        assert "::1" == csr_cn_lookup(logger, "csr")

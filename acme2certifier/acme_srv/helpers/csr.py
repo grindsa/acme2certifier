@@ -471,7 +471,7 @@ def csr_cn_lookup(logger: logging.Logger, csr: str) -> str:
         if san_list and len(san_list) > 0:
             for san in san_list:
                 try:
-                    csr_cn = san.split(":")[1]
+                    csr_cn = san.split(":", 1)[1]
                     break
                 except Exception as err:
                     logger.error("SAN split failed: %s", err)

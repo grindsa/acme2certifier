@@ -1565,6 +1565,32 @@ class TestCsrBinding:
             csr = _build_csr_b64(cn="192.0.2.10", extra_sans=ip_san)
             assert certificate._validate_csr_against_order("cert1", csr) is True
 
+    @pytest.mark.parametrize("address", ["2001:db8:10::40", "::1", "192.0.2.10"])
+    def test_065_cn_lookup_matches_bound_ip_san(self, certificate, address) -> None:
+        """With no CN in the CSR, the CN lookup yields the IP SAN bound at finalize."""
+        import ipaddress
+
+        from acme2certifier.acme_srv.helpers.csr import (
+            csr_bound_names_get,
+            csr_cn_lookup,
+        )
+
+        csr = _build_csr_b64(
+            extra_sans=[x509.IPAddress(ipaddress.ip_address(address))],
+        )
+        identifiers = _identifiers_json(("ip", address))
+        with patch.object(
+            certificate,
+            "_get_certificate_info",
+            return_value={"order": "order1"},
+        ):
+            certificate.repository.order_lookup.return_value = {
+                "identifiers": identifiers,
+            }
+            assert certificate._validate_csr_against_order("cert1", csr) is True
+        assert csr_cn_lookup(certificate.logger, csr) == address
+        assert csr_bound_names_get(certificate.logger, csr) == {("ip", address)}
+
 
 class TestClientHeaderParameterGate:
     """Client-selected CA template/profile via header_info without allowlist."""

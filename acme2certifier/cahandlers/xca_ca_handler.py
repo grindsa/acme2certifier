@@ -1469,7 +1469,7 @@ class CAhandler:
                     request_name,
                 ) = san_list[
                     0
-                ].split(":")
+                ].split(":", 1)
             except (AttributeError, IndexError, ValueError):
                 self.logger.error(
                     "Failed to split SAN from CSR subjectAltName: %s", san_list

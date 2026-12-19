@@ -4268,6 +4268,14 @@ class TestACMEHandler(unittest.TestCase):
             lcm.output,
         )
 
+    @patch("acme2certifier.cahandlers.xca_ca_handler.csr_san_get")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.csr_cn_get")
+    def test_274_requestname_get_ipv6_san(self, mock_cn, mock_san):
+        """CAhandler._requestname_get no cn, first san is an ipv6 address"""
+        mock_cn.return_value = None
+        mock_san.return_value = ["IP:fdca:10::40"]
+        self.assertEqual("fdca:10::40", self.cahandler._requestname_get("csr"))
+
 
 if __name__ == "__main__":
 

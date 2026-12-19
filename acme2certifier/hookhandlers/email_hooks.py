@@ -466,7 +466,7 @@ class Hooks:
             return "unknown"
 
         # Format: DNS:a.example.com
-        cleaned = san_entry.split(":")[1].strip()
+        cleaned = san_entry.split(":", 1)[1].strip()
         self.logger.debug(f"Cleaned SAN: {san_entry} -> {cleaned}")
         result = cleaned
 
