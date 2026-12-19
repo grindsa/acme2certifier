@@ -15,6 +15,7 @@ from .helpers.encoding import (
     b64_url_encode,
     b64_url_recode,
     b64_url_decode,
+    b64_wrap,
     build_pem_file,
     convert_byte_to_string,
     convert_string_to_byte,

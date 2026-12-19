@@ -2,7 +2,6 @@
 """ca handler for Insta Certifier via REST-API class"""
 
 from __future__ import print_function
-import textwrap
 import math
 import time
 from typing import Any, List, Tuple, Dict, Optional
@@ -14,6 +13,7 @@ from requests.auth import HTTPBasicAuth
 from acme2certifier.acme_srv.helper import (
     b64_decode,
     b64_encode,
+    b64_wrap,
     cert_pem2der,
     cert_serial_get,
     config_eab_profile_load,
@@ -646,7 +646,7 @@ class CAhandler(object):
         if pem_list:
             pem_file = ""
             for cert in pem_list:
-                pem_file = f"{pem_file}-----BEGIN CERTIFICATE-----\n{textwrap.fill(cert, 64)}\n-----END CERTIFICATE-----\n"
+                pem_file = f"{pem_file}-----BEGIN CERTIFICATE-----\n{b64_wrap(cert)}\n-----END CERTIFICATE-----\n"
         else:
             pem_file = None
 
