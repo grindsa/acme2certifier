@@ -983,6 +983,24 @@ class TestDjangoHandler(unittest.TestCase):
         self.assertEqual(2, row.status_id)
         self.assertEqual("kept", row.token)
 
+    def test_051_close_thread_connections(self) -> None:
+        """close_thread_connections() closes the connection a thread opened"""
+        import threading
+        from django.db import connection
+
+        result: dict[str, bool] = {}
+
+        def _worker() -> None:
+            connection.ensure_connection()
+            result["opened"] = connection.connection is not None
+            dh_mod.close_thread_connections()
+            result["closed"] = connection.connection is None
+
+        worker = threading.Thread(target=_worker)
+        worker.start()
+        worker.join()
+        self.assertEqual({"opened": True, "closed": True}, result)
+
 
 class TestDjangoHandlerInitializeReload(unittest.TestCase):
     """cover initialize monkey_patches import for Django < 4 via reload"""

@@ -84,3 +84,9 @@ def test_006_load_db_handler_module_import_failure(
 def test_007_active_db_handler_label(db_handler_mod: object) -> None:
     label = db_handler_mod.active_db_handler_label()
     assert label in ("wsgi", "django") or isinstance(label, str)
+
+
+def test_008_close_thread_connections_reexported(db_handler_mod: object) -> None:
+    """Handlers without per-thread connections (wsgi) get a no-op."""
+    assert callable(db_handler_mod.close_thread_connections)
+    assert db_handler_mod.close_thread_connections() is None
