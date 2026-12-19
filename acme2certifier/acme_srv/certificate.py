@@ -1112,6 +1112,10 @@ class Certificate(object):
                     identifier_status = self._validate_identifiers_against_sans(
                         identifiers, san_list
                     )
+                    # subset is fine, yet the subject CN has to be proven like a SAN
+                    identifier_status.append(
+                        self._csr_names_in_order(identifiers, csr)
+                    )
             except Exception as err_:
                 identifier_status = []
                 self.logger.warning(
@@ -1688,6 +1692,26 @@ class Certificate(object):
             bound_names - order_set,
         )
         return [False]
+
+    def _csr_names_in_order(
+        self, identifiers: List[Dict[str, str]], csr: str
+    ) -> bool:
+        """Legacy mode: no CSR name (SAN, subject CN) outside the order identifiers."""
+        self.logger.debug("Certificate._csr_names_in_order()")
+        bound_names = csr_bound_names_get(
+            self.logger,
+            csr,
+            email_identifier_rewrite=self.config.email_identifier_rewrite,
+        )
+        unbound_names = bound_names - self._order_identifier_set(identifiers)
+        if unbound_names:
+            self.logger.warning(
+                "CSR/order identifier mismatch: bound_only=%s", unbound_names
+            )
+
+        result = not unbound_names
+        self.logger.debug("Certificate._csr_names_in_order() ended with %s", result)
+        return result
 
     def _split_san_entry(self, san: str) -> Tuple[Optional[str], Optional[str]]:
         """Split ``TYPE:value`` SAN; return (None, None) on parse failure."""

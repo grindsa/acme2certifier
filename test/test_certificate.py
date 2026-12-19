@@ -3600,7 +3600,7 @@ class TestCertificate(unittest.TestCase):
         )
 
     def test_231_load_and_validate_identifiers_sans_non_strict(self):
-        """Non-strict path uses csr_san_get"""
+        """Non-strict path uses csr_san_get and checks the CSR names one-way"""
         self.cert.config.tnauthlist_support = False
         self.cert.config.csr_binding_strict = False
         with (
@@ -3620,6 +3620,10 @@ class TestCertificate(unittest.TestCase):
                 "acme2certifier.acme_srv.certificate.csr_unbound_content_get",
                 return_value=[],
             ),
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_bound_names_get",
+                return_value={("dns", "foo.example.com")},
+            ) as mock_bound,
             patch.object(self.cert, "_csr_extensions_unreadable", return_value=False),
             patch.object(
                 self.cert, "_validate_identifiers_against_sans", return_value=[True]
@@ -3628,8 +3632,9 @@ class TestCertificate(unittest.TestCase):
             result = self.cert._load_and_validate_identifiers(
                 {"identifiers": '[{"type":"dns","value":"foo.example.com"}]'}, "csr"
             )
-        self.assertEqual(result, [True])
+        self.assertEqual(result, [True, True])
         mock_san.assert_called_once()
+        mock_bound.assert_called_once()
         mock_validate.assert_called_once()
 
     def test_232_order_identifier_set_skips_incomplete(self):
@@ -4642,6 +4647,28 @@ class TestCertificate(unittest.TestCase):
             return_value=[],
         ):
             self.assertFalse(self.cert._csr_content_unbound("csr"))
+
+    def test_287_csr_names_in_order(self):
+        """_csr_names_in_order: a CSR name outside the order is reported"""
+        identifiers = [
+            {"type": "dns", "value": "foo.example.com"},
+            {"type": "dns", "value": "bar.example.com"},
+        ]
+        with patch(
+            "acme2certifier.acme_srv.certificate.csr_bound_names_get",
+            return_value={("dns", "foo.example.com")},
+        ):
+            self.assertTrue(self.cert._csr_names_in_order(identifiers, "csr"))
+        with patch(
+            "acme2certifier.acme_srv.certificate.csr_bound_names_get",
+            return_value={("dns", "foo.example.com"), ("dns", "cn.example.com")},
+        ):
+            with self.assertLogs("test_a2c", level="WARNING") as lcm:
+                self.assertFalse(self.cert._csr_names_in_order(identifiers, "csr"))
+        self.assertIn(
+            "WARNING:test_a2c:CSR/order identifier mismatch: bound_only={('dns', 'cn.example.com')}",
+            lcm.output,
+        )
 
 
 if __name__ == "__main__":
