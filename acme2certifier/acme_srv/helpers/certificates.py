@@ -385,6 +385,37 @@ def cert_extensions_get(logger: logging.Logger, certificate: str, recode: bool =
     return extension_list
 
 
+# id-pe-TNAuthList (RFC 8226)
+_CERT_TNAUTHLIST_EXTENSION_OID = x509.ObjectIdentifier("1.3.6.1.5.5.7.1.26")
+
+
+def cert_tnauthlist_extension_get(
+    logger: logging.Logger, certificate: str, recode: bool = True
+) -> Optional[str]:
+    """Base64 value of the TNAuthList extension, or None if the certificate has none.
+
+    Matching a TNAuthList identifier against every extension would let a SAN
+    or keyUsage blob stand in for the telephone-number authorization list.
+    Raises when the certificate cannot be parsed.
+    """
+    logger.debug("Helper.cert_tnauthlist_extension_get()")
+
+    cert = cert_load(logger, certificate, recode=recode)
+    try:
+        extension = cert.extensions.get_extension_for_oid(
+            _CERT_TNAUTHLIST_EXTENSION_OID
+        )
+    except x509.ExtensionNotFound:
+        logger.debug("Helper.cert_tnauthlist_extension_get() ended with: None")
+        return None
+
+    value = convert_byte_to_string(
+        base64.b64encode(extension.value.public_bytes())
+    )
+    logger.debug("Helper.cert_tnauthlist_extension_get() ended with: %s", value)
+    return value
+
+
 def cert_acme_tls_alpn_extension_ok(
     logger: logging.Logger,
     certificate: str,

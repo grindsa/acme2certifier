@@ -3882,6 +3882,48 @@ class TestChallenge(unittest.TestCase):
             lcm.output,
         )
 
+    def test_185_perform_source_address_validation_refuses_tnauthlist(self):
+        """Address-check must not resolve a TNAuthList value as a host name."""
+        self.challenge.config.forward_address_check = True
+        info = self.ChallengeInfo(
+            "c1",
+            "tkauth-01",
+            "tok",
+            "pending",
+            "authz",
+            "tnauthlist",
+            "wkst0042",
+            "url",
+        )
+        self.challenge.repository.get_challenge_by_name.return_value = info
+        self.challenge.validator_registry.is_supported.return_value = True
+        with self.assertLogs("test_a2c", level="WARNING") as lcm:
+            result = self.challenge._perform_source_address_validation("c1")
+        self.assertEqual(result[0], False)
+        self.assertEqual(result[1], True)
+        self.challenge.validator_registry.validate_challenge.assert_not_called()
+        self.assertTrue(
+            any(
+                "Source address validation refused for c1:" in line
+                for line in lcm.output
+            )
+        )
+
+    def test_186_perform_source_address_validation_passes_ip_type(self):
+        """Address-check uses the real identifier type for IP authorizations."""
+        self.challenge.config.forward_address_check = True
+        info = self.ChallengeInfo(
+            "c1", "http-01", "tok", "pending", "authz", "ip", "192.0.2.10", "url"
+        )
+        self.challenge.repository.get_challenge_by_name.return_value = info
+        self.challenge.validator_registry.is_supported.return_value = True
+        mock_result = Mock(success=True, invalid=False)
+        self.challenge.validator_registry.validate_challenge.return_value = mock_result
+        result = self.challenge._perform_source_address_validation("c1")
+        self.assertEqual(result, (True, False, None))
+        context = self.challenge.validator_registry.validate_challenge.call_args[0][1]
+        self.assertEqual(context.authorization_type, "ip")
+
 
 if __name__ == "__main__":
     unittest.main()

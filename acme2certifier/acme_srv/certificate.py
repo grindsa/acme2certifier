@@ -13,8 +13,8 @@ from acme2certifier.acme_srv.helper import (
     cert_aki_get,
     cert_cn_get,
     cert_dates_get,
-    cert_extensions_get,
     cert_san_get,
+    cert_tnauthlist_extension_get,
     cert_bound_names_get,
     cert_serial_get,
     certid_asn1_get,
@@ -23,6 +23,7 @@ from acme2certifier.acme_srv.helper import (
     csr_san_get,
     csr_bound_names_get,
     csr_extensions_get,
+    csr_tnauthlist_extension_get,
     csr_extra_cn_get,
     csr_subject_email_get,
     csr_unbound_content_get,
@@ -426,9 +427,10 @@ class Certificate(object):
     def _validate_authorization_tnauthlist(
         self, identifier_dic: Dict[str, str], certificate: str
     ) -> List[str]:
-        """Match order identifiers against TNAuthList certificate extensions."""
+        """Match order identifiers against the TNAuthList certificate extension."""
         try:
-            tnauthlist = cert_extensions_get(self.logger, certificate)
+            tnauth_value = cert_tnauthlist_extension_get(self.logger, certificate)
+            tnauthlist = [tnauth_value] if tnauth_value else []
             return self._validate_identifiers_against_tnauthlist(
                 identifier_dic, tnauthlist
             )
@@ -523,6 +525,13 @@ class Certificate(object):
             identifier_status = self._validate_authorization_tnauthlist(
                 identifier_dic, certificate
             )
+            name_identifiers = self._name_identifiers(identifiers)
+            if name_identifiers:
+                identifier_status.extend(
+                    self._validate_authorization_sans(
+                        name_identifiers, certificate
+                    )
+                )
         else:
             identifier_status = self._validate_authorization_sans(
                 identifiers, certificate
@@ -1085,11 +1094,16 @@ class Certificate(object):
         ):
             identifier_status = [False]
         elif self.config.tnauthlist_support and tnauthlist_identifer_in:
-            # get list of certextensions in base64 format
             try:
-                tnauthlist = csr_extensions_get(self.logger, csr)
+                tnauth_value = csr_tnauthlist_extension_get(self.logger, csr)
+                tnauthlist = [tnauth_value] if tnauth_value else []
                 identifier_status = self._validate_identifiers_against_tnauthlist(
                     identifier_dic, tnauthlist
+                )
+                identifier_status.extend(
+                    self._validate_csr_name_binding(
+                        self._name_identifiers(identifiers), csr
+                    )
                 )
             except Exception as err_:
                 identifier_status = []
@@ -1648,6 +1662,65 @@ class Certificate(object):
         self.logger.debug("Certificate._check_identifier_match(%s)", san_is_in)
         return san_is_in
 
+    def _name_identifiers(
+        self, identifiers: List[Dict[str, str]]
+    ) -> List[Dict[str, str]]:
+        """Order identifiers that bind CSR or certificate names."""
+        return [
+            identifier
+            for identifier in identifiers
+            if identifier.get("type", "").lower() in ("dns", "ip", "email")
+        ]
+
+    def _validate_csr_name_binding(
+        self, identifiers: List[Dict[str, str]], csr: str
+    ) -> List[bool]:
+        """Bind CSR names to order identifiers.
+
+        A TNAuthList-only order has no name identifiers. Such a CSR may carry
+        names only when those names are also identifiers of the order, so any
+        bound name fails this check.
+        """
+        self.logger.debug("Certificate._validate_csr_name_binding()")
+
+        if not identifiers:
+            bound_names = csr_bound_names_get(
+                self.logger,
+                csr,
+                email_identifier_rewrite=self.config.email_identifier_rewrite,
+            )
+            if bound_names:
+                self.logger.warning(
+                    "CSR names are not covered by the TNAuthList order: %s",
+                    bound_names,
+                )
+                result = [False]
+            else:
+                result = [True]
+            self.logger.debug(
+                "Certificate._validate_csr_name_binding() ended with %s", result
+            )
+            return result
+
+        if self.config.csr_binding_strict:
+            bound_names = csr_bound_names_get(
+                self.logger,
+                csr,
+                email_identifier_rewrite=self.config.email_identifier_rewrite,
+            )
+            result = self._validate_identifiers_against_sans(
+                identifiers, [], bound_names=bound_names
+            )
+        else:
+            san_list = csr_san_get(self.logger, csr)
+            result = self._validate_identifiers_against_sans(identifiers, san_list)
+            result.append(self._csr_names_in_order(identifiers, csr))
+
+        self.logger.debug(
+            "Certificate._validate_csr_name_binding() ended with %s", result
+        )
+        return result
+
     def _order_identifier_set(
         self, identifiers: List[Dict[str, str]]
     ) -> Set[Tuple[str, str]]:
@@ -1801,9 +1874,14 @@ class Certificate(object):
             identifier_status.append(False)
         elif identifiers and tnauthlist:
             for identifier in identifiers:
+                identifier_type = identifier.get("type", "").lower()
+                if identifier_type in ("dns", "ip", "email"):
+                    continue
                 identifier_status.append(
                     self._check_tnauth_identifier_match(identifier, tnauthlist)
                 )
+            if not identifier_status:
+                identifier_status.append(False)
         else:
             identifier_status.append(False)
 
