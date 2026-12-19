@@ -30,7 +30,7 @@ def initialize():  # nopep8
 
 DJANGO_VERSION = initialize()
 from django.conf import settings  # nopep8
-from django.db import transaction  # nopep8
+from django.db import connections, transaction  # nopep8
 from django.db.models import QuerySet  # nopep8
 from acme2certifier.django_app.models import (
     Account,
@@ -47,6 +47,16 @@ from acme2certifier.django_app.models import (
 
 if DJANGO_VERSION < 4:  # pragma: no cover
     import acme2certifier.acme_srv.monkey_patches  # nopep8 lgtm [py/unused-import]
+
+
+def close_thread_connections() -> None:
+    """close every database connection owned by the calling thread
+
+    Django only cleans up after the thread which serves a request, once the
+    response is out. Threads acme2certifier starts on its own have to call this
+    before they finish; otherwise the connection lingers until the garbage
+    collector gets to it."""
+    connections.close_all()
 
 
 class DBstore(object):
