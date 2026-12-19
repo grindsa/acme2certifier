@@ -1587,6 +1587,13 @@ class Order(object):
             )
             return 400, self.error_msg_dic["badcsr"], "csr is missing in payload", None
 
+        if not isinstance(payload["csr"], str):
+            self.logger.warning(
+                "Order finalize failed: csr is not a string order=%s",
+                order_name,
+            )
+            return 400, self.error_msg_dic["badcsr"], "csr is not a string", None
+
         try:
             claimed = self.repository.order_update_if_status(
                 order_name, "processing", "ready"
@@ -1760,6 +1767,12 @@ class Order(object):
             certificate_name = certificate.store_csr(order_name, csr, header_info)
             if not certificate_name:
                 # store_csr() hands back no name for a CSR it refused
+                try:
+                    self.repository.order_update(
+                        {"name": order_name, "status": "invalid"}
+                    )
+                except OrderDatabaseError:
+                    pass
                 return (
                     400,
                     self.error_msg_dic["badcsr"],

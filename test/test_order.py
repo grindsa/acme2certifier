@@ -4298,6 +4298,41 @@ class TestOrderClass(unittest.TestCase):
             self.assertIsNone(self.order._warn_p256_account_key("account"))
         mock_warn.assert_not_called()
 
+    def test_249_enroll_certificate_for_order_csr_failure_invalidates_order(
+        self,
+    ) -> None:
+        """store_csr() failure means no enrollment, so the order gets invalidated."""
+        cert_mock = MagicMock()
+        cert_mock.store_csr.return_value = ""
+        with patch("acme2certifier.acme_srv.order.Certificate") as cert_class:
+            cert_class.return_value.__enter__.return_value = cert_mock
+            result = self.order._enroll_certificate_for_order("order1", "csr", None)
+        self.assertEqual(
+            result,
+            (400, self.order.error_msg_dic["badcsr"], "CSR validation failed"),
+        )
+        cert_mock.enroll_and_store.assert_not_called()
+        self.order.repository.order_update.assert_called_once_with(
+            {"name": "order1", "status": "invalid"}
+        )
+
+    def test_250_finalize_order_ready_csr_not_a_string(self) -> None:
+        """A non-string csr is refused while the order is still ready."""
+        self.order.repository.order_lookup.return_value = {"status": "ready"}
+        self.order.repository.order_update_if_status = MagicMock()
+        with self.assertLogs("test_a2c", level="WARNING") as log_cm:
+            result = self.order._finalize_order("ordername", {"csr": 123}, None)
+        self.assertEqual(
+            result,
+            (400, "urn:ietf:params:acme:error:badCSR", "csr is not a string", None),
+        )
+        self.order.repository.order_update_if_status.assert_not_called()
+        self.order.repository.order_update.assert_not_called()
+        self.assertIn(
+            "WARNING:test_a2c:Order finalize failed: csr is not a string order=ordername",
+            log_cm.output,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
