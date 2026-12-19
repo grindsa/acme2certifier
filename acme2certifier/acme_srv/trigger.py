@@ -175,7 +175,18 @@ class Trigger(object):
             for cert in cert_list:
                 # extract public key from certificate and compare it with pub from cert
                 if "csr" in cert and cert["csr"]:
-                    csr_pubkey = csr_pubkey_get(self.logger, cert["csr"])
+                    try:
+                        csr_pubkey = csr_pubkey_get(self.logger, cert["csr"])
+                    except Exception as err_:
+                        # a csr whose public key is unreadable can never be the one
+                        # we look for; skip it so it does not stop the other orders
+                        self.logger.warning(
+                            "Skipping certificate %s (order=%s): public key of csr cannot be read: %s",
+                            cert.get("name"),
+                            cert.get("order__name"),
+                            err_,
+                        )
+                        continue
                     if csr_pubkey == cert_pubkey:
                         result_list.append(
                             {

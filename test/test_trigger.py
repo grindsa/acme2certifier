@@ -1424,6 +1424,92 @@ class TestACMEHandler(unittest.TestCase):
         ):
             self.assertIsNone(self.trigger._eab_processing_csr("pem"))
 
+    @patch("importlib.import_module")
+    @patch("acme2certifier.acme_srv.trigger.csr_pubkey_get")
+    @patch("acme2certifier.acme_srv.certificate.Certificate.certlist_search")
+    @patch("acme2certifier.acme_srv.trigger.cert_pubkey_get")
+    def test_072_trigger__certname_lookup(
+        self, mock_cert_pub, mock_search_list, mock_csr_pub, mock_import
+    ) -> None:
+        """trigger._certname_lookup() skips a csr whose public key cannot be read"""
+        mock_cert_pub.return_value = "foo"
+        mock_csr_pub.side_effect = [Exception("Unknown key type"), "foo"]
+        mock_search_list.return_value = [
+            {"csr": "badcsr", "name": "bad_name", "order__name": "bad_order"},
+            {"csr": "csr", "name": "cert_name", "order__name": "order_name"},
+        ]
+        mock_import.return_value = importlib.import_module(
+            "acme2certifier.share.skeletons.ca_handler.skeleton_ca_handler"
+        )
+        with self.assertLogs("test_a2c", level="WARNING") as lcm:
+            self.assertEqual(
+                [
+                    {
+                        "cert_name": "cert_name",
+                        "order_name": "order_name",
+                        "csr": "csr",
+                    }
+                ],
+                self.trigger._certname_lookup("cert_pem"),
+            )
+        self.assertIn(
+            "WARNING:test_a2c:Skipping certificate bad_name (order=bad_order): public key of csr cannot be read: Unknown key type",
+            lcm.output,
+        )
+
+    @patch("importlib.import_module")
+    @patch("acme2certifier.acme_srv.certificate.Certificate.certlist_search")
+    @patch("acme2certifier.acme_srv.trigger.cert_pubkey_get")
+    def test_073_trigger__certname_lookup(
+        self, mock_cert_pub, mock_search_list, mock_import
+    ) -> None:
+        """trigger._certname_lookup() skips a genuine csr carrying an unknown key type"""
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from acme2certifier.acme_srv.helper import b64_encode, csr_pubkey_get
+
+        key = ec.generate_private_key(ec.SECP256R1())
+        csr_der = (
+            x509.CertificateSigningRequestBuilder()
+            .subject_name(x509.Name([]))
+            .sign(key, hashes.SHA256())
+            .public_bytes(serialization.Encoding.DER)
+        )
+        csr = b64_encode(self.logger, csr_der)
+        # same request, key algorithm id-ecPublicKey (1.2.840.10045.2.1)
+        # swapped for the unassigned 1.2.840.10045.2.9
+        badcsr = b64_encode(
+            self.logger,
+            csr_der.replace(
+                bytes.fromhex("06072a8648ce3d0201"),
+                bytes.fromhex("06072a8648ce3d0209"),
+            ),
+        )
+        mock_cert_pub.return_value = csr_pubkey_get(self.logger, csr)
+        mock_search_list.return_value = [
+            {"csr": badcsr, "name": "bad_name", "order__name": "bad_order"},
+            {"csr": csr, "name": "cert_name", "order__name": "order_name"},
+        ]
+        mock_import.return_value = importlib.import_module(
+            "acme2certifier.share.skeletons.ca_handler.skeleton_ca_handler"
+        )
+        with self.assertLogs("test_a2c", level="WARNING") as lcm:
+            self.assertEqual(
+                [
+                    {
+                        "cert_name": "cert_name",
+                        "order_name": "order_name",
+                        "csr": csr,
+                    }
+                ],
+                self.trigger._certname_lookup("cert_pem"),
+            )
+        self.assertIn(
+            "WARNING:test_a2c:Skipping certificate bad_name (order=bad_order): public key of csr cannot be read: Unknown key type: 1.2.840.10045.2.9",
+            lcm.output,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
