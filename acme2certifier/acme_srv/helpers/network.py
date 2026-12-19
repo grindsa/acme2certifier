@@ -2,6 +2,8 @@
 """Network utilities for acme2certifier"""
 
 import html
+import http.client
+import io
 import ipaddress
 import socket
 import ssl
@@ -811,7 +813,84 @@ def _http01_sni_hostname(host_header: str) -> Optional[str]:
         return host or None
 
 
-class _HostHeaderSSLAdapter(HTTPAdapter):
+class _Http01DeadlineReader(io.RawIOBase):
+    """Raw socket reader that gives up at the HTTP-01 wall-clock deadline.
+
+    requests/urllib3 apply ``timeout`` to each socket read on its own, so a
+    peer trickling one byte per read never runs into it. Here every read is
+    allowed only the time left until *deadline*, and none starts after it.
+    """
+
+    def __init__(self, sock: Any, raw: Any, deadline: float) -> None:
+        super().__init__()
+        self._sock = sock
+        self._raw = raw
+        self._deadline = deadline
+
+    def readable(self) -> bool:
+        return True
+
+    def fileno(self) -> int:
+        return self._raw.fileno()
+
+    def readinto(self, buffer: Any) -> Optional[int]:
+        remaining = _http01_remaining_timeout(self._deadline)
+        if remaining is None:
+            raise socket.timeout(_HTTP01_VALIDATION_TIMED_OUT)
+        timeout = self._sock.gettimeout()
+        if timeout is None or timeout > remaining:
+            self._sock.settimeout(remaining)
+        return self._raw.readinto(buffer)
+
+    def close(self) -> None:
+        self._raw.close()
+        super().close()
+
+
+def _http01_deadline_connection_cls(base: Any, deadline: float) -> Any:
+    """Derive a urllib3 connection class whose responses are read until *deadline*."""
+
+    class _Http01DeadlineResponse(http.client.HTTPResponse):
+        def __init__(self, sock: Any, *args: Any, **kwargs: Any) -> None:
+            super().__init__(sock, *args, **kwargs)
+            self.fp = io.BufferedReader(
+                _Http01DeadlineReader(sock, self.fp.detach(), deadline)
+            )
+
+    class _Http01DeadlineConnection(base):
+        http01_deadline = deadline
+        response_class = _Http01DeadlineResponse
+
+    return _Http01DeadlineConnection
+
+
+class _Http01DeadlineAdapter(HTTPAdapter):
+    """Adapter limiting header and body reads to a monotonic *deadline*."""
+
+    def __init__(self, deadline: Optional[float] = None, **kwargs: Any) -> None:
+        self._http01_deadline = deadline
+        super().__init__(**kwargs)
+
+    def _http01_deadline_apply(self, pool: Any) -> Any:
+        if self._http01_deadline is not None and not hasattr(
+            pool.ConnectionCls, "http01_deadline"
+        ):
+            pool.ConnectionCls = _http01_deadline_connection_cls(
+                pool.ConnectionCls, self._http01_deadline
+            )
+        return pool
+
+    def get_connection_with_tls_context(self, *args: Any, **kwargs: Any) -> Any:
+        return self._http01_deadline_apply(
+            super().get_connection_with_tls_context(*args, **kwargs)
+        )
+
+    def get_connection(self, *args: Any, **kwargs: Any) -> Any:
+        # older requests (before 2.32) selects the connection pool through this hook
+        return self._http01_deadline_apply(super().get_connection(*args, **kwargs))
+
+
+class _HostHeaderSSLAdapter(_Http01DeadlineAdapter):
     """HTTPS adapter: dial by IP but use Host header for SNI / cert hostname.
 
     Plain ``requests.get('https://<ip>', headers={'Host': name})`` sends SNI as
@@ -843,39 +922,35 @@ def _http01_single_get(
     verify: bool,
     timeout: float,
     proxies: Dict[str, str],
+    deadline: Optional[float] = None,
 ) -> Tuple[Optional[Any], int, Optional[str]]:
     """One HTTP GET with redirects disabled. Returns (response, status, error).
 
     Uses ``stream=True`` so the caller can enforce ``HTTP01_MAX_RESPONSE_BYTES``.
+    No read of the response (headers or streamed body) goes past *deadline*,
+    a ``time.monotonic()`` value; without one it is *timeout* seconds from now.
     """
     logger.debug("Helper._http01_single_get(%s)", connect_url)
-    use_host_sni = connect_url.lower().startswith("https:") and bool(
-        _http01_sni_hostname(headers.get("Host", ""))
-    )
+    if deadline is None:
+        deadline = time.monotonic() + timeout
+    is_https = connect_url.lower().startswith("https:")
+    session = requests.Session()
     try:
-        if use_host_sni:
+        if is_https and _http01_sni_hostname(headers.get("Host", "")):
             # Pin to IP in the URL while presenting the logical name via SNI.
-            session = requests.Session()
-            session.mount("https://", _HostHeaderSSLAdapter())
-            req = session.get(
-                connect_url,
-                verify=verify,
-                timeout=timeout,
-                headers=headers,
-                proxies=proxies,
-                allow_redirects=False,
-                stream=True,
-            )
+            adapter = _HostHeaderSSLAdapter(deadline)
         else:
-            req = requests.get(
-                connect_url,
-                verify=verify,
-                timeout=timeout,
-                headers=headers,
-                proxies=proxies,
-                allow_redirects=False,
-                stream=True,
-            )
+            adapter = _Http01DeadlineAdapter(deadline)
+        session.mount("https://" if is_https else "http://", adapter)
+        req = session.get(
+            connect_url,
+            verify=verify,
+            timeout=timeout,
+            headers=headers,
+            proxies=proxies,
+            allow_redirects=False,
+            stream=True,
+        )
         return req, req.status_code, None
     except requests.exceptions.ReadTimeout:
         error_msg = f"Could not fetch URL: {connect_url} - Read timeout."
@@ -889,6 +964,8 @@ def _http01_single_get(
         error_msg = f"Could not fetch URL: {connect_url}: {err}"
         logger.error(error_msg)
         return None, 500, error_msg
+    finally:
+        session.close()
 
 
 _HTTP01_GET_ENDED = "Helper._url_get_http01() ended: %s"
@@ -937,6 +1014,7 @@ def _http01_fetch_via_pins(
             verify=verify,
             timeout=min(timeout, remaining),
             proxies={},
+            deadline=deadline,
         )
         if req is not None:
             logger.debug(
@@ -980,6 +1058,7 @@ def _http01_fetch_via_hostname(
             verify=verify,
             timeout=min(timeout, remaining),
             proxies=proxies,
+            deadline=deadline,
         )
     finally:
         if use_custom_dns:

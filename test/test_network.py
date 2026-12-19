@@ -2040,7 +2040,7 @@ def _http01_mock_response(
     return resp
 
 
-@patch("acme2certifier.acme_srv.helpers.network.requests.get")
+@patch("acme2certifier.acme_srv.helpers.network.requests.Session.get")
 def test_236_url_get_dns_pinned_success(
     mock_get: MagicMock, logger: logging.Logger
 ) -> None:
@@ -2068,7 +2068,7 @@ def test_236_url_get_dns_pinned_success(
     assert kwargs["stream"] is True
 
 
-@patch("acme2certifier.acme_srv.helpers.network.requests.get")
+@patch("acme2certifier.acme_srv.helpers.network.requests.Session.get")
 def test_237_url_get_dns_pinned_ipv6_host_and_peer(
     mock_get: MagicMock, logger: logging.Logger
 ) -> None:
@@ -2150,9 +2150,7 @@ def test_240_http01_redirect_target_validate_allows_ip_when_enabled(
 
 @patch("acme2certifier.acme_srv.helpers.network.fqdn_resolve")
 @patch("acme2certifier.acme_srv.helpers.network.requests.Session")
-@patch("acme2certifier.acme_srv.helpers.network.requests.get")
 def test_241_url_get_dns_pinned_follows_https_redirect(
-    mock_get: MagicMock,
     mock_session_cls: MagicMock,
     mock_resolve: MagicMock,
     logger: logging.Logger,
@@ -2161,6 +2159,7 @@ def test_241_url_get_dns_pinned_follows_https_redirect(
     from acme2certifier.acme_srv.helpers.network import (
         url_get_dns_pinned,
         _HostHeaderSSLAdapter,
+        _Http01DeadlineAdapter,
     )
 
     mock_resolve.return_value = (["1.1.1.1"], False, None)
@@ -2172,9 +2171,8 @@ def test_241_url_get_dns_pinned_follows_https_redirect(
         headers={"Location": "https://challenge.example.com/tok"},
     )
     final = _http01_mock_response(body=b"token.thumb")
-    mock_get.return_value = redirect
     session = Mock()
-    session.get.return_value = final
+    session.get.side_effect = [redirect, final]
     mock_session_cls.return_value = session
 
     result, status, err = url_get_dns_pinned(
@@ -2190,21 +2188,27 @@ def test_241_url_get_dns_pinned_follows_https_redirect(
     assert "token.thumb" == result
     assert 200 == status
     assert err is None
-    assert 1 == mock_get.call_count
-    assert mock_get.call_args.args[0] == "http://8.8.8.8/tok"
-    assert mock_get.call_args.kwargs["allow_redirects"] is False
-    assert mock_get.call_args.kwargs["stream"] is True
+    assert 2 == session.get.call_count
+    first_get = session.get.call_args_list[0]
+    assert first_get.args[0] == "http://8.8.8.8/tok"
+    assert first_get.kwargs["allow_redirects"] is False
+    assert first_get.kwargs["stream"] is True
     redirect.close.assert_called()
-    session.mount.assert_called_once()
+    assert 2 == session.mount.call_count
+    first_mount = session.mount.call_args_list[0]
+    assert first_mount.args[0] == "http://"
+    assert isinstance(first_mount.args[1], _Http01DeadlineAdapter)
+    assert not isinstance(first_mount.args[1], _HostHeaderSSLAdapter)
     assert session.mount.call_args.args[0] == "https://"
     assert isinstance(session.mount.call_args.args[1], _HostHeaderSSLAdapter)
+    assert 2 == session.close.call_count
     assert session.get.call_args.args[0] == "https://1.1.1.1/tok"
     assert session.get.call_args.kwargs["headers"]["Host"] == "challenge.example.com"
     assert session.get.call_args.kwargs["allow_redirects"] is False
     assert session.get.call_args.kwargs["stream"] is True
 
 
-@patch("acme2certifier.acme_srv.helpers.network.requests.get")
+@patch("acme2certifier.acme_srv.helpers.network.requests.Session.get")
 def test_242_url_get_dns_pinned_rejects_metadata_redirect(
     mock_get: MagicMock, logger: logging.Logger
 ) -> None:
@@ -2239,9 +2243,7 @@ def test_242_url_get_dns_pinned_rejects_metadata_redirect(
 
 @patch("acme2certifier.acme_srv.helpers.network.fqdn_resolve")
 @patch("acme2certifier.acme_srv.helpers.network.requests.Session")
-@patch("acme2certifier.acme_srv.helpers.network.requests.get")
 def test_243_url_get_dns_pinned_enforces_max_redirects(
-    mock_get: MagicMock,
     mock_session_cls: MagicMock,
     mock_resolve: MagicMock,
     logger: logging.Logger,
@@ -2260,9 +2262,9 @@ def test_243_url_get_dns_pinned_enforces_max_redirects(
             headers={"Location": location},
         )
 
-    mock_get.return_value = _redirect_resp("https://a.example.com/1")
     session = Mock()
     session.get.side_effect = [
+        _redirect_resp("https://a.example.com/1"),
         _redirect_resp("https://b.example.com/2"),
         _redirect_resp("https://c.example.com/3"),
     ]
@@ -2279,8 +2281,7 @@ def test_243_url_get_dns_pinned_enforces_max_redirects(
     assert result is None
     assert 500 == status
     assert "redirect limit exceeded" in err
-    assert 1 == mock_get.call_count
-    assert 2 == session.get.call_count
+    assert 3 == session.get.call_count
 
 
 def test_244_http01_sni_hostname_from_host_header() -> None:
@@ -2344,7 +2345,7 @@ def test_247_http01_redirect_dns_failure(
     assert "NXDOMAIN" in err
 
 
-@patch("acme2certifier.acme_srv.helpers.network.requests.get")
+@patch("acme2certifier.acme_srv.helpers.network.requests.Session.get")
 def test_248_url_get_http01_restrict_redirects_proxy_and_query(
     mock_get: MagicMock, logger: logging.Logger
 ) -> None:
@@ -2384,7 +2385,7 @@ def test_248_url_get_http01_restrict_redirects_proxy_and_query(
     assert mock_get.call_args.args[0] == "http://8.8.8.8/tok?x=1"
 
 
-@patch("acme2certifier.acme_srv.helpers.network.requests.get")
+@patch("acme2certifier.acme_srv.helpers.network.requests.Session.get")
 def test_249_url_get_dns_pinned_missing_location_and_hostname(
     mock_get: MagicMock, logger: logging.Logger
 ) -> None:
@@ -2463,9 +2464,10 @@ def test_250_http01_fetch_via_hostname_custom_dns_and_failure(
     assert status == 200
     assert err is None
     assert _dns_connect_tls.use_custom_dns is False
+    assert mock_single.call_args.kwargs["deadline"] == deadline
 
 
-@patch("acme2certifier.acme_srv.helpers.network.requests.get")
+@patch("acme2certifier.acme_srv.helpers.network.requests.Session.get")
 def test_251_http01_rejects_oversized_body(
     mock_get: MagicMock, logger: logging.Logger
 ) -> None:
@@ -2489,7 +2491,7 @@ def test_251_http01_rejects_oversized_body(
     assert f"exceeds {HTTP01_MAX_RESPONSE_BYTES} bytes" in err
 
 
-@patch("acme2certifier.acme_srv.helpers.network.requests.get")
+@patch("acme2certifier.acme_srv.helpers.network.requests.Session.get")
 def test_252_http01_rejects_content_length_over_cap(
     mock_get: MagicMock, logger: logging.Logger
 ) -> None:
@@ -2517,7 +2519,7 @@ def test_252_http01_rejects_content_length_over_cap(
     resp.iter_content.assert_not_called()
 
 
-@patch("acme2certifier.acme_srv.helpers.network.requests.get")
+@patch("acme2certifier.acme_srv.helpers.network.requests.Session.get")
 def test_253_http01_rejects_compressed_encoding(
     mock_get: MagicMock, logger: logging.Logger
 ) -> None:
@@ -2541,7 +2543,7 @@ def test_253_http01_rejects_compressed_encoding(
 
 
 @patch("acme2certifier.acme_srv.helpers.network.time.monotonic")
-@patch("acme2certifier.acme_srv.helpers.network.requests.get")
+@patch("acme2certifier.acme_srv.helpers.network.requests.Session.get")
 def test_254_http01_shared_wall_clock_timeout(
     mock_get: MagicMock, mock_mono: MagicMock, logger: logging.Logger
 ) -> None:
@@ -2822,3 +2824,165 @@ def test_266_http01_body_header_reject_valid_content_length_under_cap(
     assert (
         _http01_body_header_reject(logger, _Resp(), HTTP01_MAX_RESPONSE_BYTES) is None
     )
+
+
+def test_267_http01_deadline_reader_uses_remaining_budget() -> None:
+    """Each socket read is capped by the time left and refused past the deadline"""
+    import socket
+    import time
+
+    from acme2certifier.acme_srv.helpers.network import _Http01DeadlineReader
+
+    sock = Mock()
+    sock.gettimeout.return_value = 300
+    raw = Mock()
+    raw.readinto.return_value = 1
+    raw.fileno.return_value = 7
+    reader = _Http01DeadlineReader(sock, raw, time.monotonic() + 60)
+    assert reader.readable()
+    assert 7 == reader.fileno()
+    assert 1 == reader.readinto(bytearray(1))
+    assert 0 < sock.settimeout.call_args.args[0] <= 60
+
+    # a socket timeout already below the remaining budget is left alone
+    sock.reset_mock()
+    sock.gettimeout.return_value = 0.5
+    assert 1 == reader.readinto(bytearray(1))
+    sock.settimeout.assert_not_called()
+
+    expired = _Http01DeadlineReader(sock, raw, time.monotonic() - 1)
+    with pytest.raises(socket.timeout):
+        expired.readinto(bytearray(1))
+    assert 2 == raw.readinto.call_count
+    expired.close()
+    raw.close.assert_called_once()
+
+
+def test_268_http01_deadline_adapter_derives_connection_class() -> None:
+    """Pool connection class is replaced exactly once and only if a deadline is set"""
+    from urllib3.connection import HTTPConnection
+
+    from acme2certifier.acme_srv.helpers.network import (
+        _HostHeaderSSLAdapter,
+        _Http01DeadlineAdapter,
+    )
+
+    pool = Mock(ConnectionCls=HTTPConnection)
+    assert _Http01DeadlineAdapter()._http01_deadline_apply(pool) is pool
+    assert pool.ConnectionCls is HTTPConnection
+
+    adapter = _HostHeaderSSLAdapter(123.0)
+    assert adapter._http01_deadline_apply(pool) is pool
+    derived = pool.ConnectionCls
+    assert issubclass(derived, HTTPConnection) and derived is not HTTPConnection
+    assert 123.0 == derived.http01_deadline
+    assert derived.response_class is not HTTPConnection.response_class
+    adapter._http01_deadline_apply(pool)
+    assert pool.ConnectionCls is derived
+
+    # the pool hook of current requests and the one of older releases both apply it
+    for hook in ("get_connection_with_tls_context", "get_connection"):
+        pool = Mock(ConnectionCls=HTTPConnection)
+        with patch(f"requests.adapters.HTTPAdapter.{hook}", return_value=pool):
+            assert getattr(adapter, hook)("http://example.com/tok") is pool
+        assert 123.0 == pool.ConnectionCls.http01_deadline
+
+
+def _http01_dripping_server(head: bytes) -> Any:
+    """Loopback peer that sends *head* and then a byte each 0.1 s, 3 s in all."""
+    import socket
+    import threading
+    import time
+
+    listener = socket.create_server(("127.0.0.1", 0))
+
+    def _serve() -> None:
+        try:
+            conn, _addr = listener.accept()
+            with conn:
+                conn.recv(4096)
+                conn.sendall(head)
+                for _ in range(30):
+                    time.sleep(0.1)
+                    conn.sendall(b"a")
+        except OSError:
+            pass
+
+    threading.Thread(target=_serve, daemon=True).start()
+    return listener
+
+
+@pytest.mark.parametrize(
+    "head, in_header",
+    [
+        (b"HTTP/1.1 200 OK\r\nX-Drip: a", True),
+        (b"HTTP/1.1 200 OK\r\nContent-Length: 5000\r\n\r\n", False),
+    ],
+    ids=["header", "body"],
+)
+def test_269_http01_single_get_deadline_bounds_dripping_peer(
+    head: bytes, in_header: bool, logger: logging.Logger
+) -> None:
+    """A peer trickling header or body bytes is cut off when the deadline passes"""
+    import time
+
+    from acme2certifier.acme_srv.helpers.network import (
+        _http01_read_body_capped,
+        _http01_single_get,
+    )
+
+    listener = _http01_dripping_server(head)
+    started = time.monotonic()
+    try:
+        with patch.dict("os.environ", {"no_proxy": "127.0.0.1"}):
+            req, status, err = _http01_single_get(
+                logger,
+                f"http://127.0.0.1:{listener.getsockname()[1]}/tok",
+                {"Connection": "close", "Host": "example.com"},
+                verify=False,
+                timeout=0.5,
+                proxies={},
+            )
+            if in_header:
+                assert req is None
+                assert 500 == status
+                assert "Read timeout" in err
+            else:
+                assert 200 == status
+                body, err = _http01_read_body_capped(logger, req)
+                assert body is None
+                assert "read failed" in err
+    finally:
+        listener.close()
+    assert time.monotonic() - started < 2
+
+
+@patch("acme2certifier.acme_srv.helpers.network._http01_single_get")
+def test_270_http01_fetch_via_pins_passes_shared_deadline(
+    mock_single: MagicMock, logger: logging.Logger
+) -> None:
+    """Fetch via pinned IPs forwards the shared deadline to the single GET"""
+    import time
+    from urllib.parse import urlparse
+
+    from acme2certifier.acme_srv.helpers.network import _http01_fetch_via_pins
+
+    ok = Mock()
+    ok.reason = "OK"
+    mock_single.return_value = (ok, 200, None)
+    deadline = time.monotonic() + 5
+    req, status, err = _http01_fetch_via_pins(
+        logger,
+        urlparse("http://example.com/tok"),
+        ["8.8.8.8"],
+        {"Host": "example.com"},
+        verify=False,
+        timeout=5,
+        deadline=deadline,
+    )
+    assert req is ok
+    assert 200 == status
+    assert err is None
+    assert mock_single.call_args.kwargs["deadline"] == deadline
+    assert 0 < mock_single.call_args.kwargs["timeout"] <= 5
+

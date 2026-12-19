@@ -71,6 +71,12 @@ from acme2certifier.acme_srv.challenge_error_handling import (
 
 ACCOUNT_URI_PREFIX = "/acme/acct/"
 
+# challenge_validation_timeout is the network budget handed to the validators.
+# The request thread waits this many seconds beyond it, so a validation that
+# spent the whole budget can record its own outcome rather than finishing in
+# the same instant the request gives up and writes the challenge row too.
+VALIDATION_JOIN_GRACE = 1
+
 CHALLENGE_TYPE_SUPPORT_KEYS = (
     "http_01_support",
     "dns_01_support",
@@ -1544,7 +1550,7 @@ class Challenge:
                 challenge_name,
                 self.config.validation_timeout,
             )
-            twrv.join(timeout=self.config.validation_timeout)
+            twrv.join(timeout=self.config.validation_timeout + VALIDATION_JOIN_GRACE)
             if twrv.is_alive():
                 timeout_reason = (
                     f"challenge validation timed out after "
