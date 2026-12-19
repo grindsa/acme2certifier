@@ -26,6 +26,33 @@ _SUBJECT_EMAIL_OIDS = (
     x509.ObjectIdentifier("0.9.2342.19200300.100.1.3"),
 )
 
+# PKCS#10 attributes and extensions a CSR may hold at finalize besides its
+# subject. An order authorizes names; subjectAltName is compared with the
+# order. The remaining entries are what common ACME clients send. They name
+# no identity, and their values are not checked here. Everything else (AD
+# account SID, certificate template, policies, "SAN:dns=..." attributes)
+# lies outside ACME binding.
+_CSR_EXTENSION_REQUEST_OIDS = (
+    "1.2.840.113549.1.9.14",  # extensionRequest
+    "1.3.6.1.4.1.311.2.1.14",  # szOID_CERT_EXTENSIONS
+)
+_CSR_BOUND_ATTRIBUTE_OIDS = (
+    "1.2.840.113549.1.9.7",  # challengePassword
+    "1.3.6.1.4.1.311.13.2.2",  # szOID_ENROLLMENT_CSP_PROVIDER
+    "1.3.6.1.4.1.311.13.2.3",  # szOID_OS_VERSION
+    "1.3.6.1.4.1.311.21.20",  # szOID_REQUEST_CLIENT_INFO
+)
+_CSR_BOUND_EXTENSION_OIDS = (
+    "2.5.29.17",  # subjectAltName
+    "2.5.29.14",  # subjectKeyIdentifier
+    "2.5.29.15",  # keyUsage
+    "2.5.29.19",  # basicConstraints
+    "2.5.29.37",  # extendedKeyUsage
+    "1.3.6.1.5.5.7.1.24",  # TLS feature (OCSP must-staple)
+    "1.2.840.113549.1.9.15",  # S/MIME capabilities
+)
+_CSR_TNAUTHLIST_EXTENSION_OID = "1.3.6.1.5.5.7.1.26"
+
 
 def san_general_names_acme_bound(
     san_extension: x509.SubjectAlternativeName,
@@ -56,6 +83,41 @@ def csr_unbound_san_types(logger: logging.Logger, csr: str) -> List[str]:
         logger.error("Error while checking unbound SAN types: %s", err)
 
     logger.debug("Helper.csr_unbound_san_types() ended with: %s", unbound)
+    return unbound
+
+
+def csr_unbound_content_get(
+    logger: logging.Logger, csr: str, tnauthlist: bool = False
+) -> List[str]:
+    """OIDs of PKCS#10 attributes and extensions outside ACME binding.
+
+    Only the subject and the subjectAltName extension are compared with the
+    order, yet a CA handler that forwards the CSR unchanged passes everything
+    else to the CA too. The TNAuthList extension counts as bound for
+    TNAuthList orders only (tnauthlist=True). A single extension request is
+    read, so any further one is reported as well.
+    Raises when the CSR, its attributes or its extensions cannot be parsed.
+    """
+    logger.debug("Helper.csr_unbound_content_get()")
+
+    csr_obj = csr_load(logger, csr)
+    unbound: List[str] = []
+    extension_request_found = False
+    for attribute in csr_obj.attributes:
+        oid = attribute.oid.dotted_string
+        if oid in _CSR_EXTENSION_REQUEST_OIDS and not extension_request_found:
+            extension_request_found = True
+        elif oid not in _CSR_BOUND_ATTRIBUTE_OIDS:
+            unbound.append(f"attribute:{oid}")
+    for extension in csr_obj.extensions:
+        oid = extension.oid.dotted_string
+        if oid in _CSR_BOUND_EXTENSION_OIDS:
+            continue
+        if tnauthlist and oid == _CSR_TNAUTHLIST_EXTENSION_OID:
+            continue
+        unbound.append(f"extension:{oid}")
+
+    logger.debug("Helper.csr_unbound_content_get() ended with: %s", unbound)
     return unbound
 
 
