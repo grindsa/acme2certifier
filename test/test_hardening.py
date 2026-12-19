@@ -1505,6 +1505,66 @@ class TestCsrBinding:
                 assert certificate._validate_csr_against_order("cert1", csr) is False
         assert "Error while reading CSR attributes and extensions" in caplog.text
 
+    def test_062_legacy_non_strict_rejects_unbound_cn(self, certificate) -> None:
+        """Legacy mode accepts a subset, but not a subject CN the order lacks."""
+        certificate.config.csr_binding_strict = False
+        identifiers = _identifiers_json(("dns", "ok.example"))
+        with patch.object(
+            certificate,
+            "_get_certificate_info",
+            return_value={"order": "order1"},
+        ):
+            certificate.repository.order_lookup.return_value = {
+                "identifiers": identifiers,
+            }
+            for cn in ("unbound.example", "192.0.2.10", "user@unbound.example"):
+                csr = _build_csr_b64(cn=cn, dns_sans=["ok.example"])
+                assert certificate._validate_csr_against_order("cert1", csr) is False
+            csr = _build_csr_b64(cn="ok.example", dns_sans=["unbound.example"])
+            assert certificate._validate_csr_against_order("cert1", csr) is False
+
+    def test_063_legacy_non_strict_allows_bound_cn(self, certificate) -> None:
+        """Legacy mode: subset CSR enrolls when its CN is any order identifier."""
+        certificate.config.csr_binding_strict = False
+        identifiers = _identifiers_json(
+            ("dns", "a.example.com"),
+            ("dns", "b.example.com"),
+            ("dns", "c.example.com"),
+        )
+        with patch.object(
+            certificate,
+            "_get_certificate_info",
+            return_value={"order": "order1"},
+        ):
+            certificate.repository.order_lookup.return_value = {
+                "identifiers": identifiers,
+            }
+            for cn in ("a.example.com", "B.example.com", None):
+                csr = _build_csr_b64(cn=cn, dns_sans=["a.example.com"])
+                assert certificate._validate_csr_against_order("cert1", csr) is True
+
+    def test_064_legacy_non_strict_rejects_unbound_cn_for_ip_identifier(
+        self, certificate
+    ) -> None:
+        """Legacy mode: a host name in the CN is not covered by an IP order."""
+        import ipaddress
+
+        certificate.config.csr_binding_strict = False
+        ip_san = [x509.IPAddress(ipaddress.ip_address("192.0.2.10"))]
+        identifiers = _identifiers_json(("ip", "192.0.2.10"))
+        with patch.object(
+            certificate,
+            "_get_certificate_info",
+            return_value={"order": "order1"},
+        ):
+            certificate.repository.order_lookup.return_value = {
+                "identifiers": identifiers,
+            }
+            csr = _build_csr_b64(cn="www.victim.example", extra_sans=ip_san)
+            assert certificate._validate_csr_against_order("cert1", csr) is False
+            csr = _build_csr_b64(cn="192.0.2.10", extra_sans=ip_san)
+            assert certificate._validate_csr_against_order("cert1", csr) is True
+
 
 class TestClientHeaderParameterGate:
     """Client-selected CA template/profile via header_info without allowlist."""
