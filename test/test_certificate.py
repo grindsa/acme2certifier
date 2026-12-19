@@ -370,8 +370,8 @@ class TestCertificate(unittest.TestCase):
         with (
             patch.object(self.cert, "_check_for_tnauth_identifiers", return_value=True),
             patch(
-                "acme2certifier.acme_srv.certificate.csr_extensions_get",
-                return_value=["tnauth"],
+                "acme2certifier.acme_srv.certificate.csr_tnauthlist_extension_get",
+                return_value="tnauth",
             ),
             patch(
                 "acme2certifier.acme_srv.certificate.csr_extra_cn_get",
@@ -391,11 +391,16 @@ class TestCertificate(unittest.TestCase):
                 "_validate_identifiers_against_tnauthlist",
                 return_value=["ok"],
             ),
+            patch.object(
+                self.cert,
+                "_validate_csr_name_binding",
+                return_value=[True],
+            ),
         ):
             result = self.cert._load_and_validate_identifiers(
                 {"identifiers": "[]"}, "csr"
             )
-            self.assertEqual(result, ["ok"])
+            self.assertEqual(result, ["ok", True])
 
     def test_019_load_and_validate_identifiers_sans(self):
         self.cert.config.tnauthlist_support = False
@@ -882,7 +887,7 @@ class TestCertificate(unittest.TestCase):
         with (
             patch.object(self.cert, "_check_for_tnauth_identifiers", return_value=True),
             patch(
-                "acme2certifier.acme_srv.certificate.cert_extensions_get",
+                "acme2certifier.acme_srv.certificate.cert_tnauthlist_extension_get",
                 return_value="tnauthlist",
             ),
             patch.object(
@@ -941,7 +946,7 @@ class TestCertificate(unittest.TestCase):
         with (
             patch.object(self.cert, "_check_for_tnauth_identifiers", return_value=True),
             patch(
-                "acme2certifier.acme_srv.certificate.cert_extensions_get",
+                "acme2certifier.acme_srv.certificate.cert_tnauthlist_extension_get",
                 side_effect=Exception("fail"),
             ),
             patch.object(
@@ -1704,7 +1709,7 @@ class TestCertificate(unittest.TestCase):
         with (
             patch.object(self.cert, "_check_for_tnauth_identifiers", return_value=True),
             patch(
-                "acme2certifier.acme_srv.certificate.csr_extensions_get",
+                "acme2certifier.acme_srv.certificate.csr_tnauthlist_extension_get",
                 side_effect=Exception("fail"),
             ),
             patch(
@@ -4668,6 +4673,88 @@ class TestCertificate(unittest.TestCase):
         self.assertIn(
             "WARNING:test_a2c:CSR/order identifier mismatch: bound_only={('dns', 'cn.example.com')}",
             lcm.output,
+        )
+
+    def test_288_validate_identifiers_against_tnauthlist_skips_name_identifiers(self):
+        """Mixed orders match only TNAuthList identifiers against the extension."""
+        identifier_dic = {
+            "identifiers": (
+                '[{"type": "dns", "value": "ok.example"},'
+                ' {"type": "tnauthlist", "value": "abc"}]'
+            )
+        }
+        result = self.cert._validate_identifiers_against_tnauthlist(
+            identifier_dic, ["abc"]
+        )
+        self.assertEqual(result, [True])
+
+    def test_289_name_identifiers_filters_tnauthlist(self):
+        """Name binding sees dns/ip/email identifiers only."""
+        identifiers = [
+            {"type": "dns", "value": "ok.example"},
+            {"type": "tnauthlist", "value": "abc"},
+            {"type": "ip", "value": "192.0.2.10"},
+        ]
+        self.assertEqual(
+            self.cert._name_identifiers(identifiers),
+            [
+                {"type": "dns", "value": "ok.example"},
+                {"type": "ip", "value": "192.0.2.10"},
+            ],
+        )
+
+    def test_290_csr_name_binding_tnauthlist_only_rejects_names(self):
+        """A TNAuthList-only order rejects CSR names."""
+        with patch(
+            "acme2certifier.acme_srv.certificate.csr_bound_names_get",
+            return_value={("dns", "payroll.corp.test")},
+        ):
+            with self.assertLogs("test_a2c", level="WARNING") as lcm:
+                self.assertEqual(
+                    self.cert._validate_csr_name_binding([], "csr"), [False]
+                )
+        self.assertTrue(
+            any(
+                "CSR names are not covered by the TNAuthList order:" in line
+                for line in lcm.output
+            )
+        )
+
+    def test_291_csr_name_binding_tnauthlist_only_allows_nameless_csr(self):
+        """A TNAuthList-only order accepts a CSR without names."""
+        with patch(
+            "acme2certifier.acme_srv.certificate.csr_bound_names_get",
+            return_value=set(),
+        ):
+            self.assertEqual(self.cert._validate_csr_name_binding([], "csr"), [True])
+
+    def test_292_validate_certificate_authorization_mixed_order(self):
+        """Revocation of a mixed order checks TNAuthList and certificate names."""
+        self.cert.config.tnauthlist_support = True
+        identifier_dic = {
+            "identifiers": (
+                '[{"type": "dns", "value": "ok.example"},'
+                ' {"type": "tnauthlist", "value": "abc"}]'
+            )
+        }
+        with (
+            patch.object(
+                self.cert,
+                "_validate_authorization_tnauthlist",
+                return_value=[True],
+            ),
+            patch.object(
+                self.cert,
+                "_validate_authorization_sans",
+                return_value=[True],
+            ) as mock_sans,
+        ):
+            result = self.cert._validate_certificate_authorization(
+                identifier_dic, "cert"
+            )
+        self.assertEqual(result, [True, True])
+        mock_sans.assert_called_once_with(
+            [{"type": "dns", "value": "ok.example"}], "cert"
         )
 
 

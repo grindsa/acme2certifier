@@ -19,6 +19,7 @@ from acme2certifier.acme_srv.helpers.certificates import (
     cert_dates_get,
     cert_der2pem,
     cert_extensions_get,
+    cert_tnauthlist_extension_get,
     cert_issuer_get,
     cert_pem2der,
     cert_pubkey_get,
@@ -871,3 +872,65 @@ def test_107_tls_alpn_asn1_fallback_extension_missing(
         "tls-alpn-01: id-pe-acmeIdentifier extension not found" in line
         for line in lcm.output
     )
+
+
+def test_108_cert_tnauthlist_extension_get(logger: logging.Logger) -> None:
+    """cert_tnauthlist_extension_get returns only OID 1.3.6.1.5.5.7.1.26."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import NameOID
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    subject = issuer = x509.Name(
+        [x509.NameAttribute(NameOID.COMMON_NAME, "cn.example.com")]
+    )
+    tnauth_bytes = b"\x30\x08\xa0\x06\x16\x04\x31\x32\x33\x34"
+    cert_obj = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(issuer)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(datetime.datetime.now(datetime.timezone.utc))
+        .not_valid_after(
+            datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=1)
+        )
+        .add_extension(
+            x509.UnrecognizedExtension(
+                x509.ObjectIdentifier("1.3.6.1.5.5.7.1.26"), tnauth_bytes
+            ),
+            critical=False,
+        )
+        .sign(key, hashes.SHA256())
+    )
+    cert = base64.b64encode(cert_obj.public_bytes(serialization.Encoding.DER)).decode()
+    expected = base64.b64encode(tnauth_bytes).decode()
+    assert expected == cert_tnauthlist_extension_get(logger, cert)
+
+
+def test_109_cert_tnauthlist_extension_get_missing(logger: logging.Logger) -> None:
+    """A certificate without the TNAuthList extension yields None."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import NameOID
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    subject = issuer = x509.Name(
+        [x509.NameAttribute(NameOID.COMMON_NAME, "cn.example.com")]
+    )
+    cert_obj = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(issuer)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(datetime.datetime.now(datetime.timezone.utc))
+        .not_valid_after(
+            datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=1)
+        )
+        .sign(key, hashes.SHA256())
+    )
+    cert = base64.b64encode(cert_obj.public_bytes(serialization.Encoding.DER)).decode()
+    assert cert_tnauthlist_extension_get(logger, cert) is None

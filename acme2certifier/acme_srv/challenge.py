@@ -1433,13 +1433,26 @@ class Challenge:
             self.logger.error("Challenge not found: %s", challenge_name)
             return False, True, "Challenge not found"
 
+        authorization_type = (challenge_info.authorization_type or "").lower()
+        if authorization_type not in ("dns", "ip"):
+            error_message = (
+                "Source address validation is not applicable for identifier type "
+                f"{challenge_info.authorization_type}"
+            )
+            self.logger.warning(
+                "Source address validation refused for %s: %s",
+                challenge_name,
+                error_message,
+            )
+            return False, True, error_message
+
         # Create challenge context for source address validation
         try:
             context = ChallengeContext(
                 challenge_name=challenge_name,
                 token=challenge_info.token,
                 jwk_thumbprint="",  # Not needed for source validation
-                authorization_type="dns",  # Default, will be determined from challenge
+                authorization_type=authorization_type,
                 authorization_value=challenge_info.authorization_value,
                 source_address=self.source_address,
                 dns_servers=self.config.dns_server_list,

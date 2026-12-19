@@ -1048,18 +1048,29 @@ class TestCsrBinding:
 
     def test_046_tnauthlist_order_still_rejects_second_cn(self, certificate) -> None:
         """Extra-CN reject also covers the TNAuthList branch."""
-        from acme2certifier.acme_srv.helpers.csr import csr_extensions_get
+        from acme2certifier.acme_srv.helpers.csr import csr_tnauthlist_extension_get
 
         certificate.config.tnauthlist_support = True
-        csr_one_cn = _build_csr_b64(cn="ok.example", dns_sans=["ok.example"])
+        tnauthlist = x509.UnrecognizedExtension(
+            x509.ObjectIdentifier("1.3.6.1.5.5.7.1.26"),
+            b"\x30\x08\xa0\x06\x16\x04\x31\x32\x33\x34",
+        )
+        csr_one_cn = _build_csr_b64(
+            cn="ok.example", dns_sans=["ok.example"], extensions=[tnauthlist]
+        )
         csr_two_cn = _build_csr_b64(
             cn="ok.example",
             dns_sans=["ok.example"],
             extra_cns=["unbound.example"],
+            extensions=[tnauthlist],
         )
-        # the TNAuthList check matches identifier values against CSR extensions
-        ext_value = csr_extensions_get(certificate.logger, csr_one_cn)[0]
-        identifiers = json.dumps([{"type": "TNAuthList", "value": ext_value}])
+        ext_value = csr_tnauthlist_extension_get(certificate.logger, csr_one_cn)
+        identifiers = json.dumps(
+            [
+                {"type": "dns", "value": "ok.example"},
+                {"type": "TNAuthList", "value": ext_value},
+            ]
+        )
         with patch.object(
             certificate,
             "_get_certificate_info",
@@ -1273,18 +1284,29 @@ class TestCsrBinding:
         self, certificate
     ) -> None:
         """Subject e-mail reject also covers the TNAuthList branch."""
-        from acme2certifier.acme_srv.helpers.csr import csr_extensions_get
+        from acme2certifier.acme_srv.helpers.csr import csr_tnauthlist_extension_get
 
         certificate.config.tnauthlist_support = True
-        csr_no_email = _build_csr_b64(cn="ok.example", dns_sans=["ok.example"])
+        tnauthlist = x509.UnrecognizedExtension(
+            x509.ObjectIdentifier("1.3.6.1.5.5.7.1.26"),
+            b"\x30\x08\xa0\x06\x16\x04\x31\x32\x33\x34",
+        )
+        csr_no_email = _build_csr_b64(
+            cn="ok.example", dns_sans=["ok.example"], extensions=[tnauthlist]
+        )
         csr_email = _build_csr_b64(
             cn="ok.example",
             dns_sans=["ok.example"],
             subject_emails=["ceo@victim.example"],
+            extensions=[tnauthlist],
         )
-        # the TNAuthList check matches identifier values against CSR extensions
-        ext_value = csr_extensions_get(certificate.logger, csr_no_email)[0]
-        identifiers = json.dumps([{"type": "TNAuthList", "value": ext_value}])
+        ext_value = csr_tnauthlist_extension_get(certificate.logger, csr_no_email)
+        identifiers = json.dumps(
+            [
+                {"type": "dns", "value": "ok.example"},
+                {"type": "TNAuthList", "value": ext_value},
+            ]
+        )
         with patch.object(
             certificate,
             "_get_certificate_info",
@@ -1443,16 +1465,15 @@ class TestCsrBinding:
         self, certificate
     ) -> None:
         """A TNAuthList order accepts the TNAuthList extension, but no other content."""
-        from acme2certifier.acme_srv.helpers.csr import csr_extensions_get
+        from acme2certifier.acme_srv.helpers.csr import csr_tnauthlist_extension_get
 
         certificate.config.tnauthlist_support = True
         tnauthlist = x509.UnrecognizedExtension(
             x509.ObjectIdentifier("1.3.6.1.5.5.7.1.26"),
             b"\x30\x08\xa0\x06\x16\x04\x31\x32\x33\x34",
         )
-        csr = _build_csr_b64(cn="ok.example", extensions=[tnauthlist])
+        csr = _build_csr_b64(extensions=[tnauthlist])
         csr_sid = _build_csr_b64(
-            cn="ok.example",
             extensions=[
                 tnauthlist,
                 x509.UnrecognizedExtension(
@@ -1460,7 +1481,7 @@ class TestCsrBinding:
                 ),
             ],
         )
-        ext_value = csr_extensions_get(certificate.logger, csr)[0]
+        ext_value = csr_tnauthlist_extension_get(certificate.logger, csr)
         identifiers = json.dumps([{"type": "TNAuthList", "value": ext_value}])
         with patch.object(
             certificate,
@@ -1590,6 +1611,108 @@ class TestCsrBinding:
             assert certificate._validate_csr_against_order("cert1", csr) is True
         assert csr_cn_lookup(certificate.logger, csr) == address
         assert csr_bound_names_get(certificate.logger, csr) == {("ip", address)}
+
+    @pytest.mark.parametrize("strict", [True, False])
+    def test_066_mixed_tnauthlist_and_dns_order_binds_names(
+        self, certificate, strict
+    ) -> None:
+        """A mixed TNAuthList+dns order binds the FQDN and the TNAuthList extension."""
+        from acme2certifier.acme_srv.helpers.csr import csr_tnauthlist_extension_get
+
+        certificate.config.tnauthlist_support = True
+        certificate.config.csr_binding_strict = strict
+        tnauthlist = x509.UnrecognizedExtension(
+            x509.ObjectIdentifier("1.3.6.1.5.5.7.1.26"),
+            b"\x30\x08\xa0\x06\x16\x04\x31\x32\x33\x34",
+        )
+        csr = _build_csr_b64(
+            cn="ok.example", dns_sans=["ok.example"], extensions=[tnauthlist]
+        )
+        csr_foreign = _build_csr_b64(
+            cn="payroll.corp.test",
+            dns_sans=["payroll.corp.test"],
+            extensions=[tnauthlist],
+        )
+        ext_value = csr_tnauthlist_extension_get(certificate.logger, csr)
+        identifiers = json.dumps(
+            [
+                {"type": "dns", "value": "ok.example"},
+                {"type": "TNAuthList", "value": ext_value},
+            ]
+        )
+        with patch.object(
+            certificate,
+            "_get_certificate_info",
+            return_value={"order": "order1"},
+        ):
+            certificate.repository.order_lookup.return_value = {
+                "identifiers": identifiers,
+            }
+            assert certificate._validate_csr_against_order("cert1", csr) is True
+            assert (
+                certificate._validate_csr_against_order("cert1", csr_foreign) is False
+            )
+
+    @pytest.mark.parametrize("strict", [True, False])
+    def test_067_tnauthlist_only_order_rejects_unbound_names(
+        self, certificate, strict
+    ) -> None:
+        """A TNAuthList-only order cannot carry names that the order does not list."""
+        from acme2certifier.acme_srv.helpers.csr import csr_tnauthlist_extension_get
+
+        certificate.config.tnauthlist_support = True
+        certificate.config.csr_binding_strict = strict
+        tnauthlist = x509.UnrecognizedExtension(
+            x509.ObjectIdentifier("1.3.6.1.5.5.7.1.26"),
+            b"\x30\x08\xa0\x06\x16\x04\x31\x32\x33\x34",
+        )
+        csr_named = _build_csr_b64(
+            cn="payroll.corp.test",
+            dns_sans=["payroll.corp.test"],
+            extensions=[tnauthlist],
+        )
+        csr_nameless = _build_csr_b64(extensions=[tnauthlist])
+        ext_value = csr_tnauthlist_extension_get(certificate.logger, csr_named)
+        identifiers = json.dumps([{"type": "TNAuthList", "value": ext_value}])
+        with patch.object(
+            certificate,
+            "_get_certificate_info",
+            return_value={"order": "order1"},
+        ):
+            certificate.repository.order_lookup.return_value = {
+                "identifiers": identifiers,
+            }
+            assert (
+                certificate._validate_csr_against_order("cert1", csr_named) is False
+            )
+            assert (
+                certificate._validate_csr_against_order("cert1", csr_nameless) is True
+            )
+
+    def test_068_tnauthlist_identifier_matches_only_tnauthlist_oid(
+        self, certificate
+    ) -> None:
+        """A TNAuthList identifier matches extension 1.3.6.1.5.5.7.1.26 only."""
+        from acme2certifier.acme_srv.helpers.csr import csr_extensions_get
+
+        certificate.config.tnauthlist_support = True
+        csr = _build_csr_b64(cn="ok.example", dns_sans=["ok.example"])
+        san_value = csr_extensions_get(certificate.logger, csr)[0]
+        identifiers = json.dumps(
+            [
+                {"type": "dns", "value": "ok.example"},
+                {"type": "TNAuthList", "value": san_value},
+            ]
+        )
+        with patch.object(
+            certificate,
+            "_get_certificate_info",
+            return_value={"order": "order1"},
+        ):
+            certificate.repository.order_lookup.return_value = {
+                "identifiers": identifiers,
+            }
+            assert certificate._validate_csr_against_order("cert1", csr) is False
 
 
 class TestClientHeaderParameterGate:

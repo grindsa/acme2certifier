@@ -437,6 +437,31 @@ def csr_extensions_get(logger: logging.Logger, csr: str) -> List[str]:
     return extension_list
 
 
+def csr_tnauthlist_extension_get(logger: logging.Logger, csr: str) -> Optional[str]:
+    """Base64 value of the TNAuthList extension, or None if the CSR has none.
+
+    Matching a TNAuthList identifier against every extension would let a SAN
+    or keyUsage blob stand in for the telephone-number authorization list.
+    Raises when the CSR cannot be parsed.
+    """
+    logger.debug("Helper.csr_tnauthlist_extension_get()")
+
+    csr_obj = csr_load(logger, csr)
+    try:
+        extension = csr_obj.extensions.get_extension_for_oid(
+            x509.ObjectIdentifier(_CSR_TNAUTHLIST_EXTENSION_OID)
+        )
+    except x509.ExtensionNotFound:
+        logger.debug("Helper.csr_tnauthlist_extension_get() ended with: None")
+        return None
+
+    value = convert_byte_to_string(
+        base64.b64encode(extension.value.public_bytes())
+    )
+    logger.debug("Helper.csr_tnauthlist_extension_get() ended with: %s", value)
+    return value
+
+
 def csr_subject_get(logger: logging.Logger, csr: str) -> Dict[str, List[str]]:
     """Return every subject attribute value, keyed by RFC 4514 attribute name.
     Repeated attributes are all kept, in subject order.
