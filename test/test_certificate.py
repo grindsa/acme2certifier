@@ -4813,6 +4813,83 @@ class TestCertificate(unittest.TestCase):
             any("Error while reading CSR CA extensions: fail" in line for line in lcm.output)
         )
 
+    def test_295_process_certificate_enrollment_request_refused_invalidates_order(
+        self,
+    ) -> None:
+        """CSR vs order mismatch ends without enrollment and invalidates the order."""
+        self.cert.err_msg_dic["badcsr"] = "badcsr"
+        with (
+            patch.object(self.cert, "_validate_input_parameters", return_value={}),
+            patch.object(self.cert, "_validate_csr_against_order", return_value=False),
+            patch.object(self.cert, "_handle_enrollment_thread_execution") as mock_enr,
+            patch.object(self.cert, "_update_order_status") as mock_update,
+        ):
+            result = self.cert.process_certificate_enrollment_request(
+                "cert", "csr", "order"
+            )
+        self.assertEqual(result, ("badcsr", "CSR validation failed"))
+        mock_enr.assert_not_called()
+        mock_update.assert_called_once_with({"name": "order", "status": "invalid"})
+
+    def test_296_process_certificate_enrollment_request_dryrun_invalidates_order(
+        self,
+    ) -> None:
+        """Dry run enrolls nothing, so the order is invalidated as well."""
+        self.cert.config.dryrun = True
+        self.cert.err_msg_dic["unauthorized"] = "unauthorized"
+        with (
+            patch.object(self.cert, "_validate_input_parameters", return_value={}),
+            patch.object(self.cert, "_validate_csr_against_order", return_value=True),
+            patch.object(self.cert, "_update_order_status") as mock_update,
+        ):
+            result = self.cert.process_certificate_enrollment_request(
+                "cert", "csr", "order"
+            )
+        self.assertEqual(result[0], "unauthorized")
+        mock_update.assert_called_once_with({"name": "order", "status": "invalid"})
+
+    def test_297_process_certificate_enrollment_request_started_keeps_order(
+        self,
+    ) -> None:
+        """A started enrollment decides the order status itself, even on error."""
+        with (
+            patch.object(self.cert, "_validate_input_parameters", return_value={}),
+            patch.object(self.cert, "_validate_csr_against_order", return_value=True),
+            patch.object(
+                self.cert,
+                "_handle_enrollment_thread_execution",
+                return_value=("serverinternal", "enrollment failed"),
+            ),
+            patch.object(self.cert, "_update_order_status") as mock_update,
+        ):
+            result = self.cert.process_certificate_enrollment_request(
+                "cert", "csr", "order"
+            )
+        self.assertEqual(result, ("serverinternal", "enrollment failed"))
+        mock_update.assert_not_called()
+
+    def test_298_process_enrollment_and_store_certificate_pre_hook_error_order(
+        self,
+    ) -> None:
+        """A failing pre-hook stops before the CA handler and invalidates the order."""
+        with (
+            patch.object(
+                self.cert,
+                "_execute_pre_enrollment_hooks",
+                return_value=(None, "pre_hook_error", "hook failed"),
+            ),
+            patch.object(self.cert, "_process_certificate_enrollment") as mock_enr,
+            patch.object(self.cert, "_update_order_status") as mock_update,
+        ):
+            result = self.cert._process_enrollment_and_store_certificate(
+                "cert_name", "csr", "order_name"
+            )
+        self.assertEqual(result, (None, "pre_hook_error", "hook failed"))
+        mock_enr.assert_not_called()
+        mock_update.assert_called_once_with(
+            {"name": "order_name", "status": "invalid"}
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

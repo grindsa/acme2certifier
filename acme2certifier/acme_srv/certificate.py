@@ -1595,6 +1595,8 @@ class Certificate(object):
                 certificate_name, order_name, csr
             )
             if hook_error:
+                # pre-hook refused the request, no enrollment - invalidate order
+                self._update_order_status({"name": order_name, "status": "invalid"})
                 return hook_error
 
             # enroll certificate
@@ -2276,6 +2278,7 @@ class Certificate(object):
         with span("acme.certificate.enroll", attributes=enroll_attrs) as enroll_span:
             outcome = "error"
             outcome_exc: Optional[BaseException] = None
+            enrollment_started = False
             try:
                 # Validate input parameters
                 validation_errors = self._validate_input_parameters(
@@ -2323,6 +2326,7 @@ class Certificate(object):
                     )
 
                 # Process enrollment
+                enrollment_started = True
                 error, detail = self._handle_enrollment_thread_execution(
                     certificate_name, csr, order_name
                 )
@@ -2348,6 +2352,10 @@ class Certificate(object):
                     "Unexpected error during enrollment",
                 )
             finally:
+                if order_name and not enrollment_started:
+                    # we returned without starting an enrollment, so no certificate
+                    # will follow - the order must not stay in status "processing"
+                    self._update_order_status({"name": order_name, "status": "invalid"})
                 set_span_outcome(enroll_span, outcome, outcome_exc)
                 hist_attrs: Dict[str, Any] = {ATTR_OUTCOME: outcome}
                 cahandler = span_attribute(enroll_span, ATTR_CAHANDLER)
