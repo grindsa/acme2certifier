@@ -99,6 +99,25 @@ def _identifiers_json(*pairs: tuple[str, str]) -> str:
     return json.dumps([{"type": t, "value": v} for t, v in pairs])
 
 
+def _key_usage(**usages: bool) -> x509.KeyUsage:
+    """KeyUsage with digitalSignature set, and whichever other bits are named."""
+    bits = dict.fromkeys(
+        (
+            "content_commitment",
+            "key_encipherment",
+            "data_encipherment",
+            "key_agreement",
+            "key_cert_sign",
+            "crl_sign",
+            "encipher_only",
+            "decipher_only",
+        ),
+        False,
+    )
+    bits.update(usages)
+    return x509.KeyUsage(digital_signature=True, **bits)
+
+
 class TestResourceOwnershipHelper:
     def test_001_owner_matches_equal_accounts(self) -> None:
         assert resource_owner_matches("acct-a", "acct-a") is True
@@ -1713,6 +1732,141 @@ class TestCsrBinding:
                 "identifiers": identifiers,
             }
             assert certificate._validate_csr_against_order("cert1", csr) is False
+
+    def test_069_ca_basic_constraints_rejected(self, certificate) -> None:
+        """A CSR asking for CA:TRUE fails finalize although its names match."""
+        csr = _build_csr_b64(
+            cn="ok.example",
+            dns_sans=["ok.example"],
+            extensions=[
+                x509.BasicConstraints(ca=True, path_length=None),
+                _key_usage(key_cert_sign=True, crl_sign=True),
+            ],
+        )
+        identifiers = _identifiers_json(("dns", "ok.example"))
+        with patch.object(
+            certificate,
+            "_get_certificate_info",
+            return_value={"order": "order1"},
+        ):
+            certificate.repository.order_lookup.return_value = {
+                "identifiers": identifiers,
+            }
+            assert certificate._validate_csr_against_order("cert1", csr) is False
+            with (
+                patch.object(
+                    certificate, "_validate_input_parameters", return_value={}
+                ),
+                patch.object(
+                    certificate,
+                    "_handle_enrollment_thread_execution",
+                    return_value=(None, ""),
+                ) as mock_enroll,
+            ):
+                error, detail = certificate.process_certificate_enrollment_request(
+                    "cert1", csr, "order1"
+                )
+        assert error == "urn:ietf:params:acme:error:badCSR"
+        assert detail == "CSR validation failed"
+        mock_enroll.assert_not_called()
+
+    @pytest.mark.parametrize("strict", [True, False])
+    @pytest.mark.parametrize(
+        "extension",
+        [
+            x509.BasicConstraints(ca=True, path_length=0),
+            _key_usage(key_cert_sign=True),
+            _key_usage(crl_sign=True),
+            x509.ExtendedKeyUsage([x509.ExtendedKeyUsageOID.OCSP_SIGNING]),
+            x509.ExtendedKeyUsage(
+                [
+                    x509.ExtendedKeyUsageOID.SERVER_AUTH,
+                    x509.ExtendedKeyUsageOID.ANY_EXTENDED_KEY_USAGE,
+                ]
+            ),
+        ],
+    )
+    def test_070_ca_extension_rejected(
+        self, certificate, extension, strict, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Every CA / OCSP responder extension alone fails finalize, in both modes."""
+        certificate.config.csr_binding_strict = strict
+        csr = _build_csr_b64(
+            cn="ok.example",
+            dns_sans=["ok.example"],
+            extensions=[extension],
+        )
+        identifiers = _identifiers_json(("dns", "ok.example"))
+        with patch.object(
+            certificate,
+            "_get_certificate_info",
+            return_value={"order": "order1"},
+        ):
+            certificate.repository.order_lookup.return_value = {
+                "identifiers": identifiers,
+            }
+            with caplog.at_level(logging.WARNING, logger=certificate.logger.name):
+                assert certificate._validate_csr_against_order("cert1", csr) is False
+        assert "CSR requests extensions not covered by an ACME order" in caplog.text
+
+    @pytest.mark.parametrize("strict", [True, False])
+    def test_071_end_entity_extensions_still_allowed(self, certificate, strict) -> None:
+        """Ordinary end-entity extensions still pass finalize."""
+        certificate.config.csr_binding_strict = strict
+        csr = _build_csr_b64(
+            cn="ok.example",
+            dns_sans=["ok.example"],
+            extensions=[
+                x509.BasicConstraints(ca=False, path_length=None),
+                _key_usage(key_encipherment=True),
+                x509.ExtendedKeyUsage(
+                    [
+                        x509.ExtendedKeyUsageOID.SERVER_AUTH,
+                        x509.ExtendedKeyUsageOID.CLIENT_AUTH,
+                    ]
+                ),
+                x509.TLSFeature([x509.TLSFeatureType.status_request]),
+            ],
+        )
+        identifiers = _identifiers_json(("dns", "ok.example"))
+        with patch.object(
+            certificate,
+            "_get_certificate_info",
+            return_value={"order": "order1"},
+        ):
+            certificate.repository.order_lookup.return_value = {
+                "identifiers": identifiers,
+            }
+            assert certificate._validate_csr_against_order("cert1", csr) is True
+
+    def test_072_tnauthlist_order_still_rejects_ca_extension(self, certificate) -> None:
+        """The CA-extension reject is reached for TNAuthList orders too."""
+        from acme2certifier.acme_srv.helpers.csr import csr_tnauthlist_extension_get
+
+        certificate.config.tnauthlist_support = True
+        tnauthlist = x509.UnrecognizedExtension(
+            x509.ObjectIdentifier("1.3.6.1.5.5.7.1.26"),
+            b"\x30\x08\xa0\x06\x16\x04\x31\x32\x33\x34",
+        )
+        csr_plain = _build_csr_b64(extensions=[tnauthlist])
+        csr_ca = _build_csr_b64(
+            extensions=[
+                tnauthlist,
+                x509.BasicConstraints(ca=True, path_length=None),
+            ],
+        )
+        ext_value = csr_tnauthlist_extension_get(certificate.logger, csr_plain)
+        identifiers = json.dumps([{"type": "TNAuthList", "value": ext_value}])
+        with patch.object(
+            certificate,
+            "_get_certificate_info",
+            return_value={"order": "order1"},
+        ):
+            certificate.repository.order_lookup.return_value = {
+                "identifiers": identifiers,
+            }
+            assert certificate._validate_csr_against_order("cert1", csr_plain) is True
+            assert certificate._validate_csr_against_order("cert1", csr_ca) is False
 
 
 class TestClientHeaderParameterGate:
