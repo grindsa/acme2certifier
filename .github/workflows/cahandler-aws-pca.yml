@@ -38,7 +38,7 @@ jobs:
   guard:
     permissions: {}
     # Limit spend: master/devel always; feature branches only when name contains "aws".
-    if: ${{ inputs.branch == 'master' || inputs.branch == 'devel' || contains(inputs.branch, 'aws') }}
+    if: ${{ inputs.branch == 'master' || inputs.branch == 'devel' || contains(inputs.branch, 'wf_devel') }}
     uses: ./.github/workflows/_guard.yml
     with:
       sha: ${{ inputs.sha }}
