@@ -13,6 +13,10 @@ from .domain_utils import is_domain_whitelisted, sancheck_lists_create
 ProfileResult = Union[str, bool]
 
 
+class EabProfileLookupError(Exception):
+    """The eab_kid bound to an account could not be read from the database."""
+
+
 def chk_san_lists_get(logger: logging.Logger, csr: str) -> Tuple[List[str], List[bool]]:
     """Parse CSR SANs; failed entries become False in the check list."""
     logger.debug("EABhandler._chk_san_lists_get()")
@@ -173,6 +177,7 @@ class EabProfileMixin:
     def eab_kid_get(self, csr: str, revocation: bool = False) -> Optional[str]:
         """Look up eab_kid from the certificate store based on csr or cert_raw."""
         self.logger.debug("EABhandler.eab_kid_get()")
+        result_dic = None
         try:
             from acme2certifier.acme_srv.db_handler import (  # pylint: disable=c0415
                 DBstore,
@@ -197,13 +202,17 @@ class EabProfileMixin:
                     "order__account__eab_kid",
                 ],
             )
-            if result_dic and "order__account__eab_kid" in result_dic:
-                eab_kid = result_dic["order__account__eab_kid"]
-            else:
-                eab_kid = None
         except Exception as err:
             self.logger.error("Database error while retrieving eab_kid: %s", err)
+            result_dic = None
+
+        if result_dic and "order__account__eab_kid" in result_dic:
+            eab_kid = result_dic["order__account__eab_kid"]
+        elif revocation:
             eab_kid = None
+        else:
+            # a failed query comes back as an empty result from the wsgi db-handler
+            raise EabProfileLookupError("eab_kid lookup failed for csr")
         self.logger.debug("EABhandler.eab_kid_get() ended with: %s", eab_kid)
         return eab_kid
 

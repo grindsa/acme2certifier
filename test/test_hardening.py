@@ -2559,7 +2559,12 @@ class TestEnrollmentCertificateBinding:
         token = enrollment_certificate_set("unknown_cert", shared_csr_logger)
         try:
             eab_handler = self._eab_handler(shared_csr_logger)
-            assert eab_handler.eab_kid_get(self.CSR) is None
+            from acme2certifier.acme_srv.helpers.eab_profile import (
+                EabProfileLookupError,
+            )
+
+            with pytest.raises(EabProfileLookupError):
+                eab_handler.eab_kid_get(self.CSR)
             assert profile_lookup(shared_csr_logger, self.CSR) is None
             assert cahandler_lookup(shared_csr_logger, csr=self.CSR) is None
             assert header_info_get(shared_csr_logger, self.CSR) == []

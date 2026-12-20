@@ -1169,7 +1169,12 @@ class Challenge:
             )
 
     def _get_eab_kid_from_challenge(self, challenge_name: str) -> Optional[str]:
-        """Extract EAB kid from challenge information."""
+        """Extract EAB kid from challenge information.
+
+        None stands for an account which has no eab_kid. A challenge which
+        cannot be read raises DatabaseError, because skipping the kid profile
+        is not acceptable in that case.
+        """
         self.logger.debug("Challenge._get_eab_kid_from_challenge(%s)", challenge_name)
 
         try:
@@ -1182,6 +1187,13 @@ class Challenge:
                     "authorization__order__account__eab_kid",
                 ),
             )
+            if not challenge_dic:
+                self.logger.error(
+                    "Failed to get EAB kid from challenge %s", challenge_name
+                )
+                raise DatabaseError(
+                    f"Failed to get EAB kid from challenge {challenge_name}"
+                )
 
             eab_kid = challenge_dic.get("authorization__order__account__eab_kid")
             if eab_kid:
@@ -1193,11 +1205,15 @@ class Challenge:
 
             return None
 
+        except DatabaseError:
+            raise
         except Exception as err:
             self.logger.error(
                 "Failed to get EAB kid from challenge %s: %s", challenge_name, err
             )
-            return None
+            raise DatabaseError(
+                f"Failed to get EAB kid from challenge {challenge_name}"
+            ) from err
 
     def _get_challenge_profile_settings(
         self, profile_dic: Dict[str, Any], eab_kid: str
