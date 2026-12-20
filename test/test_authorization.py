@@ -3436,6 +3436,83 @@ class TestAuthorization(unittest.TestCase):
             )
         self.assertEqual({}, authz_info)
 
+    def test_143_eab_profile_empty_lists_override_global(self):
+        """Empty or null prevalidation lists in an EAB profile replace global ones"""
+        self._mock_eab_profile(
+            {
+                "kid": {
+                    "authorization": {
+                        "prevalidated_domainlist": [],
+                        "prevalidated_iplist": [],
+                        "prevalidated_emaillist": None,
+                    }
+                }
+            }
+        )
+        self.authorization.config.prevalidated_domainlist = ["*.example.com"]
+        self.authorization.config.prevalidated_iplist = ["10.0.0.0/8"]
+        self.authorization.config.prevalidated_emaillist = ["foo@example.com"]
+        self.authorization._apply_eab_profile(
+            "authz", {"order__account__eab_kid": "kid"}
+        )
+        self.assertEqual(self.authorization.config.prevalidated_domainlist, [])
+        self.assertEqual(self.authorization.config.prevalidated_iplist, [])
+        self.assertIsNone(self.authorization.config.prevalidated_emaillist)
+        self.mock_logger.error.assert_not_called()
+        self.mock_logger.warning.assert_not_called()
+
+    def test_144_eab_profile_empty_lists_no_prevalidation(self):
+        """A kid with empty lists gets no prevalidation for globally listed names"""
+        self._mock_eab_profile(
+            {
+                "kid": {
+                    "authorization": {
+                        "prevalidated_domainlist": [],
+                        "prevalidated_iplist": [],
+                        "prevalidated_emaillist": [],
+                    }
+                }
+            }
+        )
+        self.authorization.config.prevalidated_domainlist = ["*.example.com"]
+        self.authorization.config.prevalidated_iplist = ["10.0.0.0/8"]
+        self.authorization.config.prevalidated_emaillist = ["foo@example.com"]
+        self.authorization.repository = Mock()
+        auth_details = {"order__account__eab_kid": "kid", "order__name": "order"}
+        for id_type, id_value in [
+            ("dns", "foo.example.com"),
+            ("ip", "10.1.2.3"),
+            ("email", "foo@example.com"),
+        ]:
+            authz_info = {"status": "pending"}
+            self.authorization._apply_eab_and_prevalidation_whitelist(
+                "authz", auth_details, id_type, id_value, authz_info
+            )
+            self.assertEqual(authz_info["status"], "pending")
+        self.authorization.repository.mark_authorization_as_valid.assert_not_called()
+        self.authorization.repository.mark_order_as_ready.assert_not_called()
+
+    def test_145_eab_profile_missing_lists_keep_global(self):
+        """Lists the EAB profile does not mention are inherited from global config"""
+        self._mock_eab_profile(
+            {"kid": {"authorization": {"prevalidated_iplist": ["192.168.0.0/24"]}}}
+        )
+        self.authorization.config.prevalidated_domainlist = ["*.example.com"]
+        self.authorization.config.prevalidated_iplist = ["10.0.0.0/8"]
+        self.authorization.config.prevalidated_emaillist = ["foo@example.com"]
+        self.authorization._apply_eab_profile(
+            "authz", {"order__account__eab_kid": "kid"}
+        )
+        self.assertEqual(
+            self.authorization.config.prevalidated_domainlist, ["*.example.com"]
+        )
+        self.assertEqual(
+            self.authorization.config.prevalidated_iplist, ["192.168.0.0/24"]
+        )
+        self.assertEqual(
+            self.authorization.config.prevalidated_emaillist, ["foo@example.com"]
+        )
+
 
 class TestAuthorizationExceptions(unittest.TestCase):
     # Test custom exception classes

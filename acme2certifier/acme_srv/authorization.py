@@ -947,12 +947,15 @@ class Authorization(object):
                     ("prevalidated_iplist", "prevalidated_iplist"),
                     ("prevalidated_emaillist", "prevalidated_emaillist"),
                 ]:
-                    value = authorization_cfg.get(key)
-                    if value:
+                    # A key present in the profile wins even when empty or null, so
+                    # a profile can turn off a globally configured prevalidation list
+                    if key in authorization_cfg:
+                        value = authorization_cfg.get(key)
                         self.logger.debug(
                             f"Authorization._apply_eab_and_domain_whitelist() - apply {key} from eab profile."
                         )
-                        self._warn_eab_unbounded_prevalidation(eab_kid, key, value)
+                        if value:
+                            self._warn_eab_unbounded_prevalidation(eab_kid, key, value)
                         setattr(self.config, attr, value)
         except EabProfileLookupError as err:
             # an unknown kid must not be served by the global prevalidation lists
