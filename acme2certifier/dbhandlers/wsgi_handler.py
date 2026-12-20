@@ -1521,7 +1521,7 @@ class DBstore(object):
         column: str,
         string: str,
         vlist: List[str] = ("name", "csr", "cert", "order__name"),
-        operant="LIKE",
+        operant="=",
     ) -> List[str]:
         """search certificate table for a certain key/value pair"""
         self.logger.debug(
