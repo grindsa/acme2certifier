@@ -16,6 +16,7 @@ from .encoding import b64_url_recode
 from .global_variables import CONFIGURATION_ERROR_DETAIL, PARSING_ERR_MSG
 from .plugin_loader import eab_handler_load
 from .security_gate import SECURITY_DISABLE_ACK_ENV, security_disable_acknowledged
+from .utils import parameter_name_is_secret
 
 # Emit acme_srv.cfg path deprecation warnings at most once per path per process.
 _ACME_SRV_CFG_PATH_WARNED: Set[str] = set()
@@ -1878,7 +1879,7 @@ def client_parameter_validate(
     logger.debug(
         "Helper.client_parameter_validate(%s) ended with %s/%s",
         value,
-        value_to_set,
+        "<redacted>" if parameter_name_is_secret(value) else value_to_set,
         error,
     )
     return value_to_set, error
