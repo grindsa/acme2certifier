@@ -2647,9 +2647,12 @@ class TestChallenge(unittest.TestCase):
         self.challenge._get_challenge_profile_settings = Mock()
         self.challenge._apply_eab_profile_settings = Mock()
 
-        self.challenge._check_challenge_validation_eabprofile("test_challenge")
+        from acme2certifier.acme_srv.helpers.eab_profile import EabProfileLookupError
 
-        # Verify early return when kid not in profile
+        # kid not in profile: raises, the global settings are not used instead
+        with self.assertRaises(EabProfileLookupError):
+            self.challenge._check_challenge_validation_eabprofile("test_challenge")
+
         self.challenge._get_eab_kid_from_challenge.assert_called_once_with(
             "test_challenge"
         )
@@ -3961,6 +3964,23 @@ class TestChallenge(unittest.TestCase):
         self.challenge._execute_challenge_validation.assert_not_called()
         self.challenge.config.eab_handler.assert_not_called()
         self.challenge.state_manager.transition_to_invalid.assert_called_once()
+
+    def test_189_apply_eab_challenge_profile_kid_not_in_profile_store(self):
+        """_apply_eab_challenge_profile raises when the store has no entry for a kid"""
+        from acme2certifier.acme_srv.helpers.eab_profile import EabProfileLookupError
+
+        self.challenge.config.eab_profiling = True
+        mock_ctx = Mock(key_file_load=Mock(return_value={}))
+        mock_handler_instance = Mock()
+        mock_handler_instance.__enter__ = Mock(return_value=mock_ctx)
+        mock_handler_instance.__exit__ = Mock(return_value=False)
+        self.challenge.config.eab_handler = Mock(return_value=mock_handler_instance)
+        self.challenge._apply_eab_profile_settings = Mock()
+
+        with self.assertRaises(EabProfileLookupError):
+            self.challenge._apply_eab_challenge_profile("kid-01")
+
+        self.challenge._apply_eab_profile_settings.assert_not_called()
 
 
 if __name__ == "__main__":

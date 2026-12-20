@@ -3417,6 +3417,25 @@ class TestAuthorization(unittest.TestCase):
         self.assertEqual(payload, {})
         mock_challenge_manager.get_challenge_set_for_authorization.assert_not_called()
 
+    def test_142_eab_profile_kid_not_in_profile_store(self):
+        """A bound kid without profile entry is not prevalidated by the global list"""
+        from acme2certifier.acme_srv.authorization import AuthorizationError
+
+        self.authorization.config.eab_profiling = True
+        self.authorization.config.prevalidated_domainlist = ["foo.com"]
+        mock_context = Mock()
+        mock_context.key_file_load.return_value = {}
+        mock_context.__enter__ = Mock(return_value=mock_context)
+        mock_context.__exit__ = Mock(return_value=None)
+        self.authorization.config.eab_handler = Mock(return_value=mock_context)
+        auth_details = {"order__account__eab_kid": "kid"}
+        authz_info = {}
+        with self.assertRaises(AuthorizationError):
+            self.authorization._apply_eab_and_prevalidation_whitelist(
+                "authz", auth_details, "dns", "foo.com", authz_info
+            )
+        self.assertEqual({}, authz_info)
+
 
 class TestAuthorizationExceptions(unittest.TestCase):
     # Test custom exception classes

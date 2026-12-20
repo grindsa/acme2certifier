@@ -1158,3 +1158,19 @@ def test_465_eab_profile_header_info_check_kid_lookup_failed(
             logger, cahandler, "csr", "cert_profile_name"
         )
         assert cahandler.cert_profile_name == "kid1"
+
+
+def test_466_eab_profile_check_kid_not_in_profile_store(
+    logger: logging.Logger,
+) -> None:
+    """the check fails for a kid that has no entry in the profile store"""
+    from acme2certifier.acme_srv.helpers.eab_profile import EabProfileLookupError
+
+    cahandler = MagicMock()
+    eab_handler = cahandler.eab_handler.return_value.__enter__.return_value
+    eab_handler.eab_profile_get.side_effect = EabProfileLookupError("no entry")
+    cahandler.eab_handler.return_value.__exit__.return_value = False
+    assert (
+        eab_profile_check(logger, cahandler, "testCSR", "testField")
+        == "EAB profile lookup failed"
+    )

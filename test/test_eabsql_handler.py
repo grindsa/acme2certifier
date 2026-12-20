@@ -223,7 +223,12 @@ class TestEABHandler(unittest.TestCase):
         }
         modules = {"acme2certifier.acme_srv.db_handler": models_mock}
         patch.dict("sys.modules", modules).start()
-        self.assertFalse(self.eabhandler.eab_profile_get("csr"))
+        from acme2certifier.acme_srv.helpers.eab_profile import EabProfileLookupError
+
+        # the store has no entry for this kid: an error, not an empty profile
+        with self.assertRaises(EabProfileLookupError):
+            self.eabhandler.eab_profile_get("csr")
+        self.assertFalse(self.eabhandler.eab_profile_get("csr", revocation=True))
 
     @patch("acme2certifier.eabhandlers.sql_handler.EABhandler.key_file_load")
     def test_016_eab_profile_get(self, mock_prof):
@@ -918,6 +923,19 @@ class TestEABHandler(unittest.TestCase):
         patterns = ["*.foo.bar"]
         self.assertFalse(self.eabhandler._list_regex_check("*.notfoo.bar", patterns))
         self.assertTrue(self.eabhandler._list_regex_check("*.a.foo.bar", patterns))
+
+    @patch("acme2certifier.eabhandlers.sql_handler.EABhandler.key_file_load")
+    def test_067_eab_profile_get_hmac_only_kid(self, mock_key_file_load):
+        """A kid that is in the store with only an hmac still has an empty profile"""
+        mock_key_file_load.return_value = {"eab_kid": {"hmac": "mac"}}
+        models_mock = MagicMock()
+        models_mock.DBstore().certificate_lookup.return_value = {
+            "name": "cert_name",
+            "order__account__eab_kid": "eab_kid",
+        }
+        modules = {"acme2certifier.acme_srv.db_handler": models_mock}
+        patch.dict("sys.modules", modules).start()
+        self.assertFalse(self.eabhandler.eab_profile_get("csr"))
 
 
 if __name__ == "__main__":

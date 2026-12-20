@@ -5000,6 +5000,27 @@ class TestCertificate(unittest.TestCase):
         with self.assertRaises(EabProfileLookupError):
             self.cert._eab_cahandler_profile("csr")
 
+    def test_304_resolve_cahandler_eab_kid_not_in_profile_store(self):
+        """A kid without profile entry is not handed to the default handler."""
+        from acme2certifier.acme_srv.helpers.eab_profile import EabProfileLookupError
+
+        registry = MagicMock()
+        self.cert.cahandler_registry = registry
+        self.cert.eab_profiling = True
+        eab_handler = MagicMock()
+        eab_handler.cahandler_name_get.side_effect = EabProfileLookupError("no entry")
+        eab_cls = MagicMock()
+        eab_cls.return_value.__enter__.return_value = eab_handler
+        eab_cls.return_value.__exit__.return_value = False
+        self.cert.eab_handler_class = eab_cls
+        with self.assertLogs("test_a2c", level="ERROR") as lcm:
+            self.assertIsNone(self.cert._resolve_cahandler(csr="csr1"))
+        self.assertIn(
+            "ERROR:test_a2c:Certificate._resolve_cahandler: no handler resolved: no entry",
+            lcm.output,
+        )
+        registry.resolve.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

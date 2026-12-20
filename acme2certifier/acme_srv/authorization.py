@@ -930,14 +930,15 @@ class Authorization(object):
         eab_kid = auth_details.get("order__account__eab_kid") if auth_details else None
         if not eab_kid:
             return
+        from acme2certifier.acme_srv.helpers.eab_profile import (  # pylint: disable=C0415
+            EabProfileLookupError,
+            eab_profile_kid_entry_require,
+        )
+
         try:
             with self.config.eab_handler(self.logger) as eab_handler:
-                from acme2certifier.acme_srv.helpers.eab_profile import (  # pylint: disable=C0415
-                    eab_profile_kid_entry_get,
-                )
-
                 profile_dic = eab_handler.key_file_load()
-                entry = eab_profile_kid_entry_get(profile_dic, eab_kid)
+                entry = eab_profile_kid_entry_require(profile_dic, eab_kid)
                 authorization_cfg = entry.get("authorization", {})
                 if not isinstance(authorization_cfg, dict):
                     authorization_cfg = {}
@@ -953,6 +954,9 @@ class Authorization(object):
                         )
                         self._warn_eab_unbounded_prevalidation(eab_kid, key, value)
                         setattr(self.config, attr, value)
+        except EabProfileLookupError as err:
+            # an unknown kid must not be served by the global prevalidation lists
+            raise AuthorizationError(str(err)) from err
         except Exception as err:
             self.logger.error(
                 "Failed to process EAB profile for challenge %s (kid: %s): %s",
