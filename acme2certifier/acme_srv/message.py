@@ -277,13 +277,19 @@ class Message(object):
             )
             return None
 
-        missing_eab_credentials = (
-            self.config.eab_handler
-            and eab_kid
-            and not self._eab_mac_key_exists(eab_kid)
-        )
-        if missing_eab_credentials:
-            self._handle_missing_eab_credentials(account_name, eab_kid)
+        eab_mac_key_exists = True
+        if self.config.eab_handler and eab_kid:
+            eab_mac_key_exists = self._eab_mac_key_exists(eab_kid)
+        if not eab_mac_key_exists:
+            if eab_mac_key_exists is None:
+                # lookup failed: the store gave no answer about this kid, so
+                # refuse the request but leave the account as it is
+                self.logger.error(
+                    "EAB credentials: %s could not be verified as eab-credential store lookup failed.",
+                    eab_kid,
+                )
+            else:
+                self._handle_missing_eab_credentials(account_name, eab_kid)
             self.logger.debug(
                 self._CHECK_EAB_CREDENTIALS_LOG_MSG,
                 None,
@@ -307,7 +313,8 @@ class Message(object):
             self.logger.error(f"Account lookup for {account_name} failed: {err}")
             return None
 
-    def _eab_mac_key_exists(self, eab_kid: str) -> bool:
+    def _eab_mac_key_exists(self, eab_kid: str) -> Optional[bool]:
+        """Look up eab_kid in the eab-credential store; None if that lookup failed."""
         try:
             with self.config.eab_handler(self.logger) as eab_handler:
                 eab_mac_key = eab_handler.mac_key_get(eab_kid)
@@ -316,7 +323,7 @@ class Message(object):
                 return True
         except Exception as err:
             self.logger.error(f"EAB handler error: {err}")
-            return False
+            return None
 
     def _handle_missing_eab_credentials(self, account_name: str, eab_kid: str):
         self.logger.error(
@@ -480,16 +487,6 @@ class Message(object):
 
         # nonce check successful - get account name
         account_name = self._extract_account_name_from_content(protected)
-        # check for invalid eab-credentials if not disabled and not using embedded key
-        if code == 200 and not self.config.eabkid_check_disable and not use_emb_key:
-            account_name = self._check_and_handle_invalid_eab_credentials(account_name)
-            if not account_name:
-                return (
-                    403,
-                    "urn:ietf:params:acme:error:unauthorized",
-                    "invalid eab credentials",
-                    None,
-                )
 
         if code == 200 and not skip_signature_check:
             signature = Signature(self.debug, self.server_name, self.logger)
@@ -511,6 +508,19 @@ class Message(object):
             self.logger.debug(
                 "Message._validate_message_and_check_signature() ended with: %s", code
             )
+
+        # check for invalid eab-credentials if not disabled and not using embedded key
+        # must not run before the signature check as it may deactivate the account
+        if code == 200 and not self.config.eabkid_check_disable and not use_emb_key:
+            account_name = self._check_and_handle_invalid_eab_credentials(account_name)
+            if not account_name:
+                return (
+                    403,
+                    "urn:ietf:params:acme:error:unauthorized",
+                    "invalid eab credentials",
+                    None,
+                )
+
         return (code, message, detail, account_name)
 
     # pylint: disable=R0914

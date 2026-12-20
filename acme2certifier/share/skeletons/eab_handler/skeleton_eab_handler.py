@@ -42,7 +42,11 @@ class EABhandler(object):
         return error
 
     def mac_key_get(self, kid: str = None) -> str:
-        """check external account binding"""
+        """check external account binding
+
+        None is reserved for a kid which the credential store does not hold;
+        if the store cannot be queried raise an exception instead
+        (e.g. acme2certifier.eabhandlers.base.EABStoreError)"""
         self.logger.debug("EABhandler.mac_key_get(%s)", kid)
         mac_key = "mac_key"
 

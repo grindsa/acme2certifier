@@ -606,28 +606,32 @@ class TestEABHandler(unittest.TestCase):
         self.assertIsNone(result)
 
     def test_045_mac_key_get_missing_db_params(self):
-        """Missing DB params: should return None and log error"""
+        """Missing DB params: should raise and log error"""
+        from acme2certifier.eabhandlers.base import EABStoreError
+
         self.eabhandler.db_host = None
         self.eabhandler.db_name = None
         self.eabhandler.db_user = None
         self.eabhandler.db_password = None
         self.eabhandler.db_system = None
         with self.assertLogs("test_a2c", level="ERROR") as lcm:
-            result = self.eabhandler.mac_key_get("key1")
-        self.assertIsNone(result)
+            with self.assertRaises(EABStoreError):
+                self.eabhandler.mac_key_get("key1")
         self.assertTrue(any("error" in msg.lower() for msg in lcm.output))
 
     @patch("acme2certifier.eabhandlers.sql_handler.EABhandler.key_file_load")
     def test_046_mac_key_get_exception(self, mock_key_file_load):
-        """Exception: should return None and log error"""
+        """Exception: should raise and log error"""
         self.eabhandler.db_host = "host"
         self.eabhandler.db_name = "name"
         self.eabhandler.db_user = "user"
         self.eabhandler.db_password = "pass"
         mock_key_file_load.side_effect = Exception("lookup error")
+        from acme2certifier.eabhandlers.base import EABStoreError
+
         with self.assertLogs("test_a2c", level="ERROR") as lcm:
-            result = self.eabhandler.mac_key_get("key1")
-        self.assertIsNone(result)
+            with self.assertRaises(EABStoreError):
+                self.eabhandler.mac_key_get("key1")
         self.assertTrue(any("error" in msg.lower() for msg in lcm.output))
 
     def test_047_eab_kid_get_exception(self):
@@ -936,6 +940,28 @@ class TestEABHandler(unittest.TestCase):
         modules = {"acme2certifier.acme_srv.db_handler": models_mock}
         patch.dict("sys.modules", modules).start()
         self.assertFalse(self.eabhandler.eab_profile_get("csr"))
+
+    @patch("acme2certifier.eabhandlers.sql_handler.EABhandler._mssql_connect")
+    @patch("acme2certifier.eabhandlers.sql_handler.EABhandler._postgres_connect")
+    def test_068_mac_key_get_database_error(self, mock_postgres, mock_mssql):
+        """mac_key_get raises when the database does not answer the query"""
+        from acme2certifier.eabhandlers.base import EABStoreError
+
+        self.eabhandler.db_host = "host"
+        self.eabhandler.db_name = "name"
+        self.eabhandler.db_user = "user"
+        self.eabhandler.db_password = "pass"
+        mock_postgres.side_effect = Exception("connection error")
+        mock_mssql.side_effect = Exception("connection error")
+        for db_system in ("postgres", "mssql", "unknown"):
+            self.eabhandler.db_system = db_system
+            with self.assertLogs("test_a2c", level="ERROR") as lcm:
+                self.assertEqual({}, self.eabhandler.key_file_load())
+                with self.assertRaises(EABStoreError):
+                    self.eabhandler.mac_key_get("key1")
+            self.assertTrue(
+                any("Failed to retrieve MAC key" in msg for msg in lcm.output)
+            )
 
 
 if __name__ == "__main__":

@@ -156,8 +156,13 @@ class ExternalAccountBinding:
         self.logger.debug("ExternalAccountBinding.verify()")
         eab_kid = self.get_kid(payload["externalaccountbinding"]["protected"])
         if eab_kid:
-            with self.eab_handler(self.logger) as eab_handler:
-                eab_mac_key = eab_handler.mac_key_get(eab_kid)
+            try:
+                with self.eab_handler(self.logger) as eab_handler:
+                    eab_mac_key = eab_handler.mac_key_get(eab_kid)
+            except Exception as err:
+                # a failed store lookup is handled like a kid without mac key
+                self.logger.error("EAB handler error: %s", err)
+                eab_mac_key = None
         else:
             eab_mac_key = None
         if eab_mac_key:

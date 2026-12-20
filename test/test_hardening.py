@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import base64
+import configparser
 import json
 import logging
 import os
@@ -2571,3 +2572,75 @@ class TestEnrollmentCertificateBinding:
             assert header_info_get(shared_csr_logger, self.CSR) == []
         finally:
             enrollment_certificate_reset(token, shared_csr_logger)
+
+
+class TestEabStoreLookupFailure:
+    """An unreachable EAB store must not trigger invalid_eabkid_deactivate."""
+
+    @pytest.fixture
+    def message(self):
+        config_dic = configparser.ConfigParser(interpolation=None)
+        config_dic["EABhandler"] = {
+            "eab_handler_module": "acme2certifier.eabhandlers.hashicorp_vault_handler",
+            "invalid_eabkid_deactivate": "True",
+            "vault_url": "http://vault:8200",
+            "vault_token": "token",
+            "request_retries": "0",
+            "cache_ttl": "0",
+        }
+        from acme2certifier.acme_srv.message import Message
+
+        logger = logging.getLogger("test_hardening_eab_store")
+        with (
+            patch("acme2certifier.acme_srv.message.DBstore"),
+            patch("acme2certifier.acme_srv.message.Nonce"),
+            patch(
+                "acme2certifier.eabhandlers.hashicorp_vault_handler.load_config",
+                return_value=config_dic,
+            ),
+        ):
+            message = Message(False, "http://srv", logger, config_dic=config_dic)
+            message.repo = MagicMock()
+            message.repo.account_lookup.return_value = {"eab_kid": "keyid_00"}
+            yield message
+
+    @pytest.mark.parametrize(
+        "vault_response",
+        [
+            (503, {"errors": ["Vault is sealed"]}),
+            (403, {"errors": ["permission denied"]}),
+            (429, {"errors": ["rate limit quota exceeded"]}),
+            (404, {"errors": ["no handler for route"]}),
+            (404, "no json"),
+            (500, "connection refused"),
+        ],
+    )
+    def test_064_store_failure_rejects_without_deactivation(
+        self, message, vault_response
+    ) -> None:
+        assert message.config.invalid_eabkid_deactivate is True
+        with patch(
+            "acme2certifier.eabhandlers.hashicorp_vault_handler.ca_api_request",
+            return_value=vault_response,
+        ):
+            assert message._check_and_handle_invalid_eab_credentials("acct") is None
+        message.repo.account_update.assert_not_called()
+
+    def test_065_removed_kid_still_deactivates(self, message) -> None:
+        with patch(
+            "acme2certifier.eabhandlers.hashicorp_vault_handler.ca_api_request",
+            return_value=(404, {"errors": []}),
+        ):
+            assert message._check_and_handle_invalid_eab_credentials("acct") is None
+        message.repo.account_update.assert_called_once()
+        data_dic = message.repo.account_update.call_args.args[0]
+        assert data_dic["name"] == "acct"
+        assert data_dic["status_id"] == 7
+
+    def test_066_known_kid_is_accepted(self, message) -> None:
+        with patch(
+            "acme2certifier.eabhandlers.hashicorp_vault_handler.ca_api_request",
+            return_value=(200, {"data": {"data": {"value": "bWFjXzAw"}}}),
+        ):
+            assert message._check_and_handle_invalid_eab_credentials("acct") == "acct"
+        message.repo.account_update.assert_not_called()
