@@ -177,8 +177,8 @@ def signature_check(
         # verify signature
         if jwkey:
             jwstoken = jws.JWS()
-            jwstoken.deserialize(message)
             try:
+                jwstoken.deserialize(message)
                 jwstoken.verify(jwkey)
                 result = True
             except Exception as err:

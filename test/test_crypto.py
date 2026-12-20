@@ -425,3 +425,14 @@ def test_253_jwk_thumbprint_get(
         "Could not get the JWKEY thumbprint from public key" in line
         for line in lcm.output
     )
+
+
+def test_042_signature_check_undeserializable_message(
+    logger: logging.Logger
+) -> None:
+    """undeserializable message (signature missing) is reported, not raised"""
+    mkey = '{"k": "ZndUSkZvVldvMEFiRzQ5VWNCdERtNkNBNnBTcTl4czNKVEVxdUZiaEdpZXZNUVJBVmRuSFREcDJYX2s3X0NxTA", "kty": "oct"}'
+    message = '{"payload": "eyJmb28iOiAiYmFyIn0", "protected": "eyJ1cmwiOiAiaHR0cDovL2FjbWUtc3J2LmJhci5sb2NhbC9hY21lL25ld2FjY291bnQiLCAiYWxnIjogIkhTMjU2IiwgImtpZCI6ICJiYXIifQ"}'
+    ok, detail = signature_check(logger, message, mkey, json_=True)
+    assert not ok
+    assert "Invalid format" in detail, detail

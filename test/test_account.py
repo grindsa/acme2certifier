@@ -630,6 +630,136 @@ class TestExternalAccountBinding(unittest.TestCase):
         self.assertEqual(detail, "invalid eab credentials")
         self.assertIn("ERROR:test_a2c:EAB handler error: store down", log_cm.output)
 
+    def _eab_binding(self, mac_key, alg, **header):
+        """build a flattened EAB JWS for kid test_kid with a MAC from mac_key"""
+        from jwcrypto import jwk, jws
+
+        token = jws.JWS(json.dumps({"kty": "oct", "k": "abc"}))
+        token.add_signature(
+            jwk.JWK(kty="oct", k=mac_key),
+            None,
+            json.dumps(
+                {
+                    "alg": alg,
+                    "kid": "test_kid",
+                    "url": "http://tester.local/acme/newaccount",
+                    **header,
+                }
+            ),
+            None,
+        )
+        return json.loads(token.serialize())
+
+    def _eab_check(self, binding):
+        newaccount_url = "http://tester.local/acme/newaccount"
+        return self.eab.check(
+            {"jwk": {"kty": "oct", "k": "abc"}, "url": newaccount_url},
+            {"externalaccountbinding": binding},
+            self._eab_err_dic(),
+            request_url=newaccount_url,
+        )
+
+    def test_037_dummy_mac_key_long_enough_for_all_hmac_algorithms(self):
+        """the dummy key is accepted by jwcrypto for every hmac algorithm"""
+        for alg in ("HS256", "HS384", "HS512"):
+            with self.subTest(alg=alg):
+                binding = self._eab_binding(self.eab.DUMMY_MAC_KEY, alg)
+                self.assertEqual(
+                    (True, None),
+                    self.eab.verify_signature(binding, self.eab.DUMMY_MAC_KEY),
+                )
+
+    def test_038_verify_unknown_kid_runs_dummy_verification(self):
+        """unknown kid: the dummy verification runs and its outcome is discarded"""
+        payload = {
+            "externalaccountbinding": self._eab_binding(
+                self.eab.DUMMY_MAC_KEY, "HS512"
+            )
+        }
+        self.eabhandler.return_value.__enter__.return_value.mac_key_get.return_value = (
+            None
+        )
+        with patch.object(
+            self.eab, "verify_signature", wraps=self.eab.verify_signature
+        ) as mock_verify:
+            code, message, detail = self.eab.verify(
+                payload, {"unauthorized": "unauthorized"}
+            )
+        self.assertEqual(code, 403)
+        self.assertEqual(message, "unauthorized")
+        self.assertEqual(detail, "invalid eab credentials")
+        mock_verify.assert_called_once_with(
+            payload["externalaccountbinding"], self.eab.DUMMY_MAC_KEY
+        )
+
+    def test_039_verify_undeserializable_binding_known_and_unknown_kid(self):
+        """a binding without signature gets the same answer for known and unknown kid"""
+        binding = self._eab_binding(self.eab.DUMMY_MAC_KEY, "HS256")
+        del binding["signature"]
+        for mac_key in ("bWFjX2tleV9tYWNfa2V5X21hY19rZXlfbWFjX2tleV8", None):
+            with self.subTest(mac_key=mac_key):
+                self.eabhandler.return_value.__enter__.return_value.mac_key_get.return_value = (
+                    mac_key
+                )
+                self.assertEqual(
+                    (403, "unauthorized", "invalid eab credentials"),
+                    self.eab.verify(
+                        {"externalaccountbinding": binding},
+                        {"unauthorized": "unauthorized"},
+                    ),
+                )
+
+    def test_040_check_rejects_oversized_binding(self):
+        """a binding longer than MAX_BINDING_LENGTH is rejected without a kid lookup"""
+        mac_key = "bWFjX2tleV9tYWNfa2V5X21hY19rZXlfbWFjX2tleV8"
+        binding = self._eab_binding(
+            mac_key, "HS256", padding="A" * self.eab.MAX_BINDING_LENGTH
+        )
+        self.eabhandler.return_value.__enter__.return_value.mac_key_get.return_value = (
+            mac_key
+        )
+        with self.assertLogs("test_a2c", level="WARNING") as log_cm:
+            code, message, detail = self._eab_check(binding)
+        self.assertEqual(code, 403)
+        self.assertEqual(message, "malformed")
+        self.assertEqual(detail, "Malformed request")
+        self.assertIn(
+            "WARNING:test_a2c:EAB malformed: binding exceeds 8192 bytes",
+            log_cm.output,
+        )
+        self.assertFalse(self.eabhandler.called)
+
+    def test_041_check_rejects_general_jws_serialization(self):
+        """a binding carrying a signatures list is rejected without a kid lookup"""
+        mac_key = "bWFjX2tleV9tYWNfa2V5X21hY19rZXlfbWFjX2tleV8"
+        binding = self._eab_binding(mac_key, "HS256")
+        binding["signatures"] = [
+            {"protected": binding["protected"], "signature": binding["signature"]}
+        ]
+        self.eabhandler.return_value.__enter__.return_value.mac_key_get.return_value = (
+            mac_key
+        )
+        with self.assertLogs("test_a2c", level="WARNING") as log_cm:
+            code, message, detail = self._eab_check(binding)
+        self.assertEqual(code, 403)
+        self.assertEqual(message, "malformed")
+        self.assertEqual(detail, "Malformed request")
+        self.assertIn(
+            "WARNING:test_a2c:EAB malformed: binding is not a flattened JWS",
+            log_cm.output,
+        )
+        self.assertFalse(self.eabhandler.called)
+
+    def test_042_check_accepts_signed_binding_below_limit(self):
+        """a normal-sized binding with a mac from the stored key is accepted"""
+        mac_key = "bWFjX2tleV9tYWNfa2V5X21hY19rZXlfbWFjX2tleV8"
+        self.eabhandler.return_value.__enter__.return_value.mac_key_get.return_value = (
+            mac_key
+        )
+        self.assertEqual(
+            (200, None, None), self._eab_check(self._eab_binding(mac_key, "HS256"))
+        )
+
 
 class TestAccount(unittest.TestCase):
     """test class for Account"""
