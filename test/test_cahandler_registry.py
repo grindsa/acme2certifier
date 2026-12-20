@@ -166,6 +166,7 @@ class TestCAHandlerRegistry(unittest.TestCase):
         self.assertEqual(registry.default_name, "openssl")
         self.assertIn("openssl", registry.handlers)
         self.assertEqual(registry.profile_cahandler, {"long": "ejbca"})
+        self.assertEqual(registry.former_name, "openssl")
 
     def test_003_load_config_honors_bound_section_via_context(self):
         """load_config merges a thread-local bound named CAhandler section"""
@@ -925,6 +926,32 @@ class TestCAHandlerRegistry(unittest.TestCase):
             bound.cert_chain_append_error.startswith("Configuration error:")
         )
         self.assertEqual([], bound.cert_chain_append)
+
+    @patch(
+        "acme2certifier.acme_srv.helpers.cahandler_registry.ca_handler_load_from_section"
+    )
+    def test_047_former_handler_overrides_default(self, mock_load):
+        """former_handler names the CA that issued pre-migration certificates"""
+        module = SimpleNamespace(CAhandler=_DummyHandler)
+        mock_load.return_value = module
+        config = self._cfg(
+            {
+                "CAhandler": {
+                    "multi_handler": "True",
+                    "default_handler": "new",
+                    "former_handler": "old",
+                },
+                "CAhandler:old": {
+                    "handler_module": "acme2certifier.cahandlers.openssl_ca_handler",
+                },
+                "CAhandler:new": {
+                    "handler_module": "acme2certifier.cahandlers.openssl_ca_handler",
+                },
+            }
+        )
+        registry = self.CAHandlerRegistry(self.logger).load(config)
+        self.assertEqual(registry.default_name, "new")
+        self.assertEqual(registry.former_name, "old")
 
 
 if __name__ == "__main__":

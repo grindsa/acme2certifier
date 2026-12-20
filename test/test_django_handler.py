@@ -1001,6 +1001,17 @@ class TestDjangoHandler(unittest.TestCase):
         worker.join()
         self.assertEqual({"opened": True, "closed": True}, result)
 
+    def test_052_orders_cahandler_backfill(self) -> None:
+        """empty orders.cahandler is filled; stored names stay unchanged"""
+        acct = self._seed_account("acctBf")
+        self._seed_order(acct, "ordEmpty")
+        self._seed_order(acct, "ordKept")
+        self.dbstore.order_update({"name": "ordKept", "cahandler": "openssl"})
+        self.assertEqual(1, self.dbstore.orders_cahandler_backfill("old"))
+        self.assertEqual("old", Order.objects.get(name="ordEmpty").cahandler)
+        self.assertEqual("openssl", Order.objects.get(name="ordKept").cahandler)
+        self.assertEqual(0, self.dbstore.orders_cahandler_backfill("old"))
+
 
 class TestDjangoHandlerInitializeReload(unittest.TestCase):
     """cover initialize monkey_patches import for Django < 4 via reload"""

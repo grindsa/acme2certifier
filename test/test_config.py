@@ -2023,3 +2023,17 @@ def test_243_client_parameter_validate_redacts_credential(
     assert "s3cret-value" not in joined
     assert "client_parameter_validate(api_password) ended with <redacted>/None" in joined
     assert "client_parameter_validate(parameter) ended with value0/None" in joined
+
+
+def test_244_profile_lookup_cert_raw_recodes(
+    logger: logging.Logger,
+) -> None:
+    """profile_lookup recodes cert_raw before searching"""
+    models_mock = MagicMock()
+    search = models_mock.DBstore.return_value.certificates_search
+    search.return_value = [{"order__profile": "long"}]
+    with patch.dict("sys.modules", {"acme2certifier.acme_srv.db_handler": models_mock}):
+        assert "long" == profile_lookup(logger, cert_raw="abc-def_ghi")
+    search.assert_called_once()
+    assert search.call_args[0][0] == "cert_raw"
+    assert search.call_args[0][1] == "abc+def/ghi="

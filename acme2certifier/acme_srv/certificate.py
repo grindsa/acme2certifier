@@ -810,6 +810,7 @@ class Certificate(object):
         self.cahandler = resolve_default_ca_handler(
             self.logger, self.cahandler_registry, config_dic, ca_handler_load
         )
+        self._backfill_order_cahandler()
 
         self.eab_profiling, self.eab_handler_class = config_eab_profile_load(
             self.logger, config_dic
@@ -901,7 +902,10 @@ class Certificate(object):
                 cahandler_lookup(self.logger, csr=csr),
             )
         if cert_raw:
-            return None, cahandler_lookup(self.logger, cert_raw=cert_raw)
+            return (
+                profile_lookup(self.logger, cert_raw=cert_raw),
+                cahandler_lookup(self.logger, cert_raw=cert_raw),
+            )
         if order_name:
             return self._cahandler_hints_from_order(order_name)
         return None, None
@@ -934,7 +938,11 @@ class Certificate(object):
         if self.cahandler_registry is None:
             return self.cahandler
 
-        lookup_value = cert_raw if revocation and cert_raw else csr
+        if revocation and cert_raw:
+            # revokeCert sends base64url; cert_raw is stored as padded base64
+            lookup_value = b64_url_recode(self.logger, cert_raw)
+        else:
+            lookup_value = csr
         try:
             cahandler_name = self._eab_cahandler_name(lookup_value, revocation)
         except EabProfileLookupError as err:
@@ -958,6 +966,30 @@ class Certificate(object):
             stored_name=stored_name,
         )
         return self._bound_cahandler_or_fallback(bound, cahandler_name)
+
+    def _backfill_order_cahandler(self) -> None:
+        """Pin pre-migration orders to the handler that issued them."""
+        registry = self.cahandler_registry
+        if not registry or not registry.multi_handler:
+            return
+        handler_name = registry.former_name or registry.default_name
+        if not handler_name or handler_name not in registry.handlers:
+            self.logger.error(
+                "Cannot backfill orders.cahandler: handler %r is not registered",
+                handler_name,
+            )
+            return
+        try:
+            updated = self.dbstore.orders_cahandler_backfill(handler_name)
+        except Exception as err:
+            self.logger.error("Failed to backfill orders.cahandler: %s", err)
+            return
+        if updated:
+            self.logger.info(
+                "Backfilled orders.cahandler=%s on %s pre-migration order(s)",
+                handler_name,
+                updated,
+            )
 
     def _persist_order_cahandler(
         self, order_name: Optional[str], handler_name: Optional[str]
