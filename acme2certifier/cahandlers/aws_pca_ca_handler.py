@@ -19,6 +19,8 @@ from acme2certifier.acme_srv.helper import (
     b64_encode,
     b64_url_recode,
     build_pem_file,
+    cert_issued_by,
+    cert_load,
     cert_pem2der,
     cert_serial_get,
     config_ca_bundle_load,
@@ -677,6 +679,18 @@ class CAhandler:
             eab_profile_revocation_check(self.logger, self, certificate_raw)
 
         try:
+            ca_pems = self._issuing_ca_chain_pems()
+            if not ca_pems or not cert_issued_by(
+                self.logger,
+                certificate_raw,
+                cert_load(self.logger, ca_pems[0], recode=False),
+            ):
+                self.logger.error("Certificate was not issued by this CA")
+                return (
+                    400,
+                    ACME_ERR_SERVER_INTERNAL,
+                    "Certificate was not issued by this CA",
+                )
             self._api_call(
                 "RevokeCertificate",
                 {

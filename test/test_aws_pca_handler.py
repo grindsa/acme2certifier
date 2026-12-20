@@ -245,9 +245,20 @@ class TestAWSPCAHandler(unittest.TestCase):
         self.assertIsNone(self.cahandler.handler_check())
         self.assertEqual(mock_api.call_args[0][0], "DescribeCertificateAuthority")
 
+    @patch(
+        "acme2certifier.cahandlers.aws_pca_ca_handler.cert_issued_by",
+        return_value=True,
+    )
+    @patch("acme2certifier.cahandlers.aws_pca_ca_handler.cert_load", return_value="ca")
+    @patch(
+        "acme2certifier.cahandlers.aws_pca_ca_handler.CAhandler._issuing_ca_chain_pems",
+        return_value=["-----BEGIN CERTIFICATE-----\nCA\n-----END CERTIFICATE-----"],
+    )
     @patch("acme2certifier.cahandlers.aws_pca_ca_handler.CAhandler._api_call")
     @patch("acme2certifier.cahandlers.aws_pca_ca_handler.cert_serial_get")
-    def test_015_revoke(self, mock_serial, mock_api):
+    def test_015_revoke(
+        self, mock_serial, mock_api, _mock_chain, _mock_load, _mock_issued
+    ):
         self._ready()
         mock_serial.return_value = "ABCD"
         mock_api.return_value = {}
@@ -704,10 +715,21 @@ class TestAWSPCAHandler(unittest.TestCase):
             )
         )
 
+    @patch(
+        "acme2certifier.cahandlers.aws_pca_ca_handler.cert_issued_by",
+        return_value=True,
+    )
+    @patch("acme2certifier.cahandlers.aws_pca_ca_handler.cert_load", return_value="ca")
+    @patch(
+        "acme2certifier.cahandlers.aws_pca_ca_handler.CAhandler._issuing_ca_chain_pems",
+        return_value=["-----BEGIN CERTIFICATE-----\nCA\n-----END CERTIFICATE-----"],
+    )
     @patch("acme2certifier.cahandlers.aws_pca_ca_handler.eab_profile_revocation_check")
     @patch("acme2certifier.cahandlers.aws_pca_ca_handler.CAhandler._api_call")
     @patch("acme2certifier.cahandlers.aws_pca_ca_handler.cert_serial_get")
-    def test_031_revoke_eab_and_api_error(self, mock_serial, mock_api, mock_eab):
+    def test_031_revoke_eab_and_api_error(
+        self, mock_serial, mock_api, mock_eab, _mock_chain, _mock_load, _mock_issued
+    ):
         """revoke runs EAB profiling check and maps API failures"""
         self._ready()
         self.cahandler.eab_profiling = True
@@ -824,6 +846,29 @@ class TestAWSPCAHandler(unittest.TestCase):
         mock_post.return_value = mock_resp
         self.cahandler._api_call("DescribeCertificateAuthority", {})
         self.assertEqual(mock_post.call_args.kwargs["verify"], "/tmp/ca.pem")
+
+    @patch(
+        "acme2certifier.cahandlers.aws_pca_ca_handler.cert_issued_by",
+        return_value=False,
+    )
+    @patch("acme2certifier.cahandlers.aws_pca_ca_handler.cert_load", return_value="ca")
+    @patch(
+        "acme2certifier.cahandlers.aws_pca_ca_handler.CAhandler._issuing_ca_chain_pems",
+        return_value=["-----BEGIN CERTIFICATE-----\nCA\n-----END CERTIFICATE-----"],
+    )
+    @patch("acme2certifier.cahandlers.aws_pca_ca_handler.CAhandler._api_call")
+    @patch("acme2certifier.cahandlers.aws_pca_ca_handler.cert_serial_get")
+    def test_037_revoke_not_issued_by_ca(
+        self, mock_serial, mock_api, _mock_chain, _mock_load, _mock_issued
+    ):
+        """revoke refuses a certificate the current CA did not issue"""
+        self._ready()
+        mock_serial.return_value = "ABCD"
+        code, message, detail = self.cahandler.revoke("certraw")
+        self.assertEqual(code, 400)
+        self.assertEqual(detail, "Certificate was not issued by this CA")
+        mock_api.assert_not_called()
+        self.assertTrue(message)
 
 
 if __name__ == "__main__":

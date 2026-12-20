@@ -14,6 +14,7 @@ from acme2certifier.acme_srv.helper import (
     build_pem_file,
     b64_decode,
     cert_der2pem,
+    cert_raw_equal,
     cert_serial_get,
     handler_config_check,
     eab_profile_header_info_check,
@@ -538,6 +539,26 @@ class CAhandler(object):
         )
         return error, cert_bundle, cert_raw
 
+    def _held_cert_matches(self, cert: str, serial: str) -> bool:
+        """Return True when FreeIPA holds *cert* under *serial*."""
+        self.logger.debug("CAhandler._held_cert_matches(%s)", serial)
+        content = self._rpc_post(
+            {
+                "id": 0,
+                "method": "cert_show/1",
+                "params": [[serial], {"all": True, "version": f"{self.api_version}"}],
+            }
+        )
+        held = None
+        result = content.get("result", {}) if isinstance(content, dict) else {}
+        if isinstance(result, dict):
+            inner = result.get("result", result)
+            if isinstance(inner, dict):
+                held = inner.get("certificate")
+        matched = cert_raw_equal(self.logger, cert, held)
+        self.logger.debug("CAhandler._held_cert_matches() ended with: %s", matched)
+        return matched
+
     def _revoke(self, serial: str):
         """
         Revoke a certificate via RPC.
@@ -664,7 +685,13 @@ class CAhandler(object):
             serial = cert_serial_get(self.logger, cert, hexformat=True)
 
             if serial:
-                code, message, detail = self._revoke(serial)
+                if not self._held_cert_matches(cert, serial):
+                    self.logger.error("Certificate was not issued by this CA")
+                    code = 400
+                    message = "urn:ietf:params:acme:error:serverInternal"
+                    detail = "Certificate was not issued by this CA"
+                else:
+                    code, message, detail = self._revoke(serial)
             else:
                 self.logger.error(
                     "Failed to extract serial number from certificate for revocation"

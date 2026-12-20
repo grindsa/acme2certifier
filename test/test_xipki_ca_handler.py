@@ -263,6 +263,7 @@ class TestACMEHandler(unittest.TestCase):
         self.assertIsNone(error)
         self.assertIn("BEGIN CERTIFICATE", pem)
         self.assertEqual(self.ca_sha1, self.cahandler._ca_sha1)
+        self.assertIsNotNone(self.cahandler._ca_cert)
         # second call uses cache
         mock_http.reset_mock()
         error2, pem2 = self.cahandler._cacert_cache()
@@ -343,6 +344,7 @@ class TestACMEHandler(unittest.TestCase):
         """revoke succeeds"""
         self.cahandler.api_host = "https://xipki.example/gw/rest/ca"
         self.cahandler._ca_sha1 = self.ca_sha1
+        self.cahandler._ca_cert = x509.load_pem_x509_certificate(self.ca_pem.encode())
         mock_cache.return_value = (None, self.ca_pem)
         mock_http.return_value = (200, b"", "")
         code, message, detail = self.cahandler.revoke(self.leaf_b64url, "keyCompromise")
@@ -362,6 +364,7 @@ class TestACMEHandler(unittest.TestCase):
         """revoke fails on non-200"""
         self.cahandler.api_host = "https://xipki.example/gw/rest/ca"
         self.cahandler._ca_sha1 = self.ca_sha1
+        self.cahandler._ca_cert = x509.load_pem_x509_certificate(self.ca_pem.encode())
         mock_cache.return_value = (None, self.ca_pem)
         mock_http.return_value = (400, b"", "bad request")
         code, message, detail = self.cahandler.revoke(self.leaf_b64url)
@@ -632,6 +635,33 @@ class TestACMEHandler(unittest.TestCase):
         error, _bundle, _raw, _poll = self.cahandler.enroll("csr")
         self.assertEqual("stop", error)
         self.assertEqual("tenant", self.cahandler.session.auth.username)
+
+    @patch("acme2certifier.cahandlers.xipki_ca_handler.CAhandler._http_request")
+    @patch("acme2certifier.cahandlers.xipki_ca_handler.CAhandler._cacert_cache")
+    def test_040_revoke_not_issued_by_ca(self, mock_cache, mock_http):
+        """revoke refuses a certificate the current CA did not issue"""
+        other_ca, other_leaf, _csr = _make_ca_and_leaf()
+        other_b64 = (
+            base64.urlsafe_b64encode(
+                other_leaf.public_bytes(serialization.Encoding.DER)
+            )
+            .decode()
+            .rstrip("=")
+        )
+        self.cahandler.api_host = "https://xipki.example/gw/rest/ca"
+        self.cahandler._ca_sha1 = self.ca_sha1
+        self.cahandler._ca_cert = x509.load_pem_x509_certificate(self.ca_pem.encode())
+        mock_cache.return_value = (None, self.ca_pem)
+        code, _message, detail = self.cahandler.revoke(other_b64)
+        self.assertEqual(400, code)
+        self.assertEqual("Certificate was not issued by this CA", detail)
+        mock_http.assert_not_called()
+        self.assertNotEqual(
+            other_ca.fingerprint(hashes.SHA1()),
+            x509.load_pem_x509_certificate(self.ca_pem.encode()).fingerprint(
+                hashes.SHA1()
+            ),
+        )
 
 
 if __name__ == "__main__":

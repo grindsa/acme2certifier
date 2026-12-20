@@ -20,8 +20,10 @@ from acme2certifier.acme_srv.helpers.certificates import (
     cert_der2pem,
     cert_extensions_get,
     cert_tnauthlist_extension_get,
+    cert_issued_by,
     cert_issuer_get,
     cert_pem2der,
+    cert_raw_equal,
     cert_pubkey_get,
     cert_san_get,
     cert_serial_get,
@@ -934,3 +936,106 @@ def test_109_cert_tnauthlist_extension_get_missing(logger: logging.Logger) -> No
     )
     cert = base64.b64encode(cert_obj.public_bytes(serialization.Encoding.DER)).decode()
     assert cert_tnauthlist_extension_get(logger, cert) is None
+
+
+def _ca_and_leaf(
+    *,
+    pss: bool = False,
+    other_ca: bool = False,
+) -> tuple[object, str, str, str]:
+    """Return (ca_cert, ca_pem, leaf_b64, leaf_pem)."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import padding, rsa
+    from cryptography.x509.oid import NameOID
+
+    ca_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    issuer = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Test CA")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    sign_kwargs: dict[str, object] = {}
+    if pss:
+        sign_kwargs["rsa_padding"] = padding.PSS(
+            mgf=padding.MGF1(hashes.SHA256()),
+            salt_length=padding.PSS.MAX_LENGTH,
+        )
+    ca_cert = (
+        x509.CertificateBuilder()
+        .subject_name(issuer)
+        .issuer_name(issuer)
+        .public_key(ca_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(days=1))
+        .not_valid_after(now + datetime.timedelta(days=365))
+        .sign(ca_key, hashes.SHA256(), **sign_kwargs)
+    )
+    leaf_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    leaf = (
+        x509.CertificateBuilder()
+        .subject_name(
+            x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "leaf.example")])
+        )
+        .issuer_name(issuer)
+        .public_key(leaf_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(days=1))
+        .not_valid_after(now + datetime.timedelta(days=30))
+        .sign(ca_key, hashes.SHA256(), **sign_kwargs)
+    )
+    if other_ca:
+        other_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        other_issuer = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Other CA")])
+        ca_cert = (
+            x509.CertificateBuilder()
+            .subject_name(other_issuer)
+            .issuer_name(other_issuer)
+            .public_key(other_key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - datetime.timedelta(days=1))
+            .not_valid_after(now + datetime.timedelta(days=365))
+            .sign(other_key, hashes.SHA256())
+        )
+    leaf_der = leaf.public_bytes(serialization.Encoding.DER)
+    return (
+        ca_cert,
+        ca_cert.public_bytes(serialization.Encoding.PEM).decode(),
+        base64.b64encode(leaf_der).decode(),
+        leaf.public_bytes(serialization.Encoding.PEM).decode(),
+    )
+
+
+def test_110_cert_issued_by_matching_ca(logger: logging.Logger) -> None:
+    """cert_issued_by accepts a leaf signed by the given CA."""
+    ca_cert, _ca_pem, leaf_b64, _leaf_pem = _ca_and_leaf()
+    assert cert_issued_by(logger, leaf_b64, ca_cert) is True
+
+
+def test_111_cert_issued_by_other_ca(logger: logging.Logger) -> None:
+    """cert_issued_by rejects a leaf signed by a different CA."""
+    ca_cert, _ca_pem, leaf_b64, _leaf_pem = _ca_and_leaf(other_ca=True)
+    assert cert_issued_by(logger, leaf_b64, ca_cert) is False
+
+
+def test_112_cert_issued_by_invalid_certificate(logger: logging.Logger) -> None:
+    """cert_issued_by fails closed on unparsable certificate data."""
+    ca_cert, _ca_pem, _leaf_b64, _leaf_pem = _ca_and_leaf()
+    assert cert_issued_by(logger, "not-a-certificate", ca_cert) is False
+
+
+def test_113_cert_issued_by_rsassa_pss(logger: logging.Logger) -> None:
+    """cert_issued_by accepts an RSASSA-PSS signature from the issuing CA."""
+    ca_cert, _ca_pem, leaf_b64, _leaf_pem = _ca_and_leaf(pss=True)
+    assert cert_issued_by(logger, leaf_b64, ca_cert) is True
+
+
+def test_114_cert_raw_equal_same_certificate(logger: logging.Logger) -> None:
+    """cert_raw_equal matches the same certificate in base64 and PEM."""
+    _ca_cert, _ca_pem, leaf_b64, leaf_pem = _ca_and_leaf()
+    assert cert_raw_equal(logger, leaf_b64, leaf_pem) is True
+
+
+def test_115_cert_raw_equal_different_certificate(logger: logging.Logger) -> None:
+    """cert_raw_equal rejects two different certificates."""
+    _ca_cert, _ca_pem, leaf_b64, _leaf_pem = _ca_and_leaf()
+    _other_ca, _other_pem, other_b64, _other_leaf = _ca_and_leaf()
+    assert cert_raw_equal(logger, leaf_b64, other_b64) is False
+    assert cert_raw_equal(logger, leaf_b64, None) is False

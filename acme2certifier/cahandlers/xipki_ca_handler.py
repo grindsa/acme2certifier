@@ -19,6 +19,7 @@ from acme2certifier.acme_srv.helper import (
     b64_encode,
     b64_url_recode,
     cert_der2pem,
+    cert_issued_by,
     cert_serial_get,
     config_ca_bundle_load,
     config_eab_profile_load,
@@ -63,6 +64,7 @@ class CAhandler(object):
         self.enrollment_config_log = False
         self.enrollment_config_log_skip_list = []
         self.profiles = {}
+        self._ca_cert = None
         self._ca_sha1 = None
         self._cacerts_pem = None
         self.err_msg_dic = error_dic_get(self.logger)
@@ -223,7 +225,7 @@ class CAhandler(object):
         if not api_host:
             return f"{CONFIGURATION_ERROR_DETAIL}: api_host missing", None
 
-        if self._cacerts_pem and self._ca_sha1:
+        if self._cacerts_pem and self._ca_sha1 and self._ca_cert:
             return None, self._cacerts_pem
 
         code, content, text = self._http_request("GET", f"{api_host}/cacerts")
@@ -241,6 +243,7 @@ class CAhandler(object):
             return self._http_failure(message, text), None
 
         try:
+            self._ca_cert = x509.load_der_x509_certificate(content)
             self._ca_sha1 = self._ca_sha1_from_der(content)
         except Exception as err:
             error = f"Could not parse /cacert: {err}"
@@ -387,6 +390,11 @@ class CAhandler(object):
         except Exception as err:
             self.logger.error("Could not parse certificate serial: %s", err)
             return (400, message, f"Invalid certificate: {err}")
+
+        # ca-sha1 and serial-number only name this certificate if the CA issued it
+        if not self._ca_cert or not cert_issued_by(self.logger, cert, self._ca_cert):
+            self.logger.error("Certificate was not issued by this CA")
+            return (400, message, "Certificate was not issued by this CA")
 
         reason = self._reason_normalize(rev_reason)
         params = urlencode(

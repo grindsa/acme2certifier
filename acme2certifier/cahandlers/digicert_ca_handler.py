@@ -8,6 +8,7 @@ from typing import Dict, List, Optional, Tuple
 from acme2certifier.acme_srv.helper import (
     b64_encode,
     cert_pem2der,
+    cert_raw_equal,
     cert_serial_get,
     config_eab_profile_load,
     config_enroll_config_log_load,
@@ -409,6 +410,24 @@ class CAhandler(object):
             # modify handler configuration in case of eab profiling
             if self.eab_profiling:
                 eab_profile_revocation_check(self.logger, self, certificate_raw)
+
+            held_code, held_content = self._api_get(
+                f"{self.api_url}certificate/{cert_serial}/download/format/pem"
+            )
+            held = None
+            if isinstance(held_content, dict):
+                held = held_content.get("pem") or held_content.get("certificate")
+            elif isinstance(held_content, str):
+                held = held_content
+            if held_code not in (200, 201) or not cert_raw_equal(
+                self.logger, certificate_raw, held
+            ):
+                self.logger.error("Certificate was not issued by this CA")
+                return (
+                    400,
+                    "urn:ietf:params:acme:error:serverInternal",
+                    "Certificate was not issued by this CA",
+                )
 
             revocation_url = f"{self.api_url}certificate/{cert_serial}/revoke"
             data_dic = {"skip_approval": True}

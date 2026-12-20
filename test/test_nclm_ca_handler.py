@@ -1448,12 +1448,20 @@ class TestACMEHandler(unittest.TestCase):
         "acme2certifier.cahandlers.nclm_ca_handler.CAhandler._revocation_status_poll"
     )
     @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._api_post")
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.request_operation")
+    @patch(
+        "acme2certifier.cahandlers.nclm_ca_handler.cert_raw_equal",
+        return_value=True,
+    )
     @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._cert_id_lookup")
     @patch("acme2certifier.cahandlers.nclm_ca_handler.error_dic_get")
-    def test_099_revoke(self, mock_err, mock_idl, mock_post, mock_poll):
+    def test_099_revoke(
+        self, mock_err, mock_idl, mock_equal, mock_req, mock_post, mock_poll
+    ):
         """test revoke"""
         mock_err.return_value = {"foo": "bar", "serverinternal": "serverinternal"}
         mock_idl.return_value = "cert_id"
+        mock_req.return_value = (200, {"der": "held"})
         mock_post.return_value = {"urls": {"job": "foo/v2/jobs/"}}
         mock_poll.return_value = (200, "message", "detail")
         self.assertEqual((200, "message", "detail"), self.cahandler.revoke("cert_raw"))
@@ -1467,12 +1475,20 @@ class TestACMEHandler(unittest.TestCase):
         "acme2certifier.cahandlers.nclm_ca_handler.CAhandler._revocation_status_poll"
     )
     @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._api_post")
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.request_operation")
+    @patch(
+        "acme2certifier.cahandlers.nclm_ca_handler.cert_raw_equal",
+        return_value=True,
+    )
     @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._cert_id_lookup")
     @patch("acme2certifier.cahandlers.nclm_ca_handler.error_dic_get")
-    def test_100_revoke(self, mock_err, mock_idl, mock_post, mock_poll, mock_eab):
+    def test_100_revoke(
+        self, mock_err, mock_idl, mock_equal, mock_req, mock_post, mock_poll, mock_eab
+    ):
         """test revoke"""
         mock_err.return_value = {"foo": "bar", "serverinternal": "serverinternal"}
         mock_idl.return_value = "cert_id"
+        mock_req.return_value = (200, {"der": "held"})
         mock_post.return_value = {"urls": {"foo": "foo"}}
         mock_poll.return_value = (200, "message", "detail")
         self.assertEqual(
@@ -1490,12 +1506,20 @@ class TestACMEHandler(unittest.TestCase):
         "acme2certifier.cahandlers.nclm_ca_handler.CAhandler._revocation_status_poll"
     )
     @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._api_post")
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.request_operation")
+    @patch(
+        "acme2certifier.cahandlers.nclm_ca_handler.cert_raw_equal",
+        return_value=True,
+    )
     @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._cert_id_lookup")
     @patch("acme2certifier.cahandlers.nclm_ca_handler.error_dic_get")
-    def test_101_revoke(self, mock_err, mock_idl, mock_post, mock_poll, mock_eab):
+    def test_101_revoke(
+        self, mock_err, mock_idl, mock_equal, mock_req, mock_post, mock_poll, mock_eab
+    ):
         """test revoke"""
         mock_err.return_value = {"foo": "bar", "serverinternal": "serverinternal"}
         mock_idl.return_value = "cert_id"
+        mock_req.return_value = (200, {"der": "held"})
         mock_post.return_value = {"urls": {"foo": "foo"}}
         mock_poll.return_value = (200, "message", "detail")
         self.cahandler.eab_profiling = True
@@ -1613,6 +1637,30 @@ class TestACMEHandler(unittest.TestCase):
         mock_eab.assert_called_once()
         mock_policy.assert_called_once()
         mock_template.assert_called_once()
+
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._api_post")
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.request_operation")
+    @patch(
+        "acme2certifier.cahandlers.nclm_ca_handler.cert_raw_equal",
+        return_value=False,
+    )
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._cert_id_lookup")
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.error_dic_get")
+    def test_110_revoke_held_cert_mismatch(
+        self, mock_err, mock_idl, mock_equal, mock_req, mock_post
+    ):
+        """revoke refuses when NCLM holds a different certificate"""
+        mock_err.return_value = {
+            "foo": "bar",
+            "serverinternal": "urn:ietf:params:acme:error:serverInternal",
+        }
+        mock_idl.return_value = "cert_id"
+        mock_req.return_value = (200, {"der": "other"})
+        code, message, detail = self.cahandler.revoke("cert_raw")
+        self.assertEqual(400, code)
+        self.assertEqual("Certificate was not issued by this CA", detail)
+        mock_post.assert_not_called()
+        self.assertTrue(message)
 
 
 if __name__ == "__main__":

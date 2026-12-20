@@ -32,6 +32,7 @@ from acme2certifier.acme_srv.helper import (
     b64_encode,
     cert_pem2der,
     cert_der2pem,
+    cert_issued_by,
     cert_serial_get,
     convert_string_to_byte,
     convert_byte_to_string,
@@ -1128,6 +1129,17 @@ class CAhandler(object):
                 400,
                 ACME_ERR_SERVER_INTERNAL,
                 CONFIGURATION_ERROR_DETAIL,
+            )
+
+        # the crl of this ca must only list serial numbers of certificates it issued
+        if not cert_issued_by(self.logger, cert_pem, ca_cert):
+            self.logger.warning(
+                "Certificate revoke failed: certificate was not issued by issuing_ca_cert"
+            )
+            return self._revoke_return(
+                400,
+                ACME_ERR_SERVER_INTERNAL,
+                "Certificate was not issued by this CA",
             )
 
         # build crl object

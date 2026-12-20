@@ -670,9 +670,12 @@ class TestCAhandler(unittest.TestCase):
 
     def test_054_revoke_public_error(self):
         # Simulate cert_serial_get returns a serial, _revoke returns error
-        with patch(
-            "acme2certifier.cahandlers.freeipa_ca_handler.cert_serial_get",
-            return_value="serial",
+        with (
+            patch(
+                "acme2certifier.cahandlers.freeipa_ca_handler.cert_serial_get",
+                return_value="serial",
+            ),
+            patch.object(self.handler, "_held_cert_matches", return_value=True),
         ):
             self.handler._revoke = MagicMock(return_value=(1, "fail", None))
             code, message, detail = self.handler.revoke("dummycert")
@@ -683,9 +686,12 @@ class TestCAhandler(unittest.TestCase):
 
     def test_055_revoke_public_success(self):
         # Simulate cert_serial_get returns a serial, _revoke returns success
-        with patch(
-            "acme2certifier.cahandlers.freeipa_ca_handler.cert_serial_get",
-            return_value="serial",
+        with (
+            patch(
+                "acme2certifier.cahandlers.freeipa_ca_handler.cert_serial_get",
+                return_value="serial",
+            ),
+            patch.object(self.handler, "_held_cert_matches", return_value=True),
         ):
             self.handler._revoke = MagicMock(
                 return_value=(0, "Certificate revoked successfully", None)
@@ -878,12 +884,29 @@ class TestCAhandler(unittest.TestCase):
                 "acme2certifier.cahandlers.freeipa_ca_handler.cert_serial_get",
                 return_value="serial",
             ),
+            patch.object(self.handler, "_held_cert_matches", return_value=True),
         ):
             self.handler._revoke = MagicMock(return_value=(200, "ok", None))
             code, message, detail = self.handler.revoke("cert")
         self.assertEqual((200, "ok", None), (code, message, detail))
         mock_eab.assert_called_once()
         mock_login.assert_called_once()
+
+    def test_066_revoke_held_cert_mismatch(self):
+        """revoke refuses when FreeIPA holds a different certificate under the serial"""
+        with (
+            patch(
+                "acme2certifier.cahandlers.freeipa_ca_handler.cert_serial_get",
+                return_value="serial",
+            ),
+            patch.object(self.handler, "_held_cert_matches", return_value=False),
+        ):
+            self.handler._revoke = MagicMock()
+            code, message, detail = self.handler.revoke("cert")
+        self.assertEqual(400, code)
+        self.assertEqual("Certificate was not issued by this CA", detail)
+        self.handler._revoke.assert_not_called()
+        self.assertTrue(message)
 
 
 if __name__ == "__main__":

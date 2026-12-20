@@ -11,6 +11,7 @@ from acme2certifier.acme_srv.helper import (
     b64_encode,
     b64_url_recode,
     build_pem_file,
+    cert_raw_equal,
     cert_serial_get,
     config_eab_profile_load,
     config_enroll_config_log_load,
@@ -1027,6 +1028,24 @@ class CAhandler(object):
         cert_id = self._cert_id_lookup(cert)
 
         if cert_id:
+            _code, held_dic = request_operation(
+                self.logger,
+                url=f"{self.api_host}{self.api_version}/certificates/{cert_id}",
+                headers=self.headers,
+                verify=self.ca_bundle,
+                proxy=self.proxy,
+                timeout=self.request_timeout,
+                retries=self.request_retries,
+                retry_backoff=self.request_retry_backoff,
+            )
+            held = held_dic.get("der") if isinstance(held_dic, dict) else None
+            if not cert_raw_equal(self.logger, cert, held):
+                self.logger.error("Certificate was not issued by this CA")
+                return (
+                    400,
+                    err_dic["serverinternal"],
+                    "Certificate was not issued by this CA",
+                )
             data_dic = {"reason": rev_reason, "time": rev_date}
             response = self._api_post(
                 f"{self.api_host}{self.api_version}/certificates/{cert_id}/revoke",

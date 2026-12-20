@@ -604,7 +604,16 @@ class TestCAhandler(unittest.TestCase):
         "acme2certifier.cahandlers.vault_ca_handler.cert_serial_get",
         return_value="abcdef1234",
     )
-    def test_026_revoke_success(self, mock_cert_serial_get, mock_eab, mock_log):
+    @patch(
+        "acme2certifier.cahandlers.vault_ca_handler.cert_raw_equal",
+        return_value=True,
+    )
+    def test_026_revoke_success(
+        self, mock_equal, mock_cert_serial_get, mock_eab, mock_log
+    ):
+        self.cahandler._api_get = MagicMock(
+            return_value=(200, {"data": {"certificate": "held"}})
+        )
         self.cahandler._api_post = MagicMock(return_value=(200, {}))
         code, message, detail = self.cahandler.revoke("dummy_cert")
         self.cahandler._api_post.assert_called_once()
@@ -625,7 +634,16 @@ class TestCAhandler(unittest.TestCase):
         "acme2certifier.cahandlers.vault_ca_handler.cert_serial_get",
         return_value="abcdef1234",
     )
-    def test_027_revoke_success(self, mock_cert_serial_get, mock_eab, mock_log):
+    @patch(
+        "acme2certifier.cahandlers.vault_ca_handler.cert_raw_equal",
+        return_value=True,
+    )
+    def test_027_revoke_success(
+        self, mock_equal, mock_cert_serial_get, mock_eab, mock_log
+    ):
+        self.cahandler._api_get = MagicMock(
+            return_value=(200, {"data": {"certificate": "held"}})
+        )
         self.cahandler._api_post = MagicMock(return_value=(200, {}))
         self.cahandler.eab_profiling = True
         code, message, detail = self.cahandler.revoke("dummy_cert")
@@ -647,7 +665,16 @@ class TestCAhandler(unittest.TestCase):
         "acme2certifier.cahandlers.vault_ca_handler.cert_serial_get",
         return_value="abcdef1234",
     )
-    def test_028_revoke_success(self, mock_cert_serial_get, mock_eab, mock_log):
+    @patch(
+        "acme2certifier.cahandlers.vault_ca_handler.cert_raw_equal",
+        return_value=True,
+    )
+    def test_028_revoke_success(
+        self, mock_equal, mock_cert_serial_get, mock_eab, mock_log
+    ):
+        self.cahandler._api_get = MagicMock(
+            return_value=(200, {"data": {"certificate": "held"}})
+        )
         self.cahandler._api_post = MagicMock(return_value=(200, {}))
         self.cahandler.enrollment_config_log = True
         code, message, detail = self.cahandler.revoke("dummy_cert")
@@ -663,7 +690,14 @@ class TestCAhandler(unittest.TestCase):
         "acme2certifier.cahandlers.vault_ca_handler.cert_serial_get",
         return_value="abcdef1234",
     )
-    def test_029_revoke_api_error(self, mock_cert_serial_get):
+    @patch(
+        "acme2certifier.cahandlers.vault_ca_handler.cert_raw_equal",
+        return_value=True,
+    )
+    def test_029_revoke_api_error(self, mock_equal, mock_cert_serial_get):
+        self.cahandler._api_get = MagicMock(
+            return_value=(200, {"data": {"certificate": "held"}})
+        )
         self.cahandler._api_post = MagicMock(return_value=(400, {"errors": ["fail"]}))
         code, message, detail = self.cahandler.revoke("dummy_cert")
         self.cahandler._api_post.assert_called_once()
@@ -675,7 +709,14 @@ class TestCAhandler(unittest.TestCase):
         "acme2certifier.cahandlers.vault_ca_handler.cert_serial_get",
         return_value="abcdef1234",
     )
-    def test_030_revoke_api_error(self, mock_cert_serial_get):
+    @patch(
+        "acme2certifier.cahandlers.vault_ca_handler.cert_raw_equal",
+        return_value=True,
+    )
+    def test_030_revoke_api_error(self, mock_equal, mock_cert_serial_get):
+        self.cahandler._api_get = MagicMock(
+            return_value=(200, {"data": {"certificate": "held"}})
+        )
         self.cahandler._api_post = MagicMock(return_value=(400, {"foo": ["fail"]}))
         code, message, detail = self.cahandler.revoke("dummy_cert")
         self.cahandler._api_post.assert_called_once()
@@ -736,6 +777,26 @@ class TestCAhandler(unittest.TestCase):
             "ERROR:test_a2c:Failed to parse request_retry_backoff parameter: could not convert string to float: 'invalid'",
             lcm.output,
         )
+
+    @patch(
+        "acme2certifier.cahandlers.vault_ca_handler.cert_serial_get",
+        return_value="abcdef1234",
+    )
+    @patch(
+        "acme2certifier.cahandlers.vault_ca_handler.cert_raw_equal",
+        return_value=False,
+    )
+    def test_036_revoke_held_cert_mismatch(self, mock_equal, mock_cert_serial_get):
+        """revoke refuses when Vault holds a different certificate under the serial"""
+        self.cahandler._api_get = MagicMock(
+            return_value=(200, {"data": {"certificate": "other"}})
+        )
+        self.cahandler._api_post = MagicMock()
+        code, message, detail = self.cahandler.revoke("dummy_cert")
+        self.assertEqual(code, 400)
+        self.assertEqual(detail, "Certificate was not issued by this CA")
+        self.cahandler._api_post.assert_not_called()
+        self.assertTrue(message)
 
 
 if __name__ == "__main__":

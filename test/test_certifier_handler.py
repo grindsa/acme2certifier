@@ -1218,6 +1218,11 @@ class TestACMEHandler(unittest.TestCase):
         "acme2certifier.cahandlers.certifier_ca_handler.eab_profile_revocation_check"
     )
     @patch("acme2certifier.cahandlers.certifier_ca_handler.CAhandler._api_post")
+    @patch("acme2certifier.cahandlers.certifier_ca_handler.CAhandler._api_get_json")
+    @patch(
+        "acme2certifier.cahandlers.certifier_ca_handler.cert_raw_equal",
+        return_value=True,
+    )
     @patch(
         "acme2certifier.cahandlers.certifier_ca_handler.CAhandler._cert_get_properties"
     )
@@ -1226,7 +1231,14 @@ class TestACMEHandler(unittest.TestCase):
         "acme2certifier.cahandlers.certifier_ca_handler.CAhandler._ca_get_properties"
     )
     def test_080_revoke(
-        self, mock_getca, mock_serial, mock_getcert, mock_post, mock_eab
+        self,
+        mock_getca,
+        mock_serial,
+        mock_getcert,
+        mock_equal,
+        mock_getjson,
+        mock_post,
+        mock_eab,
     ):
         """CAhandler.revoke() _ca_get_properties get_cert_properties returns cert_list revocation successful"""
         mock_getca.return_value = {"foo": "bar", "href": "href"}
@@ -1235,6 +1247,7 @@ class TestACMEHandler(unittest.TestCase):
             "foo": "bar",
             "certificates": [{"foo": "bar", "href": "href"}],
         }
+        mock_getjson.return_value = (None, {"certificate": "held"})
         mock_post.return_value = {}
         self.assertEqual((200, None, None), self.cahandler.revoke("cert"))
         self.assertFalse(mock_eab.called)
@@ -1243,6 +1256,11 @@ class TestACMEHandler(unittest.TestCase):
         "acme2certifier.cahandlers.certifier_ca_handler.eab_profile_revocation_check"
     )
     @patch("acme2certifier.cahandlers.certifier_ca_handler.CAhandler._api_post")
+    @patch("acme2certifier.cahandlers.certifier_ca_handler.CAhandler._api_get_json")
+    @patch(
+        "acme2certifier.cahandlers.certifier_ca_handler.cert_raw_equal",
+        return_value=True,
+    )
     @patch(
         "acme2certifier.cahandlers.certifier_ca_handler.CAhandler._cert_get_properties"
     )
@@ -1251,7 +1269,14 @@ class TestACMEHandler(unittest.TestCase):
         "acme2certifier.cahandlers.certifier_ca_handler.CAhandler._ca_get_properties"
     )
     def test_081_revoke(
-        self, mock_getca, mock_serial, mock_getcert, mock_post, mock_eab
+        self,
+        mock_getca,
+        mock_serial,
+        mock_getcert,
+        mock_equal,
+        mock_getjson,
+        mock_post,
+        mock_eab,
     ):
         """CAhandler.revoke() _ca_get_properties get_cert_properties returns cert_list revocation successful"""
         mock_getca.return_value = {"foo": "bar", "href": "href"}
@@ -1261,11 +1286,17 @@ class TestACMEHandler(unittest.TestCase):
             "foo": "bar",
             "certificates": [{"foo": "bar", "href": "href"}],
         }
+        mock_getjson.return_value = (None, {"certificate": "held"})
         mock_post.return_value = {}
         self.assertEqual((200, None, None), self.cahandler.revoke("cert"))
         self.assertTrue(mock_eab.called)
 
     @patch("acme2certifier.cahandlers.certifier_ca_handler.CAhandler._api_post")
+    @patch("acme2certifier.cahandlers.certifier_ca_handler.CAhandler._api_get_json")
+    @patch(
+        "acme2certifier.cahandlers.certifier_ca_handler.cert_raw_equal",
+        return_value=True,
+    )
     @patch(
         "acme2certifier.cahandlers.certifier_ca_handler.CAhandler._cert_get_properties"
     )
@@ -1273,7 +1304,9 @@ class TestACMEHandler(unittest.TestCase):
     @patch(
         "acme2certifier.cahandlers.certifier_ca_handler.CAhandler._ca_get_properties"
     )
-    def test_082_revoke(self, mock_getca, mock_serial, mock_getcert, mock_post):
+    def test_082_revoke(
+        self, mock_getca, mock_serial, mock_getcert, mock_equal, mock_getjson, mock_post
+    ):
         """CAhandler.revoke() _ca_get_properties get_cert_properties returns href. revocation returns status without message"""
         mock_getca.return_value = {"foo": "bar", "href": "href"}
         mock_serial.return_value = 123
@@ -1281,6 +1314,7 @@ class TestACMEHandler(unittest.TestCase):
             "foo": "bar",
             "certificates": [{"foo": "bar", "href": "href"}],
         }
+        mock_getjson.return_value = (None, {"certificate": "held"})
         mock_post.return_value = {"foo": "bar", "status": "status"}
         self.assertEqual(
             (400, "urn:ietf:params:acme:error:alreadyRevoked", "no details"),
@@ -1288,6 +1322,11 @@ class TestACMEHandler(unittest.TestCase):
         )
 
     @patch("acme2certifier.cahandlers.certifier_ca_handler.CAhandler._api_post")
+    @patch("acme2certifier.cahandlers.certifier_ca_handler.CAhandler._api_get_json")
+    @patch(
+        "acme2certifier.cahandlers.certifier_ca_handler.cert_raw_equal",
+        return_value=True,
+    )
     @patch(
         "acme2certifier.cahandlers.certifier_ca_handler.CAhandler._cert_get_properties"
     )
@@ -1295,7 +1334,9 @@ class TestACMEHandler(unittest.TestCase):
     @patch(
         "acme2certifier.cahandlers.certifier_ca_handler.CAhandler._ca_get_properties"
     )
-    def test_083_revoke(self, mock_getca, mock_serial, mock_getcert, mock_post):
+    def test_083_revoke(
+        self, mock_getca, mock_serial, mock_getcert, mock_equal, mock_getjson, mock_post
+    ):
         """CAhandler.revoke() _ca_get_properties get_cert_properties returns href. revocation returns status with message"""
         mock_getca.return_value = {"foo": "bar", "href": "href"}
         mock_serial.return_value = 123
@@ -1303,6 +1344,7 @@ class TestACMEHandler(unittest.TestCase):
             "foo": "bar",
             "certificates": [{"foo": "bar", "href": "href"}],
         }
+        mock_getjson.return_value = (None, {"certificate": "held"})
         mock_post.return_value = {
             "foo": "bar",
             "status": "status",
@@ -2006,6 +2048,36 @@ class TestACMEHandler(unittest.TestCase):
         self.cahandler.trigger("payload")
         mock_eab.assert_called_once()
         self.assertTrue(mock_getca.called)
+
+    @patch("acme2certifier.cahandlers.certifier_ca_handler.CAhandler._api_post")
+    @patch("acme2certifier.cahandlers.certifier_ca_handler.CAhandler._api_get_json")
+    @patch(
+        "acme2certifier.cahandlers.certifier_ca_handler.cert_raw_equal",
+        return_value=False,
+    )
+    @patch(
+        "acme2certifier.cahandlers.certifier_ca_handler.CAhandler._cert_get_properties"
+    )
+    @patch("acme2certifier.cahandlers.certifier_ca_handler.cert_serial_get")
+    @patch(
+        "acme2certifier.cahandlers.certifier_ca_handler.CAhandler._ca_get_properties"
+    )
+    def test_125_revoke_held_cert_mismatch(
+        self, mock_getca, mock_serial, mock_getcert, mock_equal, mock_getjson, mock_post
+    ):
+        """revoke refuses a Certifier-held certificate that does not match"""
+        mock_getca.return_value = {"foo": "bar", "href": "href"}
+        mock_serial.return_value = 123
+        mock_getcert.return_value = {
+            "foo": "bar",
+            "certificates": [{"foo": "bar", "href": "href"}],
+        }
+        mock_getjson.return_value = (None, {"certificate": "other"})
+        code, message, detail = self.cahandler.revoke("cert")
+        self.assertEqual(400, code)
+        self.assertEqual("Certificate was not issued by this CA", detail)
+        mock_post.assert_not_called()
+        self.assertTrue(message)
 
 
 if __name__ == "__main__":

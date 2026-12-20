@@ -516,8 +516,29 @@ class TestHaricaCAhandler(unittest.TestCase):
         "acme2certifier.cahandlers.harica_ca_handler.CAhandler._api_post_json",
         return_value=(200, {}),
     )
+    @patch(
+        "acme2certifier.cahandlers.harica_ca_handler.CAhandler._certificate_parse",
+        return_value=("bundle", "leaf"),
+    )
+    @patch(
+        "acme2certifier.cahandlers.harica_ca_handler.CAhandler._certificate_fetch",
+        return_value={"certificate": "held"},
+    )
+    @patch(
+        "acme2certifier.cahandlers.harica_ca_handler.cert_raw_equal",
+        return_value=True,
+    )
     def test_027_revoke_success(
-        self, mock_api, mock_txn, mock_db, mock_login, mock_cfg, mock_serial
+        self,
+        mock_equal,
+        mock_fetch,
+        mock_parse,
+        mock_api,
+        mock_txn,
+        mock_db,
+        mock_login,
+        mock_cfg,
+        mock_serial,
     ):
         code, message, detail = self.cahandler.revoke("cert-raw")
         self.assertEqual(code, 200)
@@ -547,8 +568,29 @@ class TestHaricaCAhandler(unittest.TestCase):
         "acme2certifier.cahandlers.harica_ca_handler.CAhandler._api_post_json",
         return_value=(200, {}),
     )
+    @patch(
+        "acme2certifier.cahandlers.harica_ca_handler.CAhandler._certificate_parse",
+        return_value=("bundle", "leaf"),
+    )
+    @patch(
+        "acme2certifier.cahandlers.harica_ca_handler.CAhandler._certificate_fetch",
+        return_value={"certificate": "held"},
+    )
+    @patch(
+        "acme2certifier.cahandlers.harica_ca_handler.cert_raw_equal",
+        return_value=True,
+    )
     def test_028_revoke_uses_stored_poll_identifier(
-        self, mock_api, mock_txn, mock_db, mock_login, mock_cfg, mock_serial
+        self,
+        mock_equal,
+        mock_fetch,
+        mock_parse,
+        mock_api,
+        mock_txn,
+        mock_db,
+        mock_login,
+        mock_cfg,
+        mock_serial,
     ):
         code, message, detail = self.cahandler.revoke("cert-raw")
         self.assertEqual(code, 200)
@@ -1453,8 +1495,29 @@ class TestHaricaCAhandler(unittest.TestCase):
         "acme2certifier.cahandlers.harica_ca_handler.CAhandler._api_post_json",
         return_value=(400, "denied"),
     )
+    @patch(
+        "acme2certifier.cahandlers.harica_ca_handler.CAhandler._certificate_parse",
+        return_value=("bundle", "leaf"),
+    )
+    @patch(
+        "acme2certifier.cahandlers.harica_ca_handler.CAhandler._certificate_fetch",
+        return_value={"certificate": "held"},
+    )
+    @patch(
+        "acme2certifier.cahandlers.harica_ca_handler.cert_raw_equal",
+        return_value=True,
+    )
     def test_086_revoke_api_fail(
-        self, mock_api, mock_txn, mock_db, mock_login, mock_cfg, mock_serial
+        self,
+        mock_equal,
+        mock_fetch,
+        mock_parse,
+        mock_api,
+        mock_txn,
+        mock_db,
+        mock_login,
+        mock_cfg,
+        mock_serial,
     ):
         code, message, detail = self.cahandler.revoke("cert")
         self.assertEqual(code, 500)
@@ -1678,6 +1741,52 @@ class TestHaricaCAhandler(unittest.TestCase):
         self.assertIn("stop", detail)
         mock_eab.assert_called_once()
         mock_login.assert_called_once()
+
+    @patch(
+        "acme2certifier.cahandlers.harica_ca_handler.cert_serial_get",
+        return_value="01AB",
+    )
+    @patch(
+        "acme2certifier.cahandlers.harica_ca_handler.CAhandler._config_check",
+        return_value=None,
+    )
+    @patch("acme2certifier.cahandlers.harica_ca_handler.CAhandler._login")
+    @patch(
+        "acme2certifier.cahandlers.harica_ca_handler.CAhandler._transaction_id_from_db",
+        return_value="txn-from-db",
+    )
+    @patch(
+        "acme2certifier.cahandlers.harica_ca_handler.CAhandler._certificate_fetch",
+        return_value={"certificate": "other"},
+    )
+    @patch(
+        "acme2certifier.cahandlers.harica_ca_handler.CAhandler._certificate_parse",
+        return_value=("bundle", "other-leaf"),
+    )
+    @patch(
+        "acme2certifier.cahandlers.harica_ca_handler.cert_raw_equal",
+        return_value=False,
+    )
+    @patch(
+        "acme2certifier.cahandlers.harica_ca_handler.CAhandler._api_post_json",
+    )
+    def test_103_revoke_held_cert_mismatch(
+        self,
+        mock_api,
+        mock_equal,
+        mock_parse,
+        mock_fetch,
+        mock_db,
+        mock_login,
+        mock_cfg,
+        mock_serial,
+    ):
+        """revoke refuses when HARICA holds a different certificate"""
+        code, message, detail = self.cahandler.revoke("cert-raw")
+        self.assertEqual(400, code)
+        self.assertEqual("Certificate was not issued by this CA", detail)
+        mock_api.assert_not_called()
+        self.assertTrue(message)
 
 
 if __name__ == "__main__":

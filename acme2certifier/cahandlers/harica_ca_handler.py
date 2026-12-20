@@ -20,6 +20,7 @@ from acme2certifier.acme_srv.helper import (
     b64_url_recode,
     build_pem_file,
     cert_pem2der,
+    cert_raw_equal,
     cert_serial_get,
     config_eab_profile_load,
     config_enroll_config_log_load,
@@ -1169,6 +1170,17 @@ class CAhandler(object):
             if not transaction_id:
                 detail = f"No HARICA transaction found for serial {cert_serial}"
                 return 404, message, detail
+            cert_data = self._certificate_fetch(transaction_id)
+            _bundle, leaf = (
+                self._certificate_parse(cert_data) if cert_data else (None, None)
+            )
+            if not cert_raw_equal(self.logger, certificate_raw, leaf):
+                self.logger.error("Certificate was not issued by this CA")
+                return (
+                    400,
+                    message,
+                    "Certificate was not issued by this CA",
+                )
             payload = {
                 "transactionId": transaction_id,
                 "name": "4.9.1.1.1.1",

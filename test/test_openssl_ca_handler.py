@@ -2126,6 +2126,10 @@ class TestACMEHandler(unittest.TestCase):
         self.assertTrue(mock_name.called)
         self.assertTrue(mock_nameattr.called)
 
+    @patch(
+        "acme2certifier.cahandlers.openssl_ca_handler.cert_issued_by",
+        return_value=True,
+    )
     @patch("builtins.open", mock_open(read_data="test"), create=True)
     @patch("datetime.datetime")
     @patch("os.path.exists")
@@ -2151,6 +2155,7 @@ class TestACMEHandler(unittest.TestCase):
         mock_revoke,
         mock_file,
         mock_datetime,
+        mock_issued,
     ):
         """test revoke)()"""
         self.cahandler.issuer_dict = {"issuing_ca_crl": "issuing_ca_crl"}
@@ -2173,7 +2178,12 @@ class TestACMEHandler(unittest.TestCase):
         self.assertTrue(mock_revoke.called)
         self.assertTrue(mock_file.called)
         self.assertTrue(mock_now.called)
+        mock_issued.assert_called_with(self.logger, "cert", "ca_cert")
 
+    @patch(
+        "acme2certifier.cahandlers.openssl_ca_handler.cert_issued_by",
+        return_value=True,
+    )
     @patch("builtins.open", mock_open(read_data="test"), create=True)
     @patch("datetime.datetime")
     @patch("os.path.exists")
@@ -2199,6 +2209,7 @@ class TestACMEHandler(unittest.TestCase):
         mock_revoke,
         mock_file,
         mock_datetime,
+        mock_issued,
     ):
         """test revoke)()"""
         self.cahandler.issuer_dict = {"issuing_ca_crl": "issuing_ca_crl"}
@@ -2222,6 +2233,10 @@ class TestACMEHandler(unittest.TestCase):
         self.assertTrue(mock_file.called)
         self.assertTrue(mock_now.called)
 
+    @patch(
+        "acme2certifier.cahandlers.openssl_ca_handler.cert_issued_by",
+        return_value=True,
+    )
     @patch("builtins.open", mock_open(read_data="test"), create=True)
     @patch("acme2certifier.cahandlers.openssl_ca_handler.isinstance", return_value=True)
     @patch("datetime.datetime")
@@ -2249,6 +2264,7 @@ class TestACMEHandler(unittest.TestCase):
         mock_file,
         mock_datetime,
         mock_instance,
+        mock_issued,
     ):
         """test revoke)()"""
         self.cahandler.issuer_dict = {"issuing_ca_crl": "issuing_ca_crl"}
@@ -2754,6 +2770,54 @@ class TestACMEHandler(unittest.TestCase):
         self.assertEqual(
             leaf.public_bytes(serialization.Encoding.DER), base64.b64decode(raw)
         )
+
+    @patch("acme2certifier.cahandlers.openssl_ca_handler.CAhandler._crlobject_build")
+    @patch("acme2certifier.cahandlers.openssl_ca_handler.cert_issued_by")
+    @patch("acme2certifier.cahandlers.openssl_ca_handler.cert_serial_get")
+    @patch("acme2certifier.cahandlers.openssl_ca_handler.CAhandler._ca_load")
+    def test_179_revoke_not_issued_by_ca(
+        self, mock_ca_load, mock_serial, mock_issued, mock_crl
+    ):
+        """revoke() rejects a certificate which issuing_ca_cert did not issue"""
+        self.cahandler.issuer_dict = {"issuing_ca_crl": "issuing_ca_crl"}
+        mock_ca_load.return_value = ("ca_key", "ca_cert")
+        mock_serial.return_value = 42
+        mock_issued.return_value = False
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            self.assertEqual(
+                (
+                    400,
+                    "urn:ietf:params:acme:error:serverInternal",
+                    "Certificate was not issued by this CA",
+                ),
+                self.cahandler.revoke("cert"),
+            )
+        self.assertIn(
+            "WARNING:test_a2c:Certificate revoke failed: certificate was not issued by issuing_ca_cert",
+            lcm.output,
+        )
+        mock_issued.assert_called_with(self.logger, "cert", "ca_cert")
+        self.assertFalse(mock_crl.called)
+
+    def test_180_revoke_cert_of_other_ca(self):
+        """revoke() does not create a crl for a certificate issued by another ca"""
+        self.cahandler.issuer_dict = {
+            "issuing_ca_key": self.dir_path + "/ca/sub-ca-key.pem",
+            "passphrase": b"Test1234",
+            "issuing_ca_cert": self.dir_path + "/ca/sub-ca-cert.pem",
+            "issuing_ca_crl": self.dir_path + "/ca/foo-ca-crl.pem",
+        }
+        with open(self.dir_path + "/ca/root-ca-client.txt", "r") as fso:
+            cert = fso.read().strip()
+        self.assertEqual(
+            (
+                400,
+                "urn:ietf:params:acme:error:serverInternal",
+                "Certificate was not issued by this CA",
+            ),
+            self.cahandler.revoke(cert),
+        )
+        self.assertFalse(os.path.exists(self.dir_path + "/ca/foo-ca-crl.pem"))
 
 
 if __name__ == "__main__":

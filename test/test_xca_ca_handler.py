@@ -819,15 +819,15 @@ class TestACMEHandler(unittest.TestCase):
     @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._revocation_search")
     @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._revocation_insert")
     @patch("acme2certifier.cahandlers.xca_ca_handler.cert_serial_get")
-    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._ca_load")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._cert_row_get")
     @patch("acme2certifier.cahandlers.xca_ca_handler.uts_to_date_utc")
     def test_077_revoke(
-        self, mock_date, mock_ca, mock_serial, mock_rev_insert, mock_search
+        self, mock_date, mock_row, mock_serial, mock_rev_insert, mock_search
     ):
         """CAhandler.revocation no serial"""
         self.cahandler.xdb_file = self.dir_path + "/ca/acme2certifier.xdb"
         mock_date.return_value = "foo"
-        mock_ca.return_value = ("key", "cert", 2)
+        mock_row.return_value = {"issuer": 2, "serial": "3E8"}
         mock_search.return_value = None
         mock_rev_insert.return_value = None
         mock_serial.return_value = 1000
@@ -843,15 +843,15 @@ class TestACMEHandler(unittest.TestCase):
     @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._revocation_search")
     @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._revocation_insert")
     @patch("acme2certifier.cahandlers.xca_ca_handler.cert_serial_get")
-    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._ca_load")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._cert_row_get")
     @patch("acme2certifier.cahandlers.xca_ca_handler.uts_to_date_utc")
     def test_078_revoke(
-        self, mock_date, mock_ca, mock_serial, mock_rev_insert, mock_search
+        self, mock_date, mock_row, mock_serial, mock_rev_insert, mock_search
     ):
         """CAhandler.revocation no serial"""
         self.cahandler.xdb_file = self.dir_path + "/ca/acme2certifier.xdb"
         mock_date.return_value = "foo"
-        mock_ca.return_value = ("key", "cert", 2)
+        mock_row.return_value = {"issuer": 2, "serial": "3E8"}
         mock_search.return_value = "foo"
         mock_rev_insert.return_value = 20
         mock_serial.return_value = 1000
@@ -868,15 +868,15 @@ class TestACMEHandler(unittest.TestCase):
     @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._revocation_search")
     @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._revocation_insert")
     @patch("acme2certifier.cahandlers.xca_ca_handler.cert_serial_get")
-    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._ca_load")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._cert_row_get")
     @patch("acme2certifier.cahandlers.xca_ca_handler.uts_to_date_utc")
     def test_079_revoke(
-        self, mock_date, mock_ca, mock_serial, mock_rev_insert, mock_search, mock_eab
+        self, mock_date, mock_row, mock_serial, mock_rev_insert, mock_search, mock_eab
     ):
         """CAhandler.revocation no serial"""
         self.cahandler.xdb_file = self.dir_path + "/ca/acme2certifier.xdb"
         mock_date.return_value = "foo"
-        mock_ca.return_value = ("key", "cert", 2)
+        mock_row.return_value = {"issuer": 2, "serial": "3E8"}
         mock_search.return_value = None
         mock_rev_insert.return_value = 20
         mock_serial.return_value = 1000
@@ -889,16 +889,16 @@ class TestACMEHandler(unittest.TestCase):
     @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._revocation_search")
     @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._revocation_insert")
     @patch("acme2certifier.cahandlers.xca_ca_handler.cert_serial_get")
-    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._ca_load")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._cert_row_get")
     @patch("acme2certifier.cahandlers.xca_ca_handler.uts_to_date_utc")
     def test_080_revoke(
-        self, mock_date, mock_ca, mock_serial, mock_rev_insert, mock_search, mock_eab
+        self, mock_date, mock_row, mock_serial, mock_rev_insert, mock_search, mock_eab
     ):
         """CAhandler.revocation no serial"""
         self.cahandler.xdb_file = self.dir_path + "/ca/acme2certifier.xdb"
         self.cahandler.eab_profiling = True
         mock_date.return_value = "foo"
-        mock_ca.return_value = ("key", "cert", 2)
+        mock_row.return_value = {"issuer": 2, "serial": "3E8"}
         mock_search.return_value = None
         mock_rev_insert.return_value = 20
         mock_serial.return_value = 1000
@@ -4275,6 +4275,49 @@ class TestACMEHandler(unittest.TestCase):
         mock_cn.return_value = None
         mock_san.return_value = ["IP:fdca:10::40"]
         self.assertEqual("fdca:10::40", self.cahandler._requestname_get("csr"))
+
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._revocation_check")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._cert_row_get")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.cert_serial_get")
+    def test_275_revoke_unknown_certificate(
+        self, mock_serial, mock_row, mock_rev_check
+    ):
+        """revoke fails when the submitted certificate is not in the XCA database"""
+        self.cahandler.xdb_file = self.dir_path + "/ca/acme2certifier.xdb"
+        mock_serial.return_value = 1000
+        mock_row.return_value = {}
+        self.assertEqual(
+            (
+                500,
+                "urn:ietf:params:acme:error:serverInternal",
+                "certificate lookup failed",
+            ),
+            self.cahandler.revoke("cert", "reason", None),
+        )
+        self.assertFalse(mock_rev_check.called)
+
+    def test_276_revoke_uses_stored_issuer(self):
+        """revoke files the row under the CA that issued the stored certificate"""
+        self.cahandler.xdb_file = self.dir_path + "/ca/acme2certifier.xdb"
+        cert = self.cahandler._cert_search("name", "client")["cert"]
+        serial = None
+        from acme2certifier.acme_srv.helper import cert_serial_get
+
+        serial = f"{cert_serial_get(self.cahandler.logger, cert):X}"
+        cert_dic = self.cahandler._cert_row_get(cert, serial)
+        issuer = cert_dic.get("issuer")
+        self.assertTrue(issuer)
+        self.assertEqual("0BCC30C544EF26A4", cert_dic.get("serial"))
+        self.cahandler.issuing_ca_name = "root-ca"
+        with patch(
+            "acme2certifier.cahandlers.xca_ca_handler.CAhandler._revocation_check",
+            return_value=(200, None, None),
+        ) as mock_check:
+            self.assertEqual(
+                (200, None, None), self.cahandler.revoke(cert, "reason", None)
+            )
+        mock_check.assert_called_once()
+        self.assertEqual(issuer, mock_check.call_args[0][1])
 
 
 if __name__ == "__main__":

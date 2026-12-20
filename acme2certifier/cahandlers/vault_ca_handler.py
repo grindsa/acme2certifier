@@ -13,6 +13,7 @@ from acme2certifier.acme_srv.helper import (
     b64_url_recode,
     build_pem_file,
     cert_pem2der,
+    cert_raw_equal,
     cert_serial_get,
     eab_profile_header_info_check,
     eab_profile_revocation_check,
@@ -351,6 +352,19 @@ class CAhandler(object):
             cert_serial = ":".join(
                 cert_serial[i : i + 2] for i in range(0, len(cert_serial), 2)
             ).lower()
+            held_code, held_content = self._api_get(
+                f"{self.vault_url}/v1/{self.vault_path}/cert/{cert_serial}"
+            )
+            held = None
+            if held_code in (200, 201) and isinstance(held_content, dict):
+                held = (held_content.get("data") or {}).get("certificate")
+            if not cert_raw_equal(self.logger, certificate_raw, held):
+                self.logger.error("Certificate was not issued by this CA")
+                return (
+                    400,
+                    "urn:ietf:params:acme:error:serverInternal",
+                    "Certificate was not issued by this CA",
+                )
             data_dic = {"serial_number": f"{cert_serial}"}
             revoke_url = f"{self.vault_url}/v1/{self.vault_path}/revoke"
             code, content = self._api_post(revoke_url, data_dic)

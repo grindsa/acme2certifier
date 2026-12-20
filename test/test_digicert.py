@@ -1073,10 +1073,16 @@ class TestACMEHandler(unittest.TestCase):
 
     @patch("acme2certifier.cahandlers.digicert_ca_handler.CAhandler._config_check")
     @patch("acme2certifier.cahandlers.digicert_ca_handler.CAhandler._api_put")
+    @patch("acme2certifier.cahandlers.digicert_ca_handler.CAhandler._api_get")
+    @patch(
+        "acme2certifier.cahandlers.digicert_ca_handler.cert_raw_equal",
+        return_value=True,
+    )
     @patch("acme2certifier.cahandlers.digicert_ca_handler.cert_serial_get")
-    def test_058_revoke(self, mock_serial, mock_put, mock_cfgchk):
+    def test_058_revoke(self, mock_serial, mock_equal, mock_get, mock_put, mock_cfgchk):
         """test revoke()"""
         mock_serial.return_value = "serial"
+        mock_get.return_value = (200, "held")
         mock_put.return_value = ("code", "content")
         self.assertEqual(("code", None, "content"), self.cahandler.revoke("cert"))
         self.assertFalse(mock_cfgchk.called)
@@ -1085,10 +1091,16 @@ class TestACMEHandler(unittest.TestCase):
         "acme2certifier.cahandlers.digicert_ca_handler.eab_profile_revocation_check"
     )
     @patch("acme2certifier.cahandlers.digicert_ca_handler.CAhandler._api_put")
+    @patch("acme2certifier.cahandlers.digicert_ca_handler.CAhandler._api_get")
+    @patch(
+        "acme2certifier.cahandlers.digicert_ca_handler.cert_raw_equal",
+        return_value=True,
+    )
     @patch("acme2certifier.cahandlers.digicert_ca_handler.cert_serial_get")
-    def test_059_revoke(self, mock_serial, mock_put, mock_eab):
+    def test_059_revoke(self, mock_serial, mock_equal, mock_get, mock_put, mock_eab):
         """test revoke()"""
         mock_serial.return_value = "serial"
+        mock_get.return_value = (200, "held")
         mock_put.return_value = ("code", "content")
         self.cahandler.eab_profiling = True
         self.assertEqual(("code", None, "content"), self.cahandler.revoke("cert"))
@@ -1106,10 +1118,16 @@ class TestACMEHandler(unittest.TestCase):
         )
 
     @patch("acme2certifier.cahandlers.digicert_ca_handler.CAhandler._api_put")
+    @patch("acme2certifier.cahandlers.digicert_ca_handler.CAhandler._api_get")
+    @patch(
+        "acme2certifier.cahandlers.digicert_ca_handler.cert_raw_equal",
+        return_value=True,
+    )
     @patch("acme2certifier.cahandlers.digicert_ca_handler.cert_serial_get")
-    def test_061_revoke(self, mock_serial, mock_put):
+    def test_061_revoke(self, mock_serial, mock_equal, mock_get, mock_put):
         """test revoke()"""
         mock_serial.return_value = "serial"
+        mock_get.return_value = (200, "held")
         mock_put.return_value = (204, "content")
         self.assertEqual((200, None, "content"), self.cahandler.revoke("cert"))
 
@@ -1169,6 +1187,25 @@ class TestACMEHandler(unittest.TestCase):
         self.assertTrue(
             any("Error while splitting SAN malformed" in line for line in lcm.output)
         )
+
+    @patch("acme2certifier.cahandlers.digicert_ca_handler.CAhandler._api_put")
+    @patch("acme2certifier.cahandlers.digicert_ca_handler.CAhandler._api_get")
+    @patch(
+        "acme2certifier.cahandlers.digicert_ca_handler.cert_raw_equal",
+        return_value=False,
+    )
+    @patch("acme2certifier.cahandlers.digicert_ca_handler.cert_serial_get")
+    def test_066_revoke_held_cert_mismatch(
+        self, mock_serial, mock_equal, mock_get, mock_put
+    ):
+        """revoke refuses when DigiCert holds a different certificate under the serial"""
+        mock_serial.return_value = "serial"
+        mock_get.return_value = (200, "other")
+        code, message, detail = self.cahandler.revoke("cert")
+        self.assertEqual(400, code)
+        self.assertEqual("Certificate was not issued by this CA", detail)
+        mock_put.assert_not_called()
+        self.assertTrue(message)
 
 
 if __name__ == "__main__":

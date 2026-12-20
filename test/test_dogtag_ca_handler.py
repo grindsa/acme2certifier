@@ -1241,6 +1241,7 @@ class TestCAhandler(unittest.TestCase):
                 "acme2certifier.cahandlers.dogtag_ca_handler.cert_serial_get",
                 return_value="serial",
             ) as mock_serial,
+            patch.object(self.cahandler, "_held_cert_matches", return_value=True),
             patch.object(
                 self.cahandler, "_revoke", return_value=(200, "ok", "")
             ) as mock_revoke,
@@ -1298,6 +1299,7 @@ class TestCAhandler(unittest.TestCase):
                 "acme2certifier.cahandlers.dogtag_ca_handler.cert_serial_get",
                 return_value="serial",
             ),
+            patch.object(self.cahandler, "_held_cert_matches", return_value=True),
             patch.object(self.cahandler, "_revoke", return_value=(200, "ok", "")),
             patch.object(self.cahandler.logger, "debug") as mock_debug,
         ):
@@ -1593,6 +1595,7 @@ class TestCAhandler(unittest.TestCase):
                 "acme2certifier.cahandlers.dogtag_ca_handler.cert_serial_get",
                 return_value="serial",
             ),
+            patch.object(self.cahandler, "_held_cert_matches", return_value=True),
             patch.object(
                 self.cahandler, "_revoke", return_value=(200, "ok", "")
             ),
@@ -1601,6 +1604,22 @@ class TestCAhandler(unittest.TestCase):
         self.assertEqual((200, "ok", ""), (code, msg, detail))
         mock_eab.assert_called_once()
         mock_login.assert_called_once()
+
+    def test_087_revoke_held_cert_mismatch(self):
+        """revoke refuses when Dogtag holds a different certificate under the serial"""
+        with (
+            patch(
+                "acme2certifier.cahandlers.dogtag_ca_handler.cert_serial_get",
+                return_value="serial",
+            ),
+            patch.object(self.cahandler, "_held_cert_matches", return_value=False),
+            patch.object(self.cahandler, "_revoke") as mock_revoke,
+        ):
+            code, message, detail = self.cahandler.revoke("certdata")
+        self.assertEqual(400, code)
+        self.assertEqual("Certificate was not issued by this CA", detail)
+        mock_revoke.assert_not_called()
+        self.assertTrue(message)
 
 
 if __name__ == "__main__":
