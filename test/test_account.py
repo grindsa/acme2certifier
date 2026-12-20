@@ -613,6 +613,23 @@ class TestExternalAccountBinding(unittest.TestCase):
             log_cm.output,
         )
 
+    def test_036_verify_mac_key_lookup_error(self):
+        """test verify answers 403 if the eab handler fails to look up the kid"""
+        payload = {
+            "externalaccountbinding": {"protected": "eyJraWQiOiAidGVzdF9raWQifQ=="}
+        }
+        self.eabhandler.return_value.__enter__.return_value.mac_key_get.side_effect = (
+            Exception("store down")
+        )
+        with self.assertLogs("test_a2c", level="ERROR") as log_cm:
+            code, message, detail = self.eab.verify(
+                payload, {"unauthorized": "unauthorized"}
+            )
+        self.assertEqual(code, 403)
+        self.assertEqual(message, "unauthorized")
+        self.assertEqual(detail, "invalid eab credentials")
+        self.assertIn("ERROR:test_a2c:EAB handler error: store down", log_cm.output)
+
 
 class TestAccount(unittest.TestCase):
     """test class for Account"""

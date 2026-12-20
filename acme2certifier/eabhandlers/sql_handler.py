@@ -10,7 +10,7 @@ from typing import Any, Dict, Optional
 
 from acme2certifier.acme_srv.helper import load_config
 from acme2certifier.acme_srv.helpers.eab_profile import EabProfileMixin
-from acme2certifier.eabhandlers.base import EABhandlerBase
+from acme2certifier.eabhandlers.base import EABhandlerBase, EABStoreError
 
 SQL_QUERY_NEW = "SELECT key_id, profile FROM acme_credential WHERE enabled = 1;"
 
@@ -46,15 +46,23 @@ class EABhandler(EABhandlerBase, EabProfileMixin):
         )
         self.logger.debug("EABhandler._config_load() ended")
 
-    def key_file_load(self) -> Dict[str, Any]:
-        """Load profiles from the eab credentials database."""
+    def key_file_load(self, strict: bool = False) -> Dict[str, Any]:
+        """Load profiles from the eab credentials database.
+
+        If the database cannot be queried an empty mapping is returned by
+        default; with ``strict`` set EABStoreError is raised instead.
+        """
         self.logger.debug("EABhandler.key_file_load()")
         data_dic: Dict[str, Any] = {}
         if self.db_host and self.db_name and self.db_user and self.db_password:
             if self.db_system == "mssql":
-                data_dic = self._load_mssql_profiles()
+                data_dic = self._load_mssql_profiles(strict)
             elif self.db_system == "postgres":
-                data_dic = self._load_postgres_profiles()
+                data_dic = self._load_postgres_profiles(strict)
+            elif strict:
+                raise EABStoreError(f"unsupported db_system: {self.db_system}")
+        elif strict:
+            raise EABStoreError("database connection is not configured")
         self.logger.debug("EABhandler.key_file.load() ended: {%s}", bool(data_dic))
         return data_dic
 
@@ -83,7 +91,7 @@ class EABhandler(EABhandlerBase, EabProfileMixin):
         )
         return pyodbc.connect(conn_str)
 
-    def _load_postgres_profiles(self) -> Dict[str, Any]:
+    def _load_postgres_profiles(self, strict: bool = False) -> Dict[str, Any]:
         """Load eab profiles from PostgreSQL via psycopg2."""
         self.logger.debug("EABhandler._load_postgres_profiles()")
         data_dic: Dict[str, Any] = {}
@@ -101,9 +109,11 @@ class EABhandler(EABhandlerBase, EabProfileMixin):
                 conn.close()
         except Exception as err:
             self.logger.error("EABhandler._load_postgres_profiles() error: %s", err)
+            if strict:
+                raise EABStoreError(f"profile lookup failed: {err}") from err
         return data_dic
 
-    def _load_mssql_profiles(self) -> Dict[str, Any]:
+    def _load_mssql_profiles(self, strict: bool = False) -> Dict[str, Any]:
         """Load eab profiles from MSSQL via pyodbc."""
         self.logger.debug("EABhandler._load_mssql_profiles()")
         data_dic: Dict[str, Any] = {}
@@ -121,6 +131,8 @@ class EABhandler(EABhandlerBase, EabProfileMixin):
                 conn.close()
         except Exception as err:
             self.logger.error("EABhandler._load_mssql_profiles() error: %s", err)
+            if strict:
+                raise EABStoreError(f"profile lookup failed: {err}") from err
         return data_dic
 
     def _profile_parse(self, profile: Any) -> Dict[str, Any]:
@@ -230,18 +242,16 @@ class EABhandler(EABhandlerBase, EabProfileMixin):
             )
 
     def mac_key_get(self, key_id: str) -> Optional[str]:
-        """Look up the MAC key for an external account binding key_id."""
+        """Look up the MAC key for an external account binding key_id.
+
+        None means the database was queried and holds no MAC key for the
+        key_id; EABStoreError is raised when the database could not be queried.
+        """
         self.logger.debug("EABhandler.mac_key_get(%s)", key_id)
         mac_key = None
         try:
-            if (
-                key_id
-                and self.db_host
-                and self.db_name
-                and self.db_user
-                and self.db_password
-            ):
-                data_dic = self.key_file_load()
+            if key_id:
+                data_dic = self.key_file_load(strict=True)
                 if key_id in data_dic:
                     mac_key = data_dic[key_id]["hmac"]
             else:
@@ -250,5 +260,8 @@ class EABhandler(EABhandlerBase, EabProfileMixin):
             self.logger.error(
                 "Failed to retrieve MAC key for key_id '%s': %s", key_id, err
             )
+            if isinstance(err, EABStoreError):
+                raise
+            raise EABStoreError(f"MAC key lookup failed: {err}") from err
         self.logger.debug("EABhandler.mac_key_get() ended with %s", bool(mac_key))
         return mac_key
