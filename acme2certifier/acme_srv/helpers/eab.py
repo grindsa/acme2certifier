@@ -21,21 +21,12 @@ from .security_gate import (
 from .validation import cn_validate
 from .domain_utils import allowed_domainlist_check
 from .eab_profile import EabProfileLookupError
-
-_EAB_CREDENTIAL_KEY_MARKERS = (
-    "password",
-    "passphrase",
-    "secret",
-    "token",
-    "hmac",
-    "api_key",
-)
+from .utils import parameter_name_is_secret
 
 
 def eab_profile_value_for_log(key: str, value: Any) -> Any:
     """Return *value* for debug logs, redacting credential-like profile keys."""
-    key_l = str(key).lower()
-    if any(marker in key_l for marker in _EAB_CREDENTIAL_KEY_MARKERS):
+    if parameter_name_is_secret(key):
         return "<redacted>"
     return value
 

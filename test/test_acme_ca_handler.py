@@ -3708,6 +3708,35 @@ class TestACMEHandler(unittest.TestCase):
             lcm.output,
         )
 
+    @patch("acme2certifier.acme_srv.helpers.config.header_info_lookup")
+    def test_178_eab_profile_list_check_redacts_credential(self, mock_hil):
+        """a credential given as a list is set on the handler but not logged"""
+        mock_hil.return_value = None
+        self.cahandler.eab_hmac_key = "old"
+        with self.assertLogs("test_a2c", level="DEBUG") as lcm:
+            result = self.cahandler.eab_profile_list_check(
+                None, "csr", "eab_hmac_key", ["s3cret-value", "other-value"]
+            )
+        self.assertIsNone(result)
+        self.assertEqual("s3cret-value", self.cahandler.eab_hmac_key)
+        joined = "\n".join(lcm.output)
+        self.assertNotIn("s3cret-value", joined)
+        self.assertNotIn("other-value", joined)
+        self.assertIn("setting attribute: eab_hmac_key to <redacted>", joined)
+
+    def test_179_eab_profile_list_check_unknown_attribute_redacts_credential(self):
+        """the error about an ignored list attribute does not show a credential"""
+        with self.assertLogs("test_a2c", level="DEBUG") as lcm:
+            result = self.cahandler.eab_profile_list_check(
+                None, "csr", "unknown_password", ["s3cret-value"]
+            )
+        self.assertIsNone(result)
+        self.assertNotIn("s3cret-value", "\n".join(lcm.output))
+        self.assertIn(
+            "ERROR:test_a2c:handler specific EAB profile list checking: ignore list attribute: key: unknown_password value: <redacted>",
+            lcm.output,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

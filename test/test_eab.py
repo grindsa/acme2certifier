@@ -1174,3 +1174,34 @@ def test_466_eab_profile_check_kid_not_in_profile_store(
         eab_profile_check(logger, cahandler, "testCSR", "testField")
         == "EAB profile lookup failed"
     )
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["auth_key", "requester_totp_seed", "approver_totp_seed", "enrollment_code"],
+)
+@patch("acme2certifier.acme_srv.helpers.config.header_info_lookup")
+def test_467_eab_profile_check_redacts_handler_credentials(
+    mock_hil: MagicMock,
+    key: str,
+    logger: logging.Logger,
+    capture_logs: Callable[..., AbstractContextManager[Any]],
+    FakeDBStore: type[Any],
+) -> None:
+    """a handler credential from a profile is applied but kept out of the log"""
+    mock_hil.return_value = None
+    secret = "s3cret-value"
+    for value in (secret, [secret]):
+        cahandler = FakeDBStore()
+        cahandler.profiles = {}
+        cahandler.header_info_field = "hil"
+        setattr(cahandler, key, "old")
+        with capture_logs("test_a2c", level="DEBUG") as lcm:
+            if isinstance(value, list):
+                eab_profile_list_check(logger, cahandler, None, "csr", key, value)
+            else:
+                eab_profile_string_check(logger, cahandler, key, value)
+        assert secret == getattr(cahandler, key)
+        joined = "\n".join(lcm.output)
+        assert secret not in joined
+        assert "<redacted>" in joined

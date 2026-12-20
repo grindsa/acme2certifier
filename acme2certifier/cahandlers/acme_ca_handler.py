@@ -47,6 +47,7 @@ from acme2certifier.acme_srv.helper import (
     uts_to_date_utc,
     handler_config_check,
 )
+from acme2certifier.acme_srv.helpers.eab import eab_profile_value_for_log
 from acme2certifier.acme_srv.helpers.security_gate import (
     eab_profile_path_under_base,
     eab_profile_warn_if_denied,
@@ -1011,7 +1012,9 @@ class CAhandler(object):
 
     def _eab_profile_list_set(self, csr: str, key: str, value: str) -> Optional[str]:
         self.logger.debug(
-            "CAhandler._acme_keyfile_set(): list: key: %s, value: %s", key, value
+            "CAhandler._acme_keyfile_set(): list: key: %s, value: %s",
+            key,
+            eab_profile_value_for_log(key, value),
         )
 
         self._eab_remember_paired_acme_urls(key, value)
@@ -1031,7 +1034,7 @@ class CAhandler(object):
         self.logger.debug(
             "CAhandler._eab_profile_list_set(): setting attribute: %s to %s",
             key,
-            new_value,
+            eab_profile_value_for_log(key, new_value),
         )
         setattr(self, key, new_value)
         if key == "acme_url":
@@ -1043,7 +1046,9 @@ class CAhandler(object):
     ) -> Optional[str]:
         """check eab profile list"""
         self.logger.debug(
-            "CAhandler._eab_profile_list_check(): list: key: %s, value: %s", key, value
+            "CAhandler._eab_profile_list_check(): list: key: %s, value: %s",
+            key,
+            eab_profile_value_for_log(key, value),
         )
 
         result = None
@@ -1085,7 +1090,7 @@ class CAhandler(object):
             self.logger.error(
                 "handler specific EAB profile list checking: ignore list attribute: key: %s value: %s",
                 key,
-                value,
+                eab_profile_value_for_log(key, value),
             )
 
         self.logger.debug("CAhandler._eab_profile_list_check() ended with: %s", result)

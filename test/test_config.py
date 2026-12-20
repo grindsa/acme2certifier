@@ -1998,3 +1998,26 @@ def test_242_csr_lookups_bound_to_enrollment_certificate(
             enrollment_certificate_reset(token, logger)
         assert enrollment_certificate_get() is None
         assert "foreign_profile" == profile_lookup(logger, "csr")
+
+
+@patch("acme2certifier.acme_srv.helpers.config.header_info_lookup")
+def test_243_client_parameter_validate_redacts_credential(
+    mock_lookup: MagicMock,
+    logger: logging.Logger,
+    capture_logs: Callable[..., AbstractContextManager[Any]],
+    FakeDBStore: type[Any],
+) -> None:
+    """the value chosen for a credential parameter is returned, not logged"""
+    mock_lookup.return_value = None
+    cahandler = FakeDBStore()
+    with capture_logs("test_a2c", level="DEBUG") as lcm:
+        assert ("s3cret-value", None) == client_parameter_validate(
+            logger, "csr", cahandler, "api_password", ["s3cret-value", "other"]
+        )
+        assert ("value0", None) == client_parameter_validate(
+            logger, "csr", cahandler, "parameter", ["value0", "value2"]
+        )
+    joined = "\n".join(lcm.output)
+    assert "s3cret-value" not in joined
+    assert "client_parameter_validate(api_password) ended with <redacted>/None" in joined
+    assert "client_parameter_validate(parameter) ended with value0/None" in joined
