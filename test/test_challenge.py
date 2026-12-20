@@ -2161,7 +2161,6 @@ class TestChallenge(unittest.TestCase):
             "challenge_validation_disable": True,
             "forward_address_check": True,
             "reverse_address_check": False,
-            "fcrdns_check_disable": False,
         }
         self.assertEqual(result, expected_settings)
 
@@ -2172,10 +2171,8 @@ class TestChallenge(unittest.TestCase):
         result = self.challenge._get_challenge_profile_settings(profile_dic, "test_kid")
 
         expected_settings = {
-            "challenge_validation_disable": False,
             "forward_address_check": False,
             "reverse_address_check": False,
-            "fcrdns_check_disable": False,
         }
         self.assertEqual(result, expected_settings)
 
@@ -2186,10 +2183,8 @@ class TestChallenge(unittest.TestCase):
         result = self.challenge._get_challenge_profile_settings(profile_dic, "test_kid")
 
         expected_settings = {
-            "challenge_validation_disable": False,
             "forward_address_check": False,
             "reverse_address_check": False,
-            "fcrdns_check_disable": False,
         }
         self.assertEqual(result, expected_settings)
 
@@ -3679,10 +3674,8 @@ class TestChallenge(unittest.TestCase):
         self.assertEqual(
             result,
             {
-                "challenge_validation_disable": False,
                 "forward_address_check": False,
                 "reverse_address_check": False,
-                "fcrdns_check_disable": False,
             },
         )
 
@@ -3981,6 +3974,110 @@ class TestChallenge(unittest.TestCase):
             self.challenge._apply_eab_challenge_profile("kid-01")
 
         self.challenge._apply_eab_profile_settings.assert_not_called()
+
+    def test_190_get_challenge_profile_settings_explicit_false(self):
+        """Disable keys set to False in the profile show up as False, not as missing"""
+        profile_dic = {
+            "test_kid": {
+                "challenge": {
+                    "challenge_validation_disable": "False",
+                    "fcrdns_check_disable": False,
+                }
+            }
+        }
+
+        result = self.challenge._get_challenge_profile_settings(profile_dic, "test_kid")
+
+        self.assertEqual(
+            result,
+            {
+                "challenge_validation_disable": False,
+                "forward_address_check": False,
+                "reverse_address_check": False,
+                "fcrdns_check_disable": False,
+            },
+        )
+
+    def test_191_apply_eab_profile_settings_explicit_false(self):
+        """False in the EAB profile switches checks back on that [Challenge] disabled"""
+        profile_dic = {
+            "test_kid": {
+                "challenge": {
+                    "challenge_validation_disable": "False",
+                    "fcrdns_check_disable": "False",
+                }
+            }
+        }
+        self.challenge.config.validation_disabled = True
+        self.challenge.config.forward_address_check = True
+        self.challenge.config.fcrdns_check_disable = True
+
+        settings = self.challenge._get_challenge_profile_settings(
+            profile_dic, "test_kid"
+        )
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            self.challenge._apply_eab_profile_settings(settings, "test_kid")
+
+        self.assertFalse(self.challenge.config.validation_disabled)
+        self.assertFalse(self.challenge.config.fcrdns_check_disable)
+        self.assertTrue(self.challenge.config.forward_address_check)
+        self.assertIn(
+            "INFO:test_a2c:Challenge validation is enabled via EAB profiling "
+            "(eab_kid: test_kid).",
+            lcm.output,
+        )
+        self.assertIn(
+            "INFO:test_a2c:fcrdns_check_disable is set to False via EAB profiling "
+            "(eab_kid: test_kid).",
+            lcm.output,
+        )
+
+    def test_192_apply_eab_profile_settings_missing_keys(self):
+        """Disable keys absent from the EAB profile leave the [Challenge] values alone"""
+        profile_dic = {"test_kid": {"challenge": {"reverse_address_check": "True"}}}
+        self.challenge.config.validation_disabled = True
+        self.challenge.config.fcrdns_check_disable = True
+
+        settings = self.challenge._get_challenge_profile_settings(
+            profile_dic, "test_kid"
+        )
+        self.challenge._apply_eab_profile_settings(settings, "test_kid")
+
+        self.assertTrue(self.challenge.config.validation_disabled)
+        self.assertTrue(self.challenge.config.fcrdns_check_disable)
+        self.assertTrue(self.challenge.config.reverse_address_check)
+
+    def test_193_perform_challenge_validation_eab_profile_explicit_false(self):
+        """Validation runs when the EAB profile sets challenge_validation_disable False"""
+        mock_eab_handler = Mock()
+        mock_eab_handler.return_value.__enter__ = Mock(
+            return_value=Mock(
+                key_file_load=Mock(
+                    return_value={
+                        "test_kid": {
+                            "challenge": {"challenge_validation_disable": "False"}
+                        }
+                    }
+                )
+            )
+        )
+        mock_eab_handler.return_value.__exit__ = Mock(return_value=False)
+        self.challenge.config.eab_profiling = True
+        self.challenge.config.eab_handler = mock_eab_handler
+        self.challenge.config.validation_disabled = True
+        self.challenge.config.forward_address_check = True
+        self.challenge.state_manager.transition_to_processing = Mock(return_value=True)
+        self.challenge._get_eab_kid_from_challenge = Mock(return_value="test_kid")
+        self.challenge._handle_validation_disabled = Mock(return_value=True)
+        self.challenge._execute_challenge_validation = Mock()
+        self.challenge._update_challenge_state_from_validation = Mock(
+            return_value=False
+        )
+
+        self.assertFalse(self.challenge._perform_challenge_validation("c1", {}))
+
+        self.challenge._handle_validation_disabled.assert_not_called()
+        self.challenge._execute_challenge_validation.assert_called_once_with("c1")
 
 
 if __name__ == "__main__":

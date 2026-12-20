@@ -1236,20 +1236,20 @@ class Challenge:
             challenge_profile = {}
 
         settings = {
-            "challenge_validation_disable": eab_profile_as_bool(
-                challenge_profile.get("challenge_validation_disable"), False
-            ),
             "forward_address_check": eab_profile_as_bool(
                 challenge_profile.get("forward_address_check"), False
             ),
             "reverse_address_check": eab_profile_as_bool(
                 challenge_profile.get("reverse_address_check"), False
             ),
-            "fcrdns_check_disable": eab_profile_as_bool(
-                challenge_profile.get("fcrdns_check_disable"), False
-            ),
         }
-        for key in CHALLENGE_TYPE_SUPPORT_KEYS:
+        # Copied only if the profile names them: False for a disable flag turns
+        # the check back on for this kid, an absent key leaves [Challenge] as is.
+        for key in (
+            "challenge_validation_disable",
+            "fcrdns_check_disable",
+            *CHALLENGE_TYPE_SUPPORT_KEYS,
+        ):
             if key in challenge_profile:
                 settings[key] = eab_profile_as_bool(challenge_profile[key])
 
@@ -1290,6 +1290,14 @@ class Challenge:
                 eab_kid,
             )
             self.config.fcrdns_check_disable = True
+        elif "fcrdns_check_disable" in settings:
+            # profile says False: this kid gets forward-confirmed reverse DNS again
+            if self.config.fcrdns_check_disable:
+                self.logger.info(
+                    "fcrdns_check_disable is set to False via EAB profiling (eab_kid: %s).",
+                    eab_kid,
+                )
+            self.config.fcrdns_check_disable = False
 
         # Decide after address-check overlay so global forward/reverse combine
         # with a profile that only sets challenge_validation_disable.
@@ -1301,6 +1309,14 @@ class Challenge:
                 reverse_address_check=self.config.reverse_address_check,
                 source=f"EAB profile (eab_kid: {eab_kid})",
             )
+        elif "challenge_validation_disable" in settings:
+            # profile says False: challenges of this kid are validated again
+            if self.config.validation_disabled:
+                self.logger.info(
+                    "Challenge validation is enabled via EAB profiling (eab_kid: %s).",
+                    eab_kid,
+                )
+            self.config.validation_disabled = False
 
         challenge_types_changed = False
         for key in CHALLENGE_TYPE_SUPPORT_KEYS:
