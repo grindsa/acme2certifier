@@ -14,7 +14,7 @@ ProfileResult = Union[str, bool]
 
 
 class EabProfileLookupError(Exception):
-    """The eab_kid bound to an account could not be read from the database."""
+    """The eab_kid or its profile entry could not be read for enrollment."""
 
 
 def chk_san_lists_get(logger: logging.Logger, csr: str) -> Tuple[List[str], List[bool]]:
@@ -112,6 +112,22 @@ def eab_profile_kid_entry_get(
     if not eab_kid or not isinstance(profiles_dic, dict) or eab_kid not in profiles_dic:
         return {}
     return eab_profile_entry_normalize(profiles_dic.get(eab_kid))
+
+
+def eab_profile_kid_entry_require(
+    profiles_dic: Any, eab_kid: Optional[str]
+) -> Dict[str, Any]:
+    """Strict variant of :func:`eab_profile_kid_entry_get` for a bound kid.
+
+    An entry without sections is a kid without restrictions. A kid that cannot
+    be found in the loaded store (listing or reading the store failed, kid
+    deleted) is something else and raises instead of returning ``{}``.
+    """
+    if eab_kid and (not isinstance(profiles_dic, dict) or eab_kid not in profiles_dic):
+        raise EabProfileLookupError(
+            f"EAB profile store has no entry for kid {eab_kid}"
+        )
+    return eab_profile_kid_entry_get(profiles_dic, eab_kid)
 
 
 def eab_profiles_normalize(profiles_dic: Any) -> Dict[str, Any]:
@@ -216,12 +232,25 @@ class EabProfileMixin:
         self.logger.debug("EABhandler.eab_kid_get() ended with: %s", eab_kid)
         return eab_kid
 
+    @staticmethod
+    def _eab_profile_entry_get(
+        profiles_dic: Any, eab_kid: Optional[str], revocation: bool
+    ) -> Dict[str, Any]:
+        """Return the kid entry; an unknown kid is an error during enrollment.
+
+        Revocation takes nothing but CA connection settings from the profile
+        and has to stay possible for certificates of a kid that is gone.
+        """
+        if revocation:
+            return eab_profile_kid_entry_get(profiles_dic, eab_kid)
+        return eab_profile_kid_entry_require(profiles_dic, eab_kid)
+
     def eab_profile_get(self, csr: str, revocation: bool = False) -> Dict[str, Any]:
         """Return the per-kid cahandler profile dict."""
         self.logger.debug("EABhandler._eab_profile_get()")
         profiles_dic = self.key_file_load()
         eab_kid = self.eab_kid_get(csr, revocation=revocation)
-        entry = eab_profile_kid_entry_get(profiles_dic, eab_kid)
+        entry = self._eab_profile_entry_get(profiles_dic, eab_kid, revocation)
         profile_dic = entry.get("cahandler", {}) if entry else {}
         if not isinstance(profile_dic, dict):
             profile_dic = {}
@@ -236,7 +265,7 @@ class EabProfileMixin:
         name = None
         profiles_dic = self.key_file_load()
         eab_kid = self.eab_kid_get(csr, revocation=revocation)
-        entry = eab_profile_kid_entry_get(profiles_dic, eab_kid)
+        entry = self._eab_profile_entry_get(profiles_dic, eab_kid, revocation)
         if "cahandler_name" in entry:
             name = entry["cahandler_name"]
         self.logger.debug("EABhandler.cahandler_name_get() ended with: %s", name)

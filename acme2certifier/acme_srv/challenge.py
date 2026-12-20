@@ -1326,17 +1326,23 @@ class Challenge:
         if not eab_kid or not (self.config.eab_profiling and self.config.eab_handler):
             return
 
+        from acme2certifier.acme_srv.helpers.eab_profile import (  # pylint: disable=C0415
+            EabProfileLookupError,
+            eab_profile_kid_entry_require,
+        )
+
         try:
             with self.config.eab_handler(self.logger) as eab_handler:
-                from acme2certifier.acme_srv.helpers.eab_profile import (  # pylint: disable=C0415
-                    eab_profile_kid_entry_get,
-                )
-
                 profile_dic = eab_handler.key_file_load()
-                if "challenge" not in eab_profile_kid_entry_get(profile_dic, eab_kid):
+                if "challenge" not in eab_profile_kid_entry_require(
+                    profile_dic, eab_kid
+                ):
                     return
                 settings = self._get_challenge_profile_settings(profile_dic, eab_kid)
                 self._apply_eab_profile_settings(settings, eab_kid)
+        except EabProfileLookupError:
+            # an unknown kid must not be offered the globally enabled challenge types
+            raise
         except Exception as err:
             self.logger.error(
                 "Failed to process EAB challenge profile (kid: %s): %s",
@@ -1359,22 +1365,26 @@ class Challenge:
         if not eab_kid:
             return
 
+        from acme2certifier.acme_srv.helpers.eab_profile import (  # pylint: disable=C0415
+            EabProfileLookupError,
+            eab_profile_kid_entry_require,
+        )
+
         # Load and apply EAB profile settings
         try:
             with self.config.eab_handler(self.logger) as eab_handler:
-                from acme2certifier.acme_srv.helpers.eab_profile import (  # pylint: disable=C0415
-                    eab_profile_kid_entry_get,
-                )
-
                 profile_dic = eab_handler.key_file_load()
 
                 # Check if profile contains challenge settings
-                if "challenge" in eab_profile_kid_entry_get(profile_dic, eab_kid):
+                if "challenge" in eab_profile_kid_entry_require(profile_dic, eab_kid):
                     settings = self._get_challenge_profile_settings(
                         profile_dic, eab_kid
                     )
                     self._apply_eab_profile_settings(settings, eab_kid)
 
+        except EabProfileLookupError:
+            # an unknown kid must not be validated under the global challenge settings
+            raise
         except Exception as err:
             self.logger.error(
                 "Failed to process EAB profile for challenge %s (kid: %s): %s",

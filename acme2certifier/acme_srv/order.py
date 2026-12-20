@@ -515,9 +515,15 @@ class Order(object):
         if not eab_kid:
             return None
 
+        from acme2certifier.acme_srv.helpers.eab_profile import (  # pylint: disable=C0415
+            EabProfileLookupError,
+            eab_profile_kid_entry_require,
+        )
+
         try:
             with self.config.eab_handler(self.logger) as eab_handler:
                 profile_dic = eab_handler.key_file_load()
+                eab_profile_kid_entry_require(profile_dic, eab_kid)
                 # load allowed_iplist and allowed_domainlist from eab profile if specified
                 self.config.allowed_iplist = self._load_eab_profile_param(
                     profile_dic, eab_kid, "allowed_iplist", self.config.allowed_iplist
@@ -600,6 +606,13 @@ class Order(object):
                     default=bool(self.config.profiles_check_disable),
                 )
 
+        except EabProfileLookupError as err:
+            self.logger.error(
+                "Failed to look up EAB profile for Account %s: %s",
+                account_name,
+                err,
+            )
+            return self.error_msg_dic["serverinternal"]
         except Exception as err:
             self.logger.error(
                 "Failed to process EAB profile for Account %s (kid: %s): %s",

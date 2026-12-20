@@ -488,6 +488,34 @@ class TestEABHashicorpVaultHandler(unittest.TestCase):
             )
         )
 
+    @patch("acme2certifier.eabhandlers.hashicorp_vault_handler.EABhandler.eab_kid_get")
+    @patch("acme2certifier.eabhandlers.hashicorp_vault_handler.EABhandler._api_get")
+    def test_041_eab_profile_get_list_refused(self, mock_api, mock_kid):
+        """A refused list does not make the profile of a readable kid empty"""
+        from acme2certifier.acme_srv.helpers.eab_profile import EabProfileLookupError
+
+        self.eabhandler.vault_url = "http://vault:8200"
+        self.eabhandler.vault_token = "token"
+        mock_kid.return_value = "keyid_00"
+        secret = {"hmac": "mac", "cahandler": {"profile": "customer"}}
+
+        def _api_get(url):
+            if url.endswith("?list=true"):
+                return (403, {"errors": ["permission denied"]})
+            return (200, {"data": {"data": secret}})
+
+        mock_api.side_effect = _api_get
+        # the hmac is read by kid, so the account can still authenticate
+        self.assertEqual("mac", self.eabhandler.mac_key_get("keyid_00"))
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            with self.assertRaises(EabProfileLookupError):
+                self.eabhandler.eab_profile_get("csr")
+            with self.assertRaises(EabProfileLookupError):
+                self.eabhandler.cahandler_name_get("csr")
+        self.assertTrue(any("http_code=403" in line for line in lcm.output))
+        # revoking a certificate of a kid without entry is still possible
+        self.assertEqual({}, self.eabhandler.eab_profile_get("cert", revocation=True))
+
 
 if __name__ == "__main__":
     unittest.main()

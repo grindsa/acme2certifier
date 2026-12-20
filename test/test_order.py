@@ -4410,6 +4410,46 @@ class TestOrderClass(unittest.TestCase):
         self.assertEqual(detail, "EAB profile lookup failed")
         mock_enroll.assert_not_called()
 
+    def test_255_apply_eab_profile_kid_not_in_profile_store(self):
+        """a bound kid without profile entry is not given the global settings"""
+        self.order.config.eab_profiling = True
+        self.order.config.allowed_domainlist = ["global.example.com"]
+        self.order.repository.account_lookup.return_value = {"eab_kid": "kid1"}
+        mock_eab_handler = MagicMock()
+        mock_eab_handler.__enter__.return_value.key_file_load.return_value = {}
+        self.order.config.eab_handler = MagicMock(return_value=mock_eab_handler)
+
+        with self.assertLogs("test_a2c", level="ERROR") as lcm:
+            self.assertEqual(
+                self.order.error_msg_dic["serverinternal"],
+                self.order._apply_eab_profile("acct"),
+            )
+        self.assertIn(
+            "ERROR:test_a2c:Failed to look up EAB profile for Account acct: "
+            "EAB profile store has no entry for kid kid1",
+            lcm.output,
+        )
+        self.assertEqual(self.order.config.allowed_domainlist, ["global.example.com"])
+
+    def test_256_create_order_eab_profile_store_missing_kid(self):
+        """create_order() refuses the order if the bound kid is not in the store"""
+        self.order.config.eab_profiling = True
+        self.order.repository.account_lookup.return_value = {"eab_kid": "kid1"}
+        mock_eab_handler = MagicMock()
+        mock_eab_handler.__enter__.return_value.key_file_load.return_value = {}
+        self.order.config.eab_handler = MagicMock(return_value=mock_eab_handler)
+        with (
+            patch.object(self.order, "_check_identifiers_validity") as mock_check,
+            patch.object(self.order, "_add_order_and_authorizations") as mock_add,
+        ):
+            error, _detail, _order_name, auth_dic, _expires = self.order.create_order(
+                {"identifiers": [{"type": "dns", "value": "example.com"}]}, "acct"
+            )
+        self.assertEqual(self.order.error_msg_dic["serverinternal"], error)
+        self.assertFalse(auth_dic)
+        mock_check.assert_not_called()
+        mock_add.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
