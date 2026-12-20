@@ -410,6 +410,8 @@ class CAhandler(KerberosAuthMixin):
         # kinit missing/failed (e.g. Debian unit PATH without /usr/bin): Certsrv
         # acquire_cred_with_password runs inside enroll()'s KRB5_CONFIG scope.
         self._kerberos_cleanup_temporary_ccache()
+        # Do not reuse a leftover ticket from a previous enrollment.
+        self.krb5_cache = None
         self.logger.warning(
             "Password kinit unavailable; falling back to in-process GSSAPI password auth"
         )
@@ -427,6 +429,38 @@ class CAhandler(KerberosAuthMixin):
         return self._kerberos_acquire_keytab_credentials(
             gssapi_required_error="gssapi module is required for gssapi keytab authentication."
         )
+
+    def _eab_kerberos_snapshot(
+        self,
+    ) -> Tuple[
+        Optional[str], Optional[str], Optional[str], Optional[str], Optional[str]
+    ]:
+        """Capture Kerberos identity fields before an EAB profile is applied."""
+        return (
+            self.user,
+            self.password,
+            self.krb5_principal,
+            self.krb5_keytab,
+            self.krb5_cache,
+        )
+
+    def _eab_kerberos_profile_apply(
+        self,
+        before: Tuple[
+            Optional[str], Optional[str], Optional[str], Optional[str], Optional[str]
+        ],
+    ) -> None:
+        """Drop leftover keytab/cache when the profile selected another account."""
+        self.logger.debug("CAhandler._eab_kerberos_profile_apply()")
+        user, password, principal, keytab, cache = before
+        creds_changed = (self.user, self.password) != (user, password)
+        keytab_changed = (self.krb5_principal, self.krb5_keytab) != (principal, keytab)
+        if creds_changed and not keytab_changed:
+            self.krb5_principal = None
+            self.krb5_keytab = None
+        if (creds_changed or keytab_changed) and self.krb5_cache == cache:
+            self.krb5_cache = None
+        self.logger.debug("CAhandler._eab_kerberos_profile_apply() ended")
 
     def _credentials_are_configured(self) -> bool:
         """check credential completeness based on selected auth mode"""
@@ -690,19 +724,7 @@ class CAhandler(KerberosAuthMixin):
         if https_error:
             return (https_error, cert_bundle, cert_raw, None)
 
-        kerberos_error = self._kerberos_prepare_gssapi_backend()
-        if kerberos_error:
-            self.logger.error("Kerberos backend setup failed: %s", kerberos_error)
-            self._kerberos_cleanup_temporary_ccache()
-            return (kerberos_error, None, None, None)
-
-        gssapi_creds, gssapi_creds_error = self._kerberos_gssapi_creds_from_cache()
-        if gssapi_creds_error:
-            self.logger.error("Kerberos credential load failed: %s", gssapi_creds_error)
-            self._kerberos_cleanup_temporary_ccache()
-            return (gssapi_creds_error, None, None, None)
-        self._gssapi_creds = gssapi_creds
-
+        kerberos_before = self._eab_kerberos_snapshot()
         # check for eab profiling and header_info
         error = eab_profile_header_info_check(
             self.logger, self, csr, self.profile_mapping_field
@@ -710,6 +732,7 @@ class CAhandler(KerberosAuthMixin):
         if error:
             self.logger.error("EAB profile check failed: %s", error)
         else:
+            self._eab_kerberos_profile_apply(kerberos_before)
             # Re-check after profile: kid profiles may override url.
             https_error = self._enrollment_url_https_check()
             if https_error:
@@ -719,6 +742,24 @@ class CAhandler(KerberosAuthMixin):
                 if error:
                     self.logger.error("Template allowlist check failed: %s", error)
                 else:
+                    kerberos_error = self._kerberos_prepare_gssapi_backend()
+                    if kerberos_error:
+                        self.logger.error(
+                            "Kerberos backend setup failed: %s", kerberos_error
+                        )
+                        self._kerberos_cleanup_temporary_ccache()
+                        return (kerberos_error, None, None, None)
+
+                    gssapi_creds, gssapi_creds_error = (
+                        self._kerberos_gssapi_creds_from_cache()
+                    )
+                    if gssapi_creds_error:
+                        self.logger.error(
+                            "Kerberos credential load failed: %s", gssapi_creds_error
+                        )
+                        self._kerberos_cleanup_temporary_ccache()
+                        return (gssapi_creds_error, None, None, None)
+                    self._gssapi_creds = gssapi_creds
                     # explicit GSSAPI creds for the TGT; KRB5_CONFIG scoped for TGS/SPNEGO
                     with self._kerberos_runtime_environment():
                         error, cert_bundle, cert_raw = self._enroll(csr)

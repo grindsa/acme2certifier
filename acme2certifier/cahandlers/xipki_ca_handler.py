@@ -329,6 +329,9 @@ class CAhandler(object):
         error = eab_profile_header_info_check(
             self.logger, self, csr, self.profile_mapping_field
         )
+        if self.eab_profiling:
+            # api_user/api_password may have been replaced by the eab profile
+            self._auth_set()
         if error:
             self.logger.warning("CSR check failed: %s", error)
         else:
@@ -366,6 +369,8 @@ class CAhandler(object):
 
         if self.eab_profiling:
             eab_profile_revocation_check(self.logger, self, cert)
+            # api_user/api_password may have been replaced by the eab profile
+            self._auth_set()
 
         api_host = self._api_host_normalize()
         if not api_host:

@@ -1921,6 +1921,92 @@ class TestACMEHandler(unittest.TestCase):
         self.assertTrue(break_loop)
         mock_req_op.assert_not_called()
 
+    @patch(
+        "acme2certifier.cahandlers.certifier_ca_handler.eab_profile_header_info_check"
+    )
+    def test_121_csr_check_rebinds_auth_after_profile(self, mock_eab):
+        """_csr_check rebuilds Basic auth from profile credentials"""
+
+        def _apply_profile(_logger, cahandler, _csr, _field):
+            cahandler.api_user = "tenant"
+            cahandler.api_password = "tenant-password"
+            return None
+
+        mock_eab.side_effect = _apply_profile
+        self.cahandler.eab_profiling = True
+        self.cahandler.api_user = "admin"
+        self.cahandler.api_password = "admin-password"
+        self.cahandler._auth_set()
+        self.assertIsNone(self.cahandler._csr_check("csr"))
+        self.assertEqual("tenant", self.cahandler.session.auth.username)
+        self.assertEqual("tenant-password", self.cahandler.session.auth.password)
+
+    @patch("acme2certifier.cahandlers.certifier_ca_handler.CAhandler._request_poll")
+    @patch("acme2certifier.cahandlers.certifier_ca_handler.CAhandler._csr_check")
+    def test_122_poll_applies_profile(self, mock_csr, mock_poll):
+        """poll applies the EAB profile before talking to the CA"""
+        mock_csr.return_value = None
+        mock_poll.return_value = (
+            "error",
+            "cert_bundle",
+            "cert_raw",
+            "poll_identifier",
+            "rejected",
+        )
+        self.cahandler.eab_profiling = True
+        self.assertEqual(
+            ("error", "cert_bundle", "cert_raw", "poll_identifier", "rejected"),
+            self.cahandler.poll("cert_name", "poll_identifier", "csr"),
+        )
+        mock_csr.assert_called_once_with("csr")
+        self.assertTrue(mock_poll.called)
+
+    @patch(
+        "acme2certifier.cahandlers.certifier_ca_handler.eab_profile_revocation_check"
+    )
+    @patch(
+        "acme2certifier.cahandlers.certifier_ca_handler.CAhandler._ca_get_properties"
+    )
+    def test_123_revoke_rebinds_auth_after_profile(self, mock_getca, mock_eab):
+        """revoke rebuilds Basic auth from profile credentials"""
+
+        def _apply_profile(_logger, cahandler, _cert):
+            cahandler.api_user = "tenant"
+            cahandler.api_password = "tenant-password"
+
+        mock_eab.side_effect = _apply_profile
+        mock_getca.return_value = {}
+        self.cahandler.eab_profiling = True
+        self.cahandler.api_user = "admin"
+        self.cahandler.api_password = "admin-password"
+        self.cahandler._auth_set()
+        self.cahandler.revoke("cert")
+        self.assertEqual("tenant", self.cahandler.session.auth.username)
+
+    @patch(
+        "acme2certifier.cahandlers.certifier_ca_handler.eab_profile_revocation_check"
+    )
+    @patch(
+        "acme2certifier.cahandlers.certifier_ca_handler.CAhandler._ca_get_properties"
+    )
+    @patch("acme2certifier.cahandlers.certifier_ca_handler.b64_encode")
+    @patch("acme2certifier.cahandlers.certifier_ca_handler.cert_pem2der")
+    @patch("acme2certifier.cahandlers.certifier_ca_handler.b64_decode")
+    def test_124_trigger_applies_profile(
+        self, mock_b64dec, mock_p2d, mock_b64enc, mock_getca, mock_eab
+    ):
+        """trigger applies the EAB profile before talking to the CA"""
+        mock_b64dec.return_value = b"cert"
+        mock_p2d.return_value = b"der"
+        mock_b64enc.return_value = "cert_raw"
+        mock_getca.return_value = {}
+        self.cahandler.eab_profiling = True
+        self.cahandler.api_user = "admin"
+        self.cahandler.api_password = "admin-password"
+        self.cahandler.trigger("payload")
+        mock_eab.assert_called_once()
+        self.assertTrue(mock_getca.called)
+
 
 if __name__ == "__main__":
 

@@ -408,7 +408,7 @@ class CAhandler(object):
         if cert_serial:
             # modify handler configuration in case of eab profiling
             if self.eab_profiling:
-                self._config_check()
+                eab_profile_revocation_check(self.logger, self, certificate_raw)
 
             revocation_url = f"{self.api_url}certificate/{cert_serial}/revoke"
             data_dic = {"skip_approval": True}

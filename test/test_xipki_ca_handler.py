@@ -615,6 +615,24 @@ class TestACMEHandler(unittest.TestCase):
         self.assertIsNone(cert_raw)
         self.assertIsNone(poll)
 
+    @patch("acme2certifier.cahandlers.xipki_ca_handler.eab_profile_header_info_check")
+    def test_039_enroll_rebinds_auth_after_profile(self, mock_eab):
+        """enroll rebuilds Basic auth from profile credentials"""
+
+        def _apply_profile(_logger, cahandler, _csr, _field):
+            cahandler.api_user = "tenant"
+            cahandler.api_password = "tenant-password"
+            return "stop"
+
+        mock_eab.side_effect = _apply_profile
+        self.cahandler.eab_profiling = True
+        self.cahandler.api_user = "admin"
+        self.cahandler.api_password = "admin-password"
+        self.cahandler._auth_set()
+        error, _bundle, _raw, _poll = self.cahandler.enroll("csr")
+        self.assertEqual("stop", error)
+        self.assertEqual("tenant", self.cahandler.session.auth.username)
+
 
 if __name__ == "__main__":
     unittest.main()

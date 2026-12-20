@@ -17,6 +17,7 @@ from acme2certifier.acme_srv.helper import (
     cert_serial_get,
     handler_config_check,
     eab_profile_header_info_check,
+    eab_profile_revocation_check,
     config_enroll_config_log_load,
     config_profile_load,
     config_eab_profile_load,
@@ -231,6 +232,21 @@ class CAhandler(object):
             self.logger.error(f"Unexpected request exception during login: {e}")
             return {"error": f"Unexpected request exception during login: {e}"}
         return None
+
+    def _profile_login(self, login_data: Tuple[str, str, str]) -> str:
+        """login again if the eab profile replaced api_host, api_user or api_password"""
+        self.logger.debug("CAhandler._profile_login()")
+        error = None
+        if login_data != (self.api_host, self.api_user, self.api_password):
+            if self.session:
+                self.session.close()
+                self.session = None
+            if self._login():
+                error = "Login to FreeIPA failed"
+            else:
+                self._extract_api_version()
+        self.logger.debug("CAhandler._profile_login() ended with: %s", error)
+        return error
 
     def _ipa_ping(self) -> bool:
         """
@@ -562,9 +578,12 @@ class CAhandler(object):
         cert_raw = None
         poll_identifier = None
 
+        login_data = (self.api_host, self.api_user, self.api_password)
         error = eab_profile_header_info_check(
             self.logger, self, csr, self.profile_mapping_field
         )
+        if not error:
+            error = self._profile_login(login_data)
 
         if not error:
             # optional: lookup http header information from request
@@ -631,6 +650,17 @@ class CAhandler(object):
         self.logger.debug("CAhandler.revoke()")
 
         if cert:
+            login_data = (self.api_host, self.api_user, self.api_password)
+            if self.eab_profiling:
+                eab_profile_revocation_check(self.logger, self, cert)
+            login_error = self._profile_login(login_data)
+            if login_error:
+                self.logger.debug("Certificate.revoke() ended")
+                return (
+                    500,
+                    "urn:ietf:params:acme:error:serverInternal",
+                    login_error,
+                )
             serial = cert_serial_get(self.logger, cert, hexformat=True)
 
             if serial:

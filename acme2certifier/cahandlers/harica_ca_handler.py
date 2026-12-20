@@ -31,6 +31,7 @@ from acme2certifier.acme_srv.helper import (
     csr_cn_lookup,
     csr_san_get,
     eab_profile_header_info_check,
+    eab_profile_revocation_check,
     enrollment_config_log,
     error_dic_get,
     handler_config_check,
@@ -1097,6 +1098,10 @@ class CAhandler(object):
         if not poll_identifier:
             return "Missing poll_identifier", None, None, poll_identifier, rejected
 
+        error = self._csr_check(_csr)
+        if error:
+            return error, None, None, poll_identifier, rejected
+
         try:
             self._login(
                 self.requester_email,
@@ -1147,6 +1152,8 @@ class CAhandler(object):
             return 400, message, detail
 
         try:
+            if self.eab_profiling:
+                eab_profile_revocation_check(self.logger, self, certificate_raw)
             error = self._config_check()
             if error:
                 detail = error

@@ -17,6 +17,7 @@ from acme2certifier.acme_srv.helper import (
     cert_serial_get,
     handler_config_check,
     eab_profile_header_info_check,
+    eab_profile_revocation_check,
     config_enroll_config_log_load,
     config_option_load,
     config_ca_bundle_load,
@@ -888,6 +889,12 @@ class CAhandler(object):
             )
             return (error, cert_bundle, cert_raw, poll_identifier)
 
+        if self.eab_profiling:
+            if self.session:
+                self.session.close()
+                self.session = None
+            self._login()
+
         self._api_version_get()
 
         if self.enrollment_config_log:
@@ -1014,6 +1021,13 @@ class CAhandler(object):
         self.logger.debug("CAhandler.revoke()")
 
         if cert:
+            if self.eab_profiling:
+                eab_profile_revocation_check(self.logger, self, cert)
+                if self.session:
+                    self.session.close()
+                    self.session = None
+                self._login()
+
             serial = cert_serial_get(self.logger, cert, hexformat=True)
 
             if serial:

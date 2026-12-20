@@ -842,6 +842,67 @@ class CAhandler(KerberosAuthMixin):
         self.logger.error(error)
         return error
 
+    def _eab_kerberos_snapshot(
+        self,
+    ) -> Tuple[
+        Optional[str],
+        Optional[str],
+        Optional[str],
+        Optional[str],
+        Optional[str],
+        Optional[str],
+        Optional[str],
+    ]:
+        """Capture CES/Kerberos identity fields before an EAB profile is applied."""
+        return (
+            self.ces_username,
+            self.ces_password,
+            self.user,
+            self.password,
+            self.krb5_principal,
+            self.krb5_keytab,
+            self.krb5_cache,
+        )
+
+    def _eab_kerberos_profile_apply(
+        self,
+        before: Tuple[
+            Optional[str],
+            Optional[str],
+            Optional[str],
+            Optional[str],
+            Optional[str],
+            Optional[str],
+            Optional[str],
+        ],
+    ) -> None:
+        """Copy CES credentials and drop leftover keytab/cache after a profile."""
+        self.logger.debug("CAhandler._eab_kerberos_profile_apply()")
+        (
+            ces_username,
+            ces_password,
+            user,
+            password,
+            principal,
+            keytab,
+            cache,
+        ) = before
+        self.user = self.ces_username
+        self.password = self.ces_password
+        creds_changed = (
+            self.ces_username,
+            self.ces_password,
+            self.user,
+            self.password,
+        ) != (ces_username, ces_password, user, password)
+        keytab_changed = (self.krb5_principal, self.krb5_keytab) != (principal, keytab)
+        if creds_changed and not keytab_changed:
+            self.krb5_principal = None
+            self.krb5_keytab = None
+        if (creds_changed or keytab_changed) and self.krb5_cache == cache:
+            self.krb5_cache = None
+        self.logger.debug("CAhandler._eab_kerberos_profile_apply() ended")
+
     def _credentials_are_configured(self) -> bool:
         """Return True when auth credentials are complete."""
         self.logger.debug(
@@ -1082,6 +1143,7 @@ class CAhandler(KerberosAuthMixin):
             "falling back to in-process GSSAPI password authentication"
         )
         self._kerberos_cleanup_temporary_ccache()
+        self.krb5_cache = None
         return (None, None)
 
     def _kerberos_prepare_gssapi_password_backend(self) -> Optional[str]:
@@ -1095,6 +1157,8 @@ class CAhandler(KerberosAuthMixin):
         if self._kerberos_acquire_with_kinit_password(ccache_file):
             return None
         self._kerberos_cleanup_temporary_ccache()
+        # Do not reuse a leftover ticket from a previous enrollment.
+        self.krb5_cache = None
         self.logger.warning(
             "Password kinit unavailable; falling back to in-process GSSAPI password auth"
         )
@@ -1393,6 +1457,28 @@ class CAhandler(KerberosAuthMixin):
         if https_error:
             return (https_error, None, None, None)
 
+        kerberos_before = self._eab_kerberos_snapshot()
+        error = eab_profile_header_info_check(
+            self.logger, self, csr, self.profile_mapping_field
+        )
+        if error:
+            return (error, None, None, None)
+
+        self._eab_kerberos_profile_apply(kerberos_before)
+
+        # Re-check after profile: kid profiles may override ces_url / cep_url.
+        if self.ces_url:
+            https_error = self._https_url_check(self.ces_url, "ces_url")
+            if https_error:
+                return (https_error, None, None, None)
+        https_error = self._https_url_check(self.cep_url, "cep_url")
+        if https_error:
+            return (https_error, None, None, None)
+
+        error = self._allowed_templates_check()
+        if error:
+            return (error, None, None, None)
+
         kerberos_error = self._kerberos_prepare_gssapi_backend()
         if kerberos_error:
             self._kerberos_cleanup_temporary_ccache()
@@ -1400,31 +1486,9 @@ class CAhandler(KerberosAuthMixin):
 
         gssapi_creds, gssapi_creds_error = self._kerberos_bind_gssapi_creds()
         if gssapi_creds_error:
+            self._kerberos_cleanup_temporary_ccache()
             return (gssapi_creds_error, None, None, None)
         self._gssapi_creds = gssapi_creds
-
-        error = eab_profile_header_info_check(
-            self.logger, self, csr, self.profile_mapping_field
-        )
-        if error:
-            self._kerberos_cleanup_temporary_ccache()
-            return (error, None, None, None)
-
-        # Re-check after profile: kid profiles may override ces_url / cep_url.
-        if self.ces_url:
-            https_error = self._https_url_check(self.ces_url, "ces_url")
-            if https_error:
-                self._kerberos_cleanup_temporary_ccache()
-                return (https_error, None, None, None)
-        https_error = self._https_url_check(self.cep_url, "cep_url")
-        if https_error:
-            self._kerberos_cleanup_temporary_ccache()
-            return (https_error, None, None, None)
-
-        error = self._allowed_templates_check()
-        if error:
-            self._kerberos_cleanup_temporary_ccache()
-            return (error, None, None, None)
 
         with self._kerberos_runtime_environment():
             error, cert_bundle, cert_raw, poll_identifier = self._enroll(csr)
@@ -1472,6 +1536,14 @@ class CAhandler(KerberosAuthMixin):
         https_error = self._https_url_check(ces_url, "ces_url")
         if https_error:
             return (https_error, None, None, poll_identifier, False)
+
+        kerberos_before = self._eab_kerberos_snapshot()
+        error = eab_profile_header_info_check(
+            self.logger, self, _csr, self.profile_mapping_field
+        )
+        if error:
+            return (error, None, None, poll_identifier, False)
+        self._eab_kerberos_profile_apply(kerberos_before)
 
         kerberos_error = self._kerberos_prepare_gssapi_backend()
         if kerberos_error:

@@ -410,7 +410,8 @@ class TestMscepcesCaHandler(unittest.TestCase):
         self.assertIsNone(cert_bundle)
         self.assertIsNone(cert_raw)
         self.assertTrue(mock_eab.called)
-        self.assertTrue(mock_cleanup.called)
+        self.assertFalse(mock_cleanup.called)
+        self.assertFalse(_mock_prepare.called)
 
     @patch(
         "acme2certifier.cahandlers.mscepces_ca_handler.CAhandler._kerberos_cleanup_temporary_ccache"
@@ -443,7 +444,8 @@ class TestMscepcesCaHandler(unittest.TestCase):
         self.assertIsNone(cert_bundle)
         self.assertIsNone(cert_raw)
         self.assertTrue(mock_eab.called)
-        self.assertTrue(mock_cleanup.called)
+        self.assertFalse(mock_cleanup.called)
+        self.assertFalse(_mock_prepare.called)
 
     @patch("acme2certifier.cahandlers.mscepces_ca_handler.CAhandler._soap_post")
     def test_022_soap_post_action_for_issue(self, mock_soap):
@@ -1500,7 +1502,8 @@ class TestMscepcesCaHandler(unittest.TestCase):
         self._set_enroll_ready()
         error, _, _, _ = self.cahandler.enroll(TEST_CSR_B64)
         self.assertEqual("eab bad", error)
-        self.assertTrue(mock_cleanup.called)
+        self.assertFalse(mock_cleanup.called)
+        self.assertFalse(_mock_prepare.called)
 
     @patch(
         "acme2certifier.cahandlers.mscepces_ca_handler.CAhandler._kerberos_cleanup_temporary_ccache"
@@ -1525,7 +1528,8 @@ class TestMscepcesCaHandler(unittest.TestCase):
         self.cahandler.allowed_templates = ["Other"]
         error, _, _, _ = self.cahandler.enroll(TEST_CSR_B64)
         self.assertIn("not in allowed_templates", error)
-        self.assertTrue(mock_cleanup.called)
+        self.assertFalse(mock_cleanup.called)
+        self.assertFalse(_mock_prepare.called)
 
     def test_082_poll_invalid_and_missing_ces(self):
         """poll invalid identifier and missing CES URL"""
@@ -1869,6 +1873,49 @@ class TestMscepcesCaHandler(unittest.TestCase):
         self.assertIn("must use HTTPS", err)
         self.assertIsNone(cert_bundle)
         self.assertTrue(any("must use HTTPS" in line for line in lcm.output))
+
+    @patch(
+        "acme2certifier.cahandlers.mscepces_ca_handler.CAhandler._kerberos_prepare_gssapi_backend",
+        return_value="kerberos failed",
+    )
+    @patch(
+        "acme2certifier.cahandlers.mscepces_ca_handler.eab_profile_header_info_check"
+    )
+    def test_098_enroll_copies_ces_credentials_after_profile(
+        self, mock_eab, mock_prepare
+    ):
+        """enroll copies profile CES credentials into user/password before Kerberos"""
+
+        def _apply_profile(_logger, cahandler, _csr, _field):
+            cahandler.ces_username = "tenant"
+            cahandler.ces_password = "tenant-password"
+            return None
+
+        mock_eab.side_effect = _apply_profile
+        self._set_enroll_ready()
+        error, _, _, _ = self.cahandler.enroll(TEST_CSR_B64)
+        self.assertEqual("kerberos failed", error)
+        self.assertEqual("tenant", self.cahandler.user)
+        self.assertEqual("tenant-password", self.cahandler.password)
+        self.assertTrue(mock_prepare.called)
+
+    @patch(
+        "acme2certifier.cahandlers.mscepces_ca_handler.CAhandler._kerberos_prepare_gssapi_backend",
+        return_value="kerberos failed",
+    )
+    @patch(
+        "acme2certifier.cahandlers.mscepces_ca_handler.eab_profile_header_info_check"
+    )
+    def test_099_poll_applies_profile_before_kerberos(self, mock_eab, mock_prepare):
+        """poll applies the EAB profile before obtaining a Kerberos ticket"""
+        mock_eab.return_value = None
+        self._set_enroll_ready()
+        error, _, _, _, _ = self.cahandler.poll(
+            "c", "1@@https://ces.example/CES", TEST_CSR_B64
+        )
+        self.assertEqual("kerberos failed", error)
+        mock_eab.assert_called_once()
+        self.assertTrue(mock_prepare.called)
 
     def _set_enroll_ready(self):
         """Set minimal fields for enroll/poll gssapi/username paths."""

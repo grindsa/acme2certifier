@@ -2488,6 +2488,71 @@ class TestACMEHandler(unittest.TestCase):
             )
         )
 
+    @patch(
+        "acme2certifier.cahandlers.mscertsrv_ca_handler.CAhandler._kerberos_prepare_gssapi_backend",
+        return_value="kerberos failed",
+    )
+    @patch(
+        "acme2certifier.cahandlers.mscertsrv_ca_handler.eab_profile_header_info_check"
+    )
+    def test_159_enroll_prepares_kerberos_after_profile(self, mock_eab, mock_prepare):
+        """enroll obtains the Kerberos ticket only after the EAB profile is applied"""
+        order = []
+
+        def _eab(*_args, **_kwargs):
+            order.append("eab")
+            return None
+
+        def _prepare():
+            order.append("kerberos")
+            return "kerberos failed"
+
+        mock_eab.side_effect = _eab
+        mock_prepare.side_effect = _prepare
+        self.cahandler.host = "host"
+        self.cahandler.user = "user"
+        self.cahandler.password = "password"
+        self.cahandler.template = "template"
+        self.assertEqual(
+            ("kerberos failed", None, None, None), self.cahandler.enroll("csr")
+        )
+        self.assertEqual(["eab", "kerberos"], order)
+
+    def test_160_profile_password_drops_configured_keytab(self):
+        """a profile that sets user/password drops the configured keytab"""
+        self.cahandler.user = "tenant"
+        self.cahandler.password = "tenant-password"
+        self.cahandler.krb5_principal = "svc@EXAMPLE.COM"
+        self.cahandler.krb5_keytab = "/tmp/svc.keytab"
+        self.cahandler.krb5_cache = "/tmp/shared.ccache"
+        before = (
+            "admin",
+            "admin-password",
+            "svc@EXAMPLE.COM",
+            "/tmp/svc.keytab",
+            "/tmp/shared.ccache",
+        )
+        self.cahandler._eab_kerberos_profile_apply(before)
+        self.assertIsNone(self.cahandler.krb5_principal)
+        self.assertIsNone(self.cahandler.krb5_keytab)
+        self.assertIsNone(self.cahandler.krb5_cache)
+
+    @patch(
+        "acme2certifier.cahandlers.mscertsrv_ca_handler.CAhandler._kerberos_acquire_with_kinit_password",
+        return_value=False,
+    )
+    @patch(
+        "acme2certifier.cahandlers.mscertsrv_ca_handler.CAhandler._kerberos_ccache_prepare",
+        return_value="/tmp/shared.ccache",
+    )
+    def test_161_failed_password_kinit_clears_cache(self, _mock_prepare, _mock_kinit):
+        """failed password kinit does not reuse a leftover configured cache"""
+        self.cahandler.user = "user"
+        self.cahandler.password = "password"
+        self.cahandler.krb5_cache = "/tmp/shared.ccache"
+        self.assertIsNone(self.cahandler._kerberos_prepare_gssapi_password_backend())
+        self.assertIsNone(self.cahandler.krb5_cache)
+
 
 if __name__ == "__main__":
 

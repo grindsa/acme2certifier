@@ -1081,16 +1081,18 @@ class TestACMEHandler(unittest.TestCase):
         self.assertEqual(("code", None, "content"), self.cahandler.revoke("cert"))
         self.assertFalse(mock_cfgchk.called)
 
-    @patch("acme2certifier.cahandlers.digicert_ca_handler.CAhandler._config_check")
+    @patch(
+        "acme2certifier.cahandlers.digicert_ca_handler.eab_profile_revocation_check"
+    )
     @patch("acme2certifier.cahandlers.digicert_ca_handler.CAhandler._api_put")
     @patch("acme2certifier.cahandlers.digicert_ca_handler.cert_serial_get")
-    def test_059_revoke(self, mock_serial, mock_put, mock_cfgchk):
+    def test_059_revoke(self, mock_serial, mock_put, mock_eab):
         """test revoke()"""
         mock_serial.return_value = "serial"
         mock_put.return_value = ("code", "content")
         self.cahandler.eab_profiling = True
         self.assertEqual(("code", None, "content"), self.cahandler.revoke("cert"))
-        self.assertTrue(mock_cfgchk.called)
+        self.assertTrue(mock_eab.called)
 
     @patch("acme2certifier.cahandlers.digicert_ca_handler.CAhandler._api_put")
     @patch("acme2certifier.cahandlers.digicert_ca_handler.cert_serial_get")

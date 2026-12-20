@@ -3,7 +3,7 @@
 
 from __future__ import print_function
 import time
-from typing import Any, List, Tuple, Dict
+from typing import Any, List, Optional, Tuple, Dict
 import requests
 
 # pylint: disable=e0401, r0913
@@ -60,6 +60,51 @@ class CAhandler(object):
         self.profile_mapping_field = "template_name"
         self.request_retries = 3
         self.request_retry_backoff = 2.0
+
+    @property
+    def api_user(self) -> Optional[str]:
+        """NCLM API user stored in credential_dic."""
+        return self.credential_dic.get("api_user")
+
+    @api_user.setter
+    def api_user(self, value: Optional[str]) -> None:
+        self.credential_dic["api_user"] = value
+
+    @property
+    def api_password(self) -> Optional[str]:
+        """NCLM API password stored in credential_dic."""
+        return self.credential_dic.get("api_password")
+
+    @api_password.setter
+    def api_password(self, value: Optional[str]) -> None:
+        self.credential_dic["api_password"] = value
+
+    @property
+    def container_name(self) -> Optional[str]:
+        """NCLM container name stored in container_info_dic."""
+        return self.container_info_dic.get("name")
+
+    @container_name.setter
+    def container_name(self, value: Optional[str]) -> None:
+        self.container_info_dic["name"] = value
+
+    @property
+    def tsg_name(self) -> Optional[str]:
+        """Deprecated alias for container_name."""
+        return self.container_name
+
+    @tsg_name.setter
+    def tsg_name(self, value: Optional[str]) -> None:
+        self.container_name = value
+
+    @property
+    def template_name(self) -> Optional[str]:
+        """NCLM template name stored in template_info_dic."""
+        return self.template_info_dic.get("name")
+
+    @template_name.setter
+    def template_name(self, value: Optional[str]) -> None:
+        self.template_info_dic["name"] = value
 
     def __enter__(self):
         """Makes CAhandler a Context Manager"""
@@ -605,14 +650,55 @@ class CAhandler(object):
             str(self.container_info_dic["id"]),
         )
 
+    def _profile_identity(self) -> Tuple[Any, Any, Any, Any, Any, Any]:
+        """Return the NCLM identity fields that a profile may replace."""
+        return (
+            self.api_host,
+            self.api_user,
+            self.api_password,
+            self.container_name,
+            self.template_name,
+            self.ca_name,
+        )
+
+    def _profile_relogin(
+        self, before: Tuple[Any, Any, Any, Any, Any, Any]
+    ) -> Optional[str]:
+        """Re-login and refresh ids when the eab profile changed NCLM identity."""
+        self.logger.debug("CAhandler._profile_relogin()")
+        error = None
+        after = self._profile_identity()
+        if before == after:
+            self.logger.debug("CAhandler._profile_relogin() ended with: %s", error)
+            return error
+
+        login_changed = before[:4] != after[:4]
+        self.template_info_dic["id"] = None
+        if login_changed:
+            self.headers = None
+            self.container_info_dic["id"] = None
+            self.error = None
+            self._login()
+            if not self.headers:
+                error = "Login to NCLM failed"
+            else:
+                self._container_id_lookup()
+                if not self.container_info_dic.get("id"):
+                    error = f'ID lookup for container"{self.container_name}" failed.'
+        self.logger.debug("CAhandler._profile_relogin() ended with: %s", error)
+        return error
+
     def _csr_check(self, csr: str) -> str:
         """check csr"""
         self.logger.debug("CAhandler._csr_check()")
 
+        before = self._profile_identity()
         # check for eab profiling and header_info
         error = eab_profile_header_info_check(
             self.logger, self, csr, self.profile_mapping_field
         )
+        if not error:
+            error = self._profile_relogin(before)
 
         self.logger.debug("CAhandler._csr_check() ended with: %s", error)
         return error
@@ -860,25 +946,27 @@ class CAhandler(object):
 
         if not self.error:
             if self.container_info_dic["id"]:
-
-                # templating
-                ca_id = self._ca_policylink_id_lookup()
-
-                if (
-                    ca_id
-                    and self.template_info_dic["name"]
-                    and not self.template_info_dic["id"]
-                ):
-                    self._template_id_lookup(ca_id)
-
                 error = self._csr_check(csr)
-
-                if not error:
-                    error, cert_bundle, cert_raw, cert_id = self._enroll(csr, ca_id)
-                else:
+                if error:
                     self.logger.error(
                         "EAB profile lookup failed with error: %s",
                         error,
+                    )
+                elif self.container_info_dic["id"]:
+                    # templating after the profile so ca_name/template_name apply
+                    ca_id = self._ca_policylink_id_lookup()
+
+                    if (
+                        ca_id
+                        and self.template_info_dic["name"]
+                        and not self.template_info_dic["id"]
+                    ):
+                        self._template_id_lookup(ca_id)
+
+                    error, cert_bundle, cert_raw, cert_id = self._enroll(csr, ca_id)
+                else:
+                    error = (
+                        f'ID lookup for container"{self.container_info_dic["name"]}" failed.'
                     )
             else:
                 error = f'ID lookup for container"{self.container_info_dic["name"]}" failed.'
@@ -928,7 +1016,12 @@ class CAhandler(object):
 
         # modify handler configuration in case of eab profiling
         if self.eab_profiling:
+            before = self._profile_identity()
             eab_profile_revocation_check(self.logger, self, cert)
+            relogin_error = self._profile_relogin(before)
+            if relogin_error:
+                self.logger.debug("CAhandler.revoke() ended with: %s", 500)
+                return (500, message, relogin_error)
 
         # get tracking id as input for revocation call
         cert_id = self._cert_id_lookup(cert)

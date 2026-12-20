@@ -1556,6 +1556,52 @@ class TestCAhandler(unittest.TestCase):
                 lcm.output,
             )
 
+    def test_085_enroll_relogs_in_when_eab_profiling(self):
+        """enroll closes the session and logs in again after the EAB profile"""
+        self.cahandler.eab_profiling = True
+        self.cahandler.session = Mock()
+        with (
+            patch(
+                "acme2certifier.cahandlers.dogtag_ca_handler.eab_profile_header_info_check",
+                return_value=None,
+            ),
+            patch.object(self.cahandler, "_login") as mock_login,
+            patch.object(self.cahandler, "_api_version_get"),
+            patch.object(
+                self.cahandler, "_certrequest_send", return_value=(None, None)
+            ),
+            patch.object(
+                self.cahandler,
+                "_handle_enroll_status",
+                return_value=(None, "bundle", "raw", None),
+            ),
+        ):
+            self.cahandler.enroll("csr")
+        mock_login.assert_called_once()
+        self.assertIsNone(self.cahandler.session)
+
+    def test_086_revoke_applies_profile_and_relogs_in(self):
+        """revoke applies the EAB profile and logs in again"""
+        self.cahandler.eab_profiling = True
+        self.cahandler.session = Mock()
+        with (
+            patch(
+                "acme2certifier.cahandlers.dogtag_ca_handler.eab_profile_revocation_check"
+            ) as mock_eab,
+            patch.object(self.cahandler, "_login") as mock_login,
+            patch(
+                "acme2certifier.cahandlers.dogtag_ca_handler.cert_serial_get",
+                return_value="serial",
+            ),
+            patch.object(
+                self.cahandler, "_revoke", return_value=(200, "ok", "")
+            ),
+        ):
+            code, msg, detail = self.cahandler.revoke("certdata")
+        self.assertEqual((200, "ok", ""), (code, msg, detail))
+        mock_eab.assert_called_once()
+        mock_login.assert_called_once()
+
 
 if __name__ == "__main__":
 

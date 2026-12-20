@@ -1385,6 +1385,27 @@ class TestACMEHandler(unittest.TestCase):
         self.cahandler._sign("csr")
         self.assertEqual("www.example.com", mock_post.call_args[0][1]["username"])
 
+    @patch("requests.Session")
+    @patch("acme2certifier.cahandlers.ejbca_ca_handler.Pkcs12Adapter")
+    def test_090_session_load_uses_cert_file_attribute(self, mock_pkcs12, mock_session):
+        """_session_load builds the PKCS12 session from handler attributes"""
+        mock_session.return_value.__enter__.return_value = Mock()
+        self.cahandler.api_host = "https://ejbca.example"
+        self.cahandler.cert_file = "kid.p12"
+        self.cahandler.cert_passphrase = "kid-pass"
+        self.cahandler._session_load()
+        self.assertTrue(mock_pkcs12.called)
+        self.assertEqual("kid.p12", mock_pkcs12.call_args.kwargs["pkcs12_filename"])
+        self.assertTrue(mock_session.called)
+
+    def test_091_session_load_clears_session_when_incomplete(self):
+        """_session_load drops the server-wide session when cert material is missing"""
+        self.cahandler.session = Mock()
+        self.cahandler.cert_file = None
+        self.cahandler.cert_passphrase = None
+        self.cahandler._session_load()
+        self.assertIsNone(self.cahandler.session)
+
 
 if __name__ == "__main__":
 

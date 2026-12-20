@@ -1637,6 +1637,48 @@ class TestHaricaCAhandler(unittest.TestCase):
             [("www.example.com", False), ("www.www.example.com", False)],
         )
 
+    @patch("acme2certifier.cahandlers.harica_ca_handler.CAhandler._login")
+    @patch(
+        "acme2certifier.cahandlers.harica_ca_handler.CAhandler._csr_check",
+        return_value="profile error",
+    )
+    def test_101_poll_applies_profile_before_login(self, mock_csr, mock_login):
+        """poll applies the EAB profile before logging in"""
+        error, cert_bundle, cert_raw, poll_id, rejected = self.cahandler.poll(
+            "cert", "txn-1", "csr"
+        )
+        self.assertEqual("profile error", error)
+        self.assertIsNone(cert_bundle)
+        self.assertIsNone(cert_raw)
+        self.assertEqual("txn-1", poll_id)
+        self.assertFalse(rejected)
+        mock_csr.assert_called_once_with("csr")
+        mock_login.assert_not_called()
+
+    @patch("acme2certifier.cahandlers.harica_ca_handler.CAhandler._login")
+    @patch(
+        "acme2certifier.cahandlers.harica_ca_handler.CAhandler._config_check",
+        return_value=None,
+    )
+    @patch(
+        "acme2certifier.cahandlers.harica_ca_handler.eab_profile_revocation_check"
+    )
+    @patch(
+        "acme2certifier.cahandlers.harica_ca_handler.cert_serial_get",
+        return_value="01AB",
+    )
+    def test_102_revoke_applies_profile_before_login(
+        self, _mock_serial, mock_eab, _mock_cfg, mock_login
+    ):
+        """revoke applies the EAB profile before logging in"""
+        self.cahandler.eab_profiling = True
+        mock_login.side_effect = RuntimeError("stop")
+        code, _message, detail = self.cahandler.revoke("cert-raw")
+        self.assertEqual(500, code)
+        self.assertIn("stop", detail)
+        mock_eab.assert_called_once()
+        mock_login.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

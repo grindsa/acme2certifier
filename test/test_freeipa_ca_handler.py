@@ -831,6 +831,60 @@ class TestCAhandler(unittest.TestCase):
                 self.logger, self.handler, ["skip1", "skip2"]
             )
 
+    def test_064_enroll_relogs_in_when_profile_changes_credentials(self):
+        """enroll logs in again when the profile replaces FreeIPA credentials"""
+
+        def _apply_profile(_logger, cahandler, _csr, _field):
+            cahandler.api_user = "tenant"
+            cahandler.api_password = "tenant-password"
+            return None
+
+        with (
+            patch(
+                "acme2certifier.cahandlers.freeipa_ca_handler.eab_profile_header_info_check",
+                side_effect=_apply_profile,
+            ),
+            patch.object(self.handler, "_login", return_value=None) as mock_login,
+            patch.object(self.handler, "_extract_api_version") as mock_ver,
+            patch.object(
+                self.handler, "_parse_csr", return_value=("host.example.com", [])
+            ),
+            patch.object(
+                self.handler, "_ensure_host_and_principals", return_value="stop"
+            ),
+        ):
+            error, _bundle, _raw, _poll = self.handler.enroll("csr")
+        self.assertEqual("stop", error)
+        mock_login.assert_called_once()
+        mock_ver.assert_called_once()
+        self.assertEqual("tenant", self.handler.api_user)
+
+    def test_065_revoke_applies_profile_and_relogs_in(self):
+        """revoke applies the EAB profile and logs in again when credentials change"""
+
+        def _apply_profile(_logger, cahandler, _cert):
+            cahandler.api_user = "tenant"
+            cahandler.api_password = "tenant-password"
+
+        self.handler.eab_profiling = True
+        with (
+            patch(
+                "acme2certifier.cahandlers.freeipa_ca_handler.eab_profile_revocation_check",
+                side_effect=_apply_profile,
+            ) as mock_eab,
+            patch.object(self.handler, "_login", return_value=None) as mock_login,
+            patch.object(self.handler, "_extract_api_version"),
+            patch(
+                "acme2certifier.cahandlers.freeipa_ca_handler.cert_serial_get",
+                return_value="serial",
+            ),
+        ):
+            self.handler._revoke = MagicMock(return_value=(200, "ok", None))
+            code, message, detail = self.handler.revoke("cert")
+        self.assertEqual((200, "ok", None), (code, message, detail))
+        mock_eab.assert_called_once()
+        mock_login.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()
