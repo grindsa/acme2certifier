@@ -4,6 +4,7 @@
 from __future__ import print_function
 
 # pylint: disable= e0401, w0105, w0212
+import inspect
 import json
 import os
 from typing import Any, Dict, Optional, Tuple
@@ -56,6 +57,24 @@ from acme2certifier.acme_srv.helpers.global_variables import CONFIGURATION_ERROR
 
 _ZEROSSL_EAB_URL = "https://api.zerossl.com/acme/eab-credentials-email"
 _ACME_ERR_SERVER_INTERNAL = "urn:ietf:params:acme:error:serverInternal"
+
+
+def _new_order_supports_profile(new_order: Any) -> bool:
+    """Return True if new_order accepts a profile keyword argument."""
+    try:
+        parameters = inspect.signature(new_order).parameters
+    except (TypeError, ValueError):
+        return False
+    profile_param = parameters.get("profile")
+    if profile_param is not None and profile_param.kind in (
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        inspect.Parameter.KEYWORD_ONLY,
+    ):
+        return True
+    return any(
+        parameter.kind == inspect.Parameter.VAR_KEYWORD
+        for parameter in parameters.values()
+    )
 
 
 class CAhandler(object):
@@ -645,23 +664,18 @@ class CAhandler(object):
         """create new order"""
         self.logger.debug("CAhandler._order_new()")
 
-        order = None
-        try:
-            if self.profile:
-                # profile is set
-                self.logger.debug(
-                    "CAhandler._order_new() adding profile: %s", self.profile
+        if self.profile:
+            if not _new_order_supports_profile(acmeclient.new_order):
+                error = (
+                    f"ACME profile '{self.profile}' is configured, but the "
+                    "installed acme library does not support the profile parameter"
                 )
-                order = acmeclient.new_order(csr_pem=csr_pem, profile=self.profile)
-            else:
-                # no profile set
-                self.logger.debug("CAhandler._order_new() no profile set")
-                order = acmeclient.new_order(csr_pem=csr_pem)
-        except Exception as err:
-            self.logger.warning(
-                "Failed to create order: %s. Try without profile information.",
-                err,
-            )
+                self.logger.error("CAhandler._order_new() %s", error)
+                raise RuntimeError(error)
+            self.logger.debug("CAhandler._order_new() adding profile: %s", self.profile)
+            order = acmeclient.new_order(csr_pem=csr_pem, profile=self.profile)
+        else:
+            self.logger.debug("CAhandler._order_new() no profile set")
             order = acmeclient.new_order(csr_pem=csr_pem)
         self.logger.debug("CAhandler._order_new() ended with: %s", bool(order))
         return order

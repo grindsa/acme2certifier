@@ -2265,19 +2265,14 @@ class TestACMEHandler(unittest.TestCase):
         acmeclient.new_order.assert_called_with(csr_pem="csr", profile="profile")
 
     def test_107_order_new(self):
-        """test order_new"""
+        """test order_new - failed order with profile is raised and not retried"""
         acmeclient = Mock()
         acmeclient.new_order.side_effect = [Exception("mock_new"), "new_order"]
-        csr = "csr"
-        with self.assertLogs("test_a2c", level="INFO") as lcm:
-            self.assertEqual(
-                "new_order",
-                self.cahandler._order_new(acmeclient, "csr_pem"),
-            )
-        self.assertIn(
-            "WARNING:test_a2c:Failed to create order: mock_new. Try without profile information.",
-            lcm.output,
-        )
+        self.cahandler.profile = "profile"
+        with self.assertRaises(Exception) as err:
+            self.cahandler._order_new(acmeclient, "csr_pem")
+        self.assertEqual("mock_new", str(err.exception))
+        acmeclient.new_order.assert_called_once_with(csr_pem="csr_pem", profile="profile")
 
     @patch("acme2certifier.cahandlers.acme_ca_handler.b64_url_decode")
     @patch("OpenSSL.crypto.load_certificate")
@@ -3797,6 +3792,59 @@ class TestACMEHandler(unittest.TestCase):
                         "http://acme-le-sim-2.acme", self.cahandler.acme_url
                     )
                     self.assertEqual(keyfile_list[1], self.cahandler.acme_keyfile)
+
+    def test_182_order_new_profile_unsupported_library(self):
+        """profiled new_order fails when acme library has no profile argument"""
+
+        def old_new_order(csr_pem):
+            return "new_order"
+
+        acmeclient = Mock()
+        acmeclient.new_order = old_new_order
+        self.cahandler.profile = "shortlived"
+        with self.assertRaises(RuntimeError) as err:
+            self.cahandler._order_new(acmeclient, "csr")
+        self.assertEqual(
+            "ACME profile 'shortlived' is configured, but the installed acme "
+            "library does not support the profile parameter",
+            str(err.exception),
+        )
+
+    def test_183_order_new_without_profile_unsupported_library(self):
+        """unprofiled new_order still works with an acme library lacking profile"""
+        calls = []
+
+        def old_new_order(csr_pem):
+            calls.append(csr_pem)
+            return "new_order"
+
+        acmeclient = Mock()
+        acmeclient.new_order = old_new_order
+        self.assertEqual("new_order", self.cahandler._order_new(acmeclient, "csr"))
+        self.assertEqual(["csr"], calls)
+
+    def test_184_order_new_profile_signature_unreadable(self):
+        """unreadable new_order signature is treated as missing profile support"""
+        acmeclient = Mock()
+        acmeclient.new_order = Mock(return_value="new_order")
+        self.cahandler.profile = "shortlived"
+        with patch(
+            "acme2certifier.cahandlers.acme_ca_handler.inspect.signature",
+            side_effect=ValueError("no signature"),
+        ):
+            with self.assertRaises(RuntimeError) as err:
+                self.cahandler._order_new(acmeclient, "csr")
+        self.assertIn("does not support the profile parameter", str(err.exception))
+        acmeclient.new_order.assert_not_called()
+
+    def test_185_order_new_failed_without_profile_not_retried(self):
+        """failed unprofiled new_order is raised and not retried"""
+        acmeclient = Mock()
+        acmeclient.new_order.side_effect = [Exception("mock_new"), "new_order"]
+        with self.assertRaises(Exception) as err:
+            self.cahandler._order_new(acmeclient, "csr_pem")
+        self.assertEqual("mock_new", str(err.exception))
+        acmeclient.new_order.assert_called_once_with(csr_pem="csr_pem")
 
 
 if __name__ == "__main__":
