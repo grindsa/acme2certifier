@@ -873,6 +873,7 @@ class TestAWSPCAHandler(unittest.TestCase):
             mock_get.call_args.args[0], "http://169.254.170.2/v2/credentials/abc"
         )
         self.assertEqual(mock_get.call_args.kwargs["headers"], {})
+        self.assertIs(mock_get.call_args.kwargs["allow_redirects"], False)
         self.assertIsNone(self.cahandler._config_check())
 
     @patch("acme2certifier.cahandlers.aws_pca_ca_handler.requests.Session.get")
@@ -1047,6 +1048,31 @@ class TestAWSPCAHandler(unittest.TestCase):
         headers = mock_post.call_args.kwargs["headers"]
         self.assertIn("Credential=ASIACONTAINER/", headers["Authorization"])
         self.assertEqual(headers["X-Amz-Security-Token"], "container-token")
+
+    @patch("acme2certifier.cahandlers.aws_pca_ca_handler.requests.Session.get")
+    def test_051_container_credentials_relative_uri_rejected(self, mock_get):
+        """relative uri must be a path on the ECS credentials host"""
+        self._container_ready()
+        for uri in (
+            "@evil.example/creds",
+            "v2/credentials/abc",
+            "http://evil.example/creds",
+            "@169.254.170.2/creds",
+        ):
+            os.environ["AWS_CONTAINER_CREDENTIALS_RELATIVE_URI"] = uri
+            err = self.cahandler._config_check()
+            self.assertIn("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", err)
+        mock_get.assert_not_called()
+
+    @patch("acme2certifier.cahandlers.aws_pca_ca_handler.requests.Session.get")
+    def test_052_container_credentials_redirect_rejected(self, mock_get):
+        """credentials fetch does not follow redirects"""
+        self._container_ready()
+        os.environ["AWS_CONTAINER_CREDENTIALS_RELATIVE_URI"] = "/v2/credentials/abc"
+        mock_get.return_value = self._container_response(status=302)
+        err = self.cahandler._config_check()
+        self.assertIn("HTTP 302", err)
+        self.assertIs(mock_get.call_args.kwargs["allow_redirects"], False)
 
 
 if __name__ == "__main__":

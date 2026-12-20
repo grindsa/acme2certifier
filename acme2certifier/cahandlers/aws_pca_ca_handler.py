@@ -255,7 +255,18 @@ class CAhandler:
         """get container credentials endpoint url"""
         relative = os.environ.get("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI")
         if relative:
-            return CONTAINER_CREDENTIALS_HOST + relative
+            if not relative.startswith("/"):
+                raise RuntimeError(
+                    "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI must be a path "
+                    "starting with '/'"
+                )
+            url = CONTAINER_CREDENTIALS_HOST + relative
+            if not _container_full_uri_allowed(url):
+                raise RuntimeError(
+                    "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI must resolve to "
+                    "the AWS container credentials address"
+                )
+            return url
         full = os.environ.get("AWS_CONTAINER_CREDENTIALS_FULL_URI")
         if full:
             if not _container_full_uri_allowed(full):
@@ -278,7 +289,10 @@ class CAhandler:
                 # link-local endpoint, do not use proxies
                 session.trust_env = False
                 response = session.get(
-                    url, headers=headers, timeout=CONTAINER_CREDENTIALS_TIMEOUT
+                    url,
+                    headers=headers,
+                    timeout=CONTAINER_CREDENTIALS_TIMEOUT,
+                    allow_redirects=False,
                 )
             if response.status_code != 200:
                 raise RuntimeError(
