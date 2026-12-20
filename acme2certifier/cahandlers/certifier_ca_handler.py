@@ -15,6 +15,7 @@ from acme2certifier.acme_srv.helper import (
     b64_encode,
     b64_wrap,
     cert_pem2der,
+    cert_raw_equal,
     cert_serial_get,
     config_eab_profile_load,
     config_enroll_config_log_load,
@@ -254,7 +255,12 @@ class CAhandler(object):
         return api_response
 
     def _certificate_revoke(
-        self, serial: str, ca_dic: Dict[str, str], rev_reason: str, rev_date: str
+        self,
+        serial: str,
+        ca_dic: Dict[str, str],
+        rev_reason: str,
+        rev_date: str,
+        cert: str,
     ) -> Tuple[int, str, str]:
         self.logger.debug("CAhandler._certificate_revoke()")
 
@@ -272,6 +278,22 @@ class CAhandler(object):
                 len(cert_dic["certificates"]) > 0
                 and "href" in cert_dic["certificates"][0]
             ):
+                href = cert_dic["certificates"][0]["href"]
+                _err, held_dic = self._api_get_json(href)
+                held = None
+                if isinstance(held_dic, dict):
+                    held = (
+                        held_dic.get("certificate")
+                        or held_dic.get("pem")
+                        or held_dic.get("cert")
+                    )
+                if not cert_raw_equal(self.logger, cert, held):
+                    self.logger.error("Certificate was not issued by this CA")
+                    return (
+                        400,
+                        err_dic["serverinternal"],
+                        "Certificate was not issued by this CA",
+                    )
                 # revoke the cert
                 data = {
                     "newStatus": "revoked",
@@ -833,7 +855,7 @@ class CAhandler(object):
             serial = cert_serial_get(self.logger, cert)
             if serial:
                 code, message, detail = self._certificate_revoke(
-                    serial, ca_dic, rev_reason, rev_date
+                    serial, ca_dic, rev_reason, rev_date, cert
                 )
             else:
                 code = 404
