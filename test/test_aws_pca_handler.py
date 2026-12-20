@@ -6,7 +6,10 @@ import base64
 import configparser
 import datetime
 import hashlib
+import os
 import sys
+import tempfile
+import time
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -23,9 +26,25 @@ class TestAWSPCAHandler(unittest.TestCase):
         import logging
         from acme2certifier.cahandlers.aws_pca_ca_handler import CAhandler
 
+        from acme2certifier.cahandlers import aws_pca_ca_handler
+
         logging.basicConfig(level=logging.CRITICAL)
         self.logger = logging.getLogger("test_a2c")
         self.cahandler = CAhandler(False, self.logger)
+        # isolate tests from container env vars and the credentials cache
+        env_patch = patch.dict("os.environ", {})
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
+        for name in (
+            "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+            "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+            "AWS_CONTAINER_AUTHORIZATION_TOKEN",
+            "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
+        ):
+            os.environ.pop(name, None)
+        self.cache = aws_pca_ca_handler._CONTAINER_CREDENTIALS_CACHE
+        self.cache.clear()
+        self.addCleanup(self.cache.clear)
         self.region = "eu-central-1"
         self.ca_arn = (
             "arn:aws:acm-pca:eu-central-1:123456789012:certificate-authority/x"
@@ -824,6 +843,210 @@ class TestAWSPCAHandler(unittest.TestCase):
         mock_post.return_value = mock_resp
         self.cahandler._api_call("DescribeCertificateAuthority", {})
         self.assertEqual(mock_post.call_args.kwargs["verify"], "/tmp/ca.pem")
+
+    def _container_response(self, expiration="2099-01-01T00:00:00Z", status=200):
+        response = MagicMock()
+        response.status_code = status
+        response.json.return_value = {
+            "AccessKeyId": "ASIACONTAINER",
+            "SecretAccessKey": "container-secret",
+            "Token": "container-token",
+            "Expiration": expiration,
+        }
+        return response
+
+    def _container_ready(self):
+        self.cahandler.aws_region = self.region
+        self.cahandler.certificate_authority_arn = self.ca_arn
+
+    @patch("acme2certifier.cahandlers.aws_pca_ca_handler.requests.Session.get")
+    def test_037_container_credentials_relative_uri(self, mock_get):
+        """ECS task role via relative uri"""
+        self._container_ready()
+        os.environ["AWS_CONTAINER_CREDENTIALS_RELATIVE_URI"] = "/v2/credentials/abc"
+        mock_get.return_value = self._container_response()
+        self.assertEqual(
+            self.cahandler._credentials_resolve(),
+            ("ASIACONTAINER", "container-secret", "container-token"),
+        )
+        self.assertEqual(
+            mock_get.call_args.args[0], "http://169.254.170.2/v2/credentials/abc"
+        )
+        self.assertEqual(mock_get.call_args.kwargs["headers"], {})
+        self.assertIsNone(self.cahandler._config_check())
+
+    @patch("acme2certifier.cahandlers.aws_pca_ca_handler.requests.Session.get")
+    def test_038_container_credentials_full_uri_token_file(self, mock_get):
+        """EKS Pod Identity via full uri and token file"""
+        self._container_ready()
+        with tempfile.NamedTemporaryFile("w", delete=False) as fh:
+            fh.write("file-token\n")
+        self.addCleanup(os.remove, fh.name)
+        os.environ["AWS_CONTAINER_CREDENTIALS_FULL_URI"] = (
+            "http://169.254.170.23/v1/credentials"
+        )
+        os.environ["AWS_CONTAINER_AUTHORIZATION_TOKEN"] = "env-token"
+        os.environ["AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE"] = fh.name
+        mock_get.return_value = self._container_response()
+        self.assertEqual(self.cahandler._credentials_resolve()[0], "ASIACONTAINER")
+        self.assertEqual(
+            mock_get.call_args.kwargs["headers"], {"Authorization": "file-token"}
+        )
+
+    @patch("acme2certifier.cahandlers.aws_pca_ca_handler.requests.Session.get")
+    def test_039_container_credentials_token_env(self, mock_get):
+        """authorization token from env"""
+        self._container_ready()
+        os.environ["AWS_CONTAINER_CREDENTIALS_FULL_URI"] = "https://creds.example/x"
+        os.environ["AWS_CONTAINER_AUTHORIZATION_TOKEN"] = "env-token"
+        mock_get.return_value = self._container_response()
+        self.cahandler._credentials_resolve()
+        self.assertEqual(
+            mock_get.call_args.kwargs["headers"], {"Authorization": "env-token"}
+        )
+
+    @patch("acme2certifier.cahandlers.aws_pca_ca_handler.requests.Session.get")
+    def test_040_container_credentials_full_uri_rejected(self, mock_get):
+        """full uri to other hosts is rejected"""
+        self._container_ready()
+        for uri in (
+            "http://10.0.0.5/creds",
+            "http://example.com/creds",
+            "ftp://127.0.0.1/creds",
+        ):
+            os.environ["AWS_CONTAINER_CREDENTIALS_FULL_URI"] = uri
+            err = self.cahandler._config_check()
+            self.assertIn("AWS_CONTAINER_CREDENTIALS_FULL_URI", err)
+        mock_get.assert_not_called()
+
+    def test_041_container_full_uri_allowed_hosts(self):
+        """allowed full uri hosts"""
+        from acme2certifier.cahandlers.aws_pca_ca_handler import (
+            _container_full_uri_allowed,
+        )
+
+        for uri in (
+            "http://127.0.0.1:8080/creds",
+            "http://localhost/creds",
+            "http://[::1]/creds",
+            "http://169.254.170.2/creds",
+            "http://169.254.170.23/creds",
+            "http://[fd00:ec2::23]/creds",
+            "https://anything.example/creds",
+        ):
+            self.assertTrue(_container_full_uri_allowed(uri), uri)
+
+    @patch("acme2certifier.cahandlers.aws_pca_ca_handler.requests.Session.get")
+    def test_042_container_credentials_cached(self, mock_get):
+        """credentials are cached"""
+        self._container_ready()
+        os.environ["AWS_CONTAINER_CREDENTIALS_RELATIVE_URI"] = "/v2/credentials/abc"
+        mock_get.return_value = self._container_response()
+        self.cahandler._credentials_resolve()
+        self.cahandler._credentials_resolve()
+        self.assertEqual(mock_get.call_count, 1)
+
+    @patch("acme2certifier.cahandlers.aws_pca_ca_handler.requests.Session.get")
+    def test_043_container_credentials_refresh_near_expiry(self, mock_get):
+        """refresh near expiry or without expiration"""
+        self._container_ready()
+        os.environ["AWS_CONTAINER_CREDENTIALS_RELATIVE_URI"] = "/v2/credentials/abc"
+        soon = datetime.datetime.fromtimestamp(
+            time.time() + 60, datetime.timezone.utc
+        ).strftime("%Y-%m-%dT%H:%M:%SZ")
+        mock_get.return_value = self._container_response(expiration=soon)
+        self.cahandler._credentials_resolve()
+        self.cahandler._credentials_resolve()
+        self.assertEqual(mock_get.call_count, 2)
+        mock_get.return_value = self._container_response(expiration=None)
+        self.cahandler._credentials_resolve()
+        self.cahandler._credentials_resolve()
+        self.assertEqual(mock_get.call_count, 4)
+
+    @patch("acme2certifier.cahandlers.aws_pca_ca_handler.requests.Session.get")
+    def test_044_static_keys_win_over_container(self, mock_get):
+        """static keys take precedence"""
+        self._ready()
+        os.environ["AWS_CONTAINER_CREDENTIALS_RELATIVE_URI"] = "/v2/credentials/abc"
+        self.assertEqual(
+            self.cahandler._credentials_resolve(), ("AKIATEST", "secret", None)
+        )
+        mock_get.assert_not_called()
+
+    @patch("acme2certifier.cahandlers.aws_pca_ca_handler.requests.Session.get")
+    def test_045_container_credentials_before_localstack_placeholder(self, mock_get):
+        """container credentials before LocalStack placeholder"""
+        self._container_ready()
+        self.cahandler.endpoint_url = (
+            "https://vpce-123.acm-pca.eu-central-1.vpce.amazonaws.com"
+        )
+        os.environ["AWS_CONTAINER_CREDENTIALS_RELATIVE_URI"] = "/v2/credentials/abc"
+        mock_get.return_value = self._container_response()
+        self.assertEqual(self.cahandler._credentials_resolve()[0], "ASIACONTAINER")
+
+    @patch("acme2certifier.cahandlers.aws_pca_ca_handler.requests.Session.get")
+    def test_046_container_credentials_errors(self, mock_get):
+        """container endpoint errors"""
+        self._container_ready()
+        os.environ["AWS_CONTAINER_CREDENTIALS_RELATIVE_URI"] = "/v2/credentials/abc"
+
+        mock_get.return_value = self._container_response(status=500)
+        self.assertIn("HTTP 500", self.cahandler._config_check())
+
+        mock_get.return_value = self._container_response()
+        mock_get.return_value.json.return_value = {"AccessKeyId": "only-key"}
+        self.assertIn("SecretAccessKey", self.cahandler._config_check())
+
+        mock_get.return_value = self._container_response()
+        mock_get.return_value.json.side_effect = ValueError("not json")
+        self.assertIn("Unable to fetch", self.cahandler._config_check())
+
+        mock_get.side_effect = requests.ConnectionError("unreachable")
+        self.assertIn("unreachable", self.cahandler._config_check())
+
+    def test_047_container_token_errors(self):
+        """invalid authorization token"""
+        self._container_ready()
+        os.environ["AWS_CONTAINER_CREDENTIALS_FULL_URI"] = "http://127.0.0.1/creds"
+        os.environ["AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE"] = "/nonexistent/token"
+        self.assertIn("TOKEN_FILE", self.cahandler._config_check())
+        del os.environ["AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE"]
+        os.environ["AWS_CONTAINER_AUTHORIZATION_TOKEN"] = "bad\r\ntoken"
+        self.assertIn("line break", self.cahandler._config_check())
+
+    def test_048_partial_static_keys_rejected(self):
+        """partial static keys"""
+        self._container_ready()
+        self.cahandler.aws_access_key_id = "AKIATEST"
+        os.environ["AWS_CONTAINER_CREDENTIALS_RELATIVE_URI"] = "/v2/credentials/abc"
+        self.assertIn("aws_access_key_id", self.cahandler._config_check())
+
+    def test_049_expiration_parse(self):
+        """expiration parsing"""
+        from acme2certifier.cahandlers.aws_pca_ca_handler import _expiration_parse
+
+        self.assertEqual(_expiration_parse("1970-01-01T00:01:00Z"), 60.0)
+        self.assertEqual(_expiration_parse("1970-01-01T00:01:00"), 60.0)
+        self.assertEqual(_expiration_parse("1970-01-01T01:01:00+01:00"), 60.0)
+        self.assertIsNone(_expiration_parse("garbage"))
+        self.assertIsNone(_expiration_parse(None))
+
+    @patch("acme2certifier.cahandlers.aws_pca_ca_handler.requests.post")
+    @patch("acme2certifier.cahandlers.aws_pca_ca_handler.requests.Session.get")
+    def test_050_api_call_signs_with_container_credentials(self, mock_get, mock_post):
+        """api call signed with container credentials"""
+        self._container_ready()
+        os.environ["AWS_CONTAINER_CREDENTIALS_RELATIVE_URI"] = "/v2/credentials/abc"
+        mock_get.return_value = self._container_response()
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.text = '{"ok":true}'
+        mock_resp.json.return_value = {"ok": True}
+        mock_post.return_value = mock_resp
+        self.cahandler._api_call("DescribeCertificateAuthority", {})
+        headers = mock_post.call_args.kwargs["headers"]
+        self.assertIn("Credential=ASIACONTAINER/", headers["Authorization"])
+        self.assertEqual(headers["X-Amz-Security-Token"], "container-token")
 
 
 if __name__ == "__main__":
