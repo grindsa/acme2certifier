@@ -1956,3 +1956,45 @@ def test_241_header_value_allowlist_resolve(
     assert ["from-templates"] == header_value_allowlist_resolve(logger, cahandler)
     cahandler_empty = FakeDBStore()
     assert [] == header_value_allowlist_resolve(logger, cahandler_empty)
+
+
+def test_242_csr_lookups_bound_to_enrollment_certificate(
+    logger: logging.Logger,
+) -> None:
+    """profile and cahandler lookups use the certificate in enrollment, not its CSR"""
+    from acme2certifier.acme_srv.helpers.config import (
+        cahandler_lookup,
+        enrollment_certificate_get,
+        enrollment_certificate_reset,
+        enrollment_certificate_set,
+    )
+
+    models_mock = MagicMock()
+    dbstore = models_mock.DBstore.return_value
+    # what a search by CSR finds: the row of somebody else's order
+    dbstore.certificates_search.return_value = [
+        {"order__profile": "foreign_profile", "order__cahandler": "foreign_ca"}
+    ]
+    dbstore.certificate_lookup.return_value = {
+        "order__profile": "own_profile",
+        "order__cahandler": "own_ca",
+    }
+    with patch.dict("sys.modules", {"acme2certifier.acme_srv.db_handler": models_mock}):
+        token = enrollment_certificate_set("certname", logger)
+        try:
+            assert "certname" == enrollment_certificate_get()
+            assert "own_profile" == profile_lookup(logger, "csr")
+            assert "own_ca" == cahandler_lookup(logger, csr="csr")
+            dbstore.certificates_search.assert_not_called()
+            dbstore.certificate_lookup.assert_called_with(
+                "name", "certname", ["id", "order_id", "order__cahandler"]
+            )
+            # a lookup by cert_raw (revocation) is left alone
+            assert "foreign_ca" == cahandler_lookup(logger, cert_raw="cert_raw")
+            # bound certificate has no row: no fallback to the CSR search
+            dbstore.certificate_lookup.return_value = None
+            assert profile_lookup(logger, "csr") is None
+        finally:
+            enrollment_certificate_reset(token, logger)
+        assert enrollment_certificate_get() is None
+        assert "foreign_profile" == profile_lookup(logger, "csr")

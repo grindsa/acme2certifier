@@ -191,6 +191,8 @@ from .helpers.config import (
     client_parameter_validate,
     profile_lookup,
     cahandler_lookup,
+    enrollment_certificate_set,
+    enrollment_certificate_reset,
 )
 
 # Logging utilities

@@ -3257,4 +3257,34 @@ def test_274_http01_single_get_caps_header_section(logger: logging.Logger) -> No
         assert f"exceeds {HTTP01_MAX_WIRE_BYTES} bytes" in err
 
 
+def test_275_header_info_get_bound_to_enrollment_certificate(
+    logger: logging.Logger,
+) -> None:
+    """header_info_get() uses the certificate in enrollment, not its CSR"""
+    from acme2certifier.acme_srv.helpers.config import (
+        enrollment_certificate_reset,
+        enrollment_certificate_set,
+    )
+
+    models_mock = MagicMock()
+    dbstore = models_mock.DBstore.return_value
+    dbstore.certificates_search.return_value = [{"header_info": "foreign"}]
+    dbstore.certificate_lookup.return_value = {"header_info": "own"}
+    with patch.dict("sys.modules", {"acme2certifier.acme_srv.db_handler": models_mock}):
+        token = enrollment_certificate_set("certname", logger)
+        try:
+            assert [{"header_info": "own"}] == header_info_get(logger, "csr")
+            dbstore.certificate_lookup.assert_called_with(
+                "name", "certname", ("id", "name", "header_info")
+            )
+            dbstore.certificates_search.assert_not_called()
+            # any other search field goes to the database unchanged
+            assert [{"header_info": "foreign"}] == header_info_get(
+                logger, "cert_raw", field_name="cert_raw"
+            )
+        finally:
+            enrollment_certificate_reset(token, logger)
+        assert [{"header_info": "foreign"}] == header_info_get(logger, "csr")
+
+
 

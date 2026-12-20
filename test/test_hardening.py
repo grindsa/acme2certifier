@@ -2432,3 +2432,136 @@ class TestTlsAlpnExtensionCheck:
             "cannot read ACME identifier extension value" in str(c)
             for c in mock_warn.call_args_list
         )
+
+
+class TestEnrollmentCertificateBinding:
+    """CSR keyed lookups resolve to the certificate that is being enrolled."""
+
+    CSR = "shared_csr"
+
+    @pytest.fixture
+    def shared_csr_logger(self, tmp_path) -> Iterable[logging.Logger]:
+        """One CSR stored by two EAB kids; the foreign kid's row is the older one."""
+        from acme2certifier.dbhandlers.wsgi_handler import DBstore
+
+        logger = logging.getLogger("test_hardening_enrollment_binding")
+        db_name = str(tmp_path / "acme_test.db")
+        dbstore = DBstore(False, logger, db_name)
+        for owner in ("foreign", "own"):
+            dbstore.account_add(
+                {
+                    "name": f"{owner}_account",
+                    "alg": "alg",
+                    "jwk": json.dumps({"key": owner}),
+                    "contact": "contact",
+                    "eab_kid": f"{owner}_kid",
+                }
+            )
+            dbstore.order_add(
+                {
+                    "name": f"{owner}_order",
+                    "identifiers": "identifiers",
+                    "account": f"{owner}_account",
+                    "status": 4,
+                    "expires": "25",
+                    "profile": f"{owner}_profile",
+                }
+            )
+            dbstore.order_update({"name": f"{owner}_order", "cahandler": f"{owner}_ca"})
+            dbstore.certificate_add(
+                {
+                    "name": f"{owner}_cert",
+                    "csr": self.CSR,
+                    "order": f"{owner}_order",
+                    "header_info": json.dumps({"owner": owner}),
+                }
+            )
+        db_module = MagicMock()
+        db_module.DBstore.side_effect = lambda *_args, **_kwargs: DBstore(
+            False, logger, db_name
+        )
+        with patch.dict(
+            "sys.modules", {"acme2certifier.acme_srv.db_handler": db_module}
+        ):
+            yield logger
+
+    @staticmethod
+    def _eab_handler(logger: logging.Logger):
+        from acme2certifier.acme_srv.helpers.eab_profile import EabProfileMixin
+
+        class _EabHandler(EabProfileMixin):
+            def key_file_load(self):
+                return {
+                    "foreign_kid": {"cahandler_name": "foreign_ca"},
+                    "own_kid": {
+                        "cahandler_name": "own_ca",
+                        "cahandler": {"subject": {"organizationName": "Own"}},
+                    },
+                }
+
+        handler = _EabHandler()
+        handler.logger = logger
+        return handler
+
+    def test_061_eab_kid_of_enrolled_certificate(self, shared_csr_logger) -> None:
+        """the enrolling account's kid profile is used, not the first CSR match"""
+        from acme2certifier.acme_srv.helpers.config import (
+            enrollment_certificate_reset,
+            enrollment_certificate_set,
+        )
+
+        eab_handler = self._eab_handler(shared_csr_logger)
+        # unbound, the CSR leads to the older row of the other kid
+        assert eab_handler.eab_kid_get(self.CSR) == "foreign_kid"
+
+        token = enrollment_certificate_set("own_cert", shared_csr_logger)
+        try:
+            assert eab_handler.eab_kid_get(self.CSR) == "own_kid"
+            assert eab_handler.eab_profile_get(self.CSR) == {
+                "subject": {"organizationName": "Own"}
+            }
+            assert eab_handler.cahandler_name_get(self.CSR) == "own_ca"
+        finally:
+            enrollment_certificate_reset(token, shared_csr_logger)
+
+    def test_062_order_hints_of_enrolled_certificate(self, shared_csr_logger) -> None:
+        """ACME profile, stored CA handler and header_info are the own order's"""
+        from acme2certifier.acme_srv.helpers.config import (
+            cahandler_lookup,
+            enrollment_certificate_reset,
+            enrollment_certificate_set,
+            profile_lookup,
+        )
+        from acme2certifier.acme_srv.helpers.network import header_info_get
+
+        token = enrollment_certificate_set("own_cert", shared_csr_logger)
+        try:
+            assert profile_lookup(shared_csr_logger, self.CSR) == "own_profile"
+            assert cahandler_lookup(shared_csr_logger, csr=self.CSR) == "own_ca"
+            assert header_info_get(shared_csr_logger, self.CSR) == [
+                {"id": 2, "name": "own_cert", "header_info": '{"owner": "own"}'}
+            ]
+        finally:
+            enrollment_certificate_reset(token, shared_csr_logger)
+
+    def test_063_unknown_enrolled_certificate_is_not_guessed(
+        self, shared_csr_logger
+    ) -> None:
+        """a bound certificate without a row is not replaced by a CSR match"""
+        from acme2certifier.acme_srv.helpers.config import (
+            cahandler_lookup,
+            enrollment_certificate_reset,
+            enrollment_certificate_set,
+            profile_lookup,
+        )
+        from acme2certifier.acme_srv.helpers.network import header_info_get
+
+        token = enrollment_certificate_set("unknown_cert", shared_csr_logger)
+        try:
+            eab_handler = self._eab_handler(shared_csr_logger)
+            assert eab_handler.eab_kid_get(self.CSR) is None
+            assert profile_lookup(shared_csr_logger, self.CSR) is None
+            assert cahandler_lookup(shared_csr_logger, csr=self.CSR) is None
+            assert header_info_get(shared_csr_logger, self.CSR) == []
+        finally:
+            enrollment_certificate_reset(token, shared_csr_logger)

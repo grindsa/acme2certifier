@@ -67,6 +67,8 @@ class _ThreadLocalValue:
 
 
 _CAHANDLER_CONFIG_SECTION = _ThreadLocalValue()
+# Certificate row (by name) this thread is currently enrolling or polling.
+_ENROLLMENT_CERTIFICATE = _ThreadLocalValue()
 
 
 class _UniqueKeyLoader(yaml.SafeLoader):
@@ -1486,6 +1488,48 @@ def cahandler_config_section_get(
     return section
 
 
+def enrollment_certificate_set(
+    certificate_name: Optional[str],
+    logger: logging.Logger = None,
+) -> CahandlerSectionToken:
+    """Tie this thread's CSR keyed lookups to one certificate row.
+
+    A CSR is not unique: any account may submit it in any number of orders.
+    As long as a certificate is bound, EAB kid, order profile, CA handler and
+    header_info come from that row and not from the first one with this CSR.
+    """
+    log = logger or logging.getLogger(__name__)
+    log.debug("Helper.enrollment_certificate_set(%r)", certificate_name)
+    return _ENROLLMENT_CERTIFICATE.set(certificate_name)
+
+
+def enrollment_certificate_reset(
+    token: CahandlerSectionToken,
+    logger: logging.Logger = None,
+) -> None:
+    """Undo an ``enrollment_certificate_set()`` binding."""
+    log = logger or logging.getLogger(__name__)
+    _ENROLLMENT_CERTIFICATE.reset(token)
+    log.debug(
+        "Helper.enrollment_certificate_reset() ended active=%r",
+        _ENROLLMENT_CERTIFICATE.get(),
+    )
+
+
+def enrollment_certificate_get() -> Optional[str]:
+    """Name of the certificate this thread is enrolling, or None."""
+    return _ENROLLMENT_CERTIFICATE.get()
+
+
+def csr_certificates_search(dbstore: Any, csr: str, vlist: List[str]) -> List[Any]:
+    """Rows matching a CSR; during an enrollment only the bound certificate."""
+    certificate_name = enrollment_certificate_get()
+    if certificate_name:
+        certificate = dbstore.certificate_lookup("name", certificate_name, vlist)
+        return [certificate] if certificate else []
+    return dbstore.certificates_search("csr", csr, vlist)
+
+
 def _ensure_config_section(parser: configparser.ConfigParser, section: str) -> None:
     """Add ``section`` when it is missing."""
     if not parser.has_section(section):
@@ -1752,8 +1796,8 @@ def profile_lookup(logger: logging.Logger, csr: str) -> str:
     dbstore = DBstore(logger=logger)
 
     try:
-        result = dbstore.certificates_search(
-            "csr", csr, ["id", "order_id", "order__profile"]
+        result = csr_certificates_search(
+            dbstore, csr, ["id", "order_id", "order__profile"]
         )
     except Exception as err:
         logger.warning("Profile lookup failed with: %s", err)
@@ -1786,10 +1830,12 @@ def cahandler_lookup(
     else:
         return None
 
+    vlist = ["id", "order_id", "order__cahandler"]
     try:
-        result = dbstore.certificates_search(
-            search_key, value, ["id", "order_id", "order__cahandler"]
-        )
+        if search_key == "csr":
+            result = csr_certificates_search(dbstore, value, vlist)
+        else:
+            result = dbstore.certificates_search(search_key, value, vlist)
     except Exception as err:
         logger.warning("CAhandler lookup failed with: %s", err)
         result = None

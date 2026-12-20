@@ -1318,7 +1318,9 @@ class TestACMEHandler(unittest.TestCase):
         self.trigger.eab_profiling = True
         self.trigger.eab_handler_class = Mock()
         with (
-            patch.object(self.trigger, "_eab_processing_csr", return_value="csr"),
+            patch.object(
+                self.trigger, "_eab_processing_csr", return_value=("csr", "certname")
+            ),
             patch.object(
                 self.trigger,
                 "_eab_cahandler_profile",
@@ -1402,16 +1404,18 @@ class TestACMEHandler(unittest.TestCase):
         """profiling off does not look up a processing CSR"""
         self.trigger.eab_profiling = False
         self.trigger.eab_handler_class = Mock()
-        self.assertIsNone(self.trigger._eab_processing_csr("pem"))
+        self.assertEqual((None, None), self.trigger._eab_processing_csr("pem"))
 
     def test_070_eab_processing_csr_unique(self):
-        """a unique processing-order match returns its CSR"""
+        """a unique processing-order match returns its CSR and certificate name"""
         self.trigger.eab_profiling = True
         self.trigger.eab_handler_class = Mock()
         with patch.object(
-            self.trigger, "_certname_lookup", return_value=[{"csr": "csr1"}]
+            self.trigger,
+            "_certname_lookup",
+            return_value=[{"csr": "csr1", "cert_name": "cert1"}],
         ):
-            self.assertEqual("csr1", self.trigger._eab_processing_csr("pem"))
+            self.assertEqual(("csr1", "cert1"), self.trigger._eab_processing_csr("pem"))
 
     def test_071_eab_processing_csr_ambiguous(self):
         """non-unique matches do not return a CSR"""
@@ -1422,7 +1426,7 @@ class TestACMEHandler(unittest.TestCase):
             "_certname_lookup",
             return_value=[{"csr": "a"}, {"csr": "b"}],
         ):
-            self.assertIsNone(self.trigger._eab_processing_csr("pem"))
+            self.assertEqual((None, None), self.trigger._eab_processing_csr("pem"))
 
     @patch("importlib.import_module")
     @patch("acme2certifier.acme_srv.trigger.csr_pubkey_get")
@@ -1509,6 +1513,23 @@ class TestACMEHandler(unittest.TestCase):
             "WARNING:test_a2c:Skipping certificate bad_name (order=bad_order): public key of csr cannot be read: Unknown key type: 1.2.840.10045.2.9",
             lcm.output,
         )
+
+    def test_074_eab_cahandler_profile_certificate_bound(self):
+        """the kid lookup runs bound to the matched certificate name"""
+        from acme2certifier.acme_srv.helpers.config import enrollment_certificate_get
+
+        handler = MagicMock()
+        handler.eab_profile_get.side_effect = lambda _csr: {
+            "bound": enrollment_certificate_get()
+        }
+        eab_cls = MagicMock()
+        eab_cls.return_value.__enter__.return_value = handler
+        self.trigger.eab_profiling = True
+        self.trigger.eab_handler_class = eab_cls
+        self.assertEqual(
+            {"bound": "cert1"}, self.trigger._eab_cahandler_profile("csr", "cert1")
+        )
+        self.assertIsNone(enrollment_certificate_get())
 
 
 if __name__ == "__main__":

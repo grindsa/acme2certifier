@@ -19,7 +19,7 @@ import socks
 import dns.resolver
 import requests
 from requests.adapters import HTTPAdapter
-from .config import load_config
+from .config import csr_certificates_search, load_config
 from .validation import ipv6_chk
 from .encoding import convert_string_to_byte, b64_encode
 from .global_variables import USER_AGENT
@@ -1575,7 +1575,10 @@ def header_info_get(
         from acme2certifier.acme_srv.db_handler import DBstore  # pylint: disable=c0415
 
         dbstore = DBstore(logger=logger)
-        result = dbstore.certificates_search(field_name, csr, vlist)
+        if field_name == "csr":
+            result = csr_certificates_search(dbstore, csr, vlist)
+        else:
+            result = dbstore.certificates_search(field_name, csr, vlist)
     except Exception as err:
         result = []
         logger.error(

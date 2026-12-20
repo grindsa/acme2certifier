@@ -31,6 +31,8 @@ from acme2certifier.acme_srv.helper import (
     csr_unbound_san_types,
     san_list_to_bound_names,
     date_to_uts_utc,
+    enrollment_certificate_reset,
+    enrollment_certificate_set,
     error_dic_get,
     hooks_load,
     load_config,
@@ -1590,6 +1592,9 @@ class Certificate(object):
         detail = None
         error = None
 
+        # the same CSR may be stored for other orders and accounts: EAB kid,
+        # profile and CA handler are looked up for this certificate only
+        token = enrollment_certificate_set(certificate_name, self.logger)
         try:
             hook_error = self._execute_pre_enrollment_hooks(
                 certificate_name, order_name, csr
@@ -1666,6 +1671,8 @@ class Certificate(object):
             return self._handle_enrollment_error(
                 str(err), None, order_name, certificate_name
             )
+        finally:
+            enrollment_certificate_reset(token, self.logger)
 
     def _check_identifier_match(
         self,
@@ -2854,6 +2861,7 @@ class Certificate(object):
             )
 
             # Poll certificate from CA handler
+            token = enrollment_certificate_set(certificate_name, self.logger)
             try:
                 handler_factory = self._resolve_cahandler(
                     csr=csr, order_name=order_name
@@ -2874,6 +2882,8 @@ class Certificate(object):
             except Exception as err:
                 self.logger.error("Error polling certificate from CA handler: %s", err)
                 return None
+            finally:
+                enrollment_certificate_reset(token, self.logger)
 
             # Process poll result
             if certificate:
