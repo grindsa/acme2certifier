@@ -2,7 +2,7 @@
 """EAB (External Account Binding) utilities for acme2certifier"""
 
 import logging
-from typing import Any, List, Optional
+from typing import Any, List, Optional, Tuple
 from .csr import csr_subject_get
 from .encoding import b64_url_recode
 from .config import (
@@ -266,6 +266,18 @@ def eab_profile_subject_check(
     return error
 
 
+def _eab_profile_items(eab_profile_dic: dict) -> List[Tuple[str, Any]]:
+    """List the profile entries in the order in which they must be applied.
+
+    Stored order is kept, except that acme_keyfile is moved to the end. The
+    generic ACME handler resets its account key file to the per-host default
+    whenever an acme_url list is applied, and an acme_keyfile list is paired
+    by index with the acme_url chosen earlier. Applying acme_keyfile last
+    makes the outcome independent of how the profile store orders its keys.
+    """
+    return sorted(eab_profile_dic.items(), key=lambda item: item[0] == "acme_keyfile")
+
+
 def eab_profile_revocation_check(
     logger: logging.Logger, cahandler, certificate_raw: str
 ):
@@ -275,7 +287,7 @@ def eab_profile_revocation_check(
         eab_profile_dic = eab_handler.eab_profile_get(
             b64_url_recode(logger, certificate_raw), revocation=True
         )
-        for key, value in eab_profile_dic.items():
+        for key, value in _eab_profile_items(eab_profile_dic):
             if key in (
                 "subject",
                 "allowed_domainlist",
@@ -356,7 +368,7 @@ def _eab_profile_entries_check(
     eab_profile_dic: dict,
 ) -> Optional[str]:
     """Return the first profile-entry error, if any."""
-    for key, value in eab_profile_dic.items():
+    for key, value in _eab_profile_items(eab_profile_dic):
         result = _eab_profile_entry_check(
             logger, cahandler, eab_handler, csr, key, value
         )
