@@ -22,7 +22,7 @@ The enrollment PEM bundle is **leaf + issuing CA + parent chain (including root 
 ## Prerequisites
 
 - An **ACTIVE** AWS Private CA or LocalStack Ultimate stand-in
-- Static IAM credentials (access key + secret), or standard `AWS_*` environment variables
+- Static IAM credentials (access key + secret), standard `AWS_*` environment variables, or an ECS task role / EKS Pod Identity
 - IAM permissions for:
   - `acm-pca:IssueCertificate`
   - `acm-pca:GetCertificate`
@@ -30,7 +30,18 @@ The enrollment PEM bundle is **leaf + issuing CA + parent chain (including root 
   - `acm-pca:DescribeCertificateAuthority`
   - `acm-pca:RevokeCertificate` (if revocation is used)
 
-Named AWS CLI profiles, SSO, and IMDS instance roles are **not** supported (use explicit keys / env vars).
+Named AWS CLI profiles, SSO, and IMDS instance roles are **not** supported.
+
+### Credentials
+
+Credentials are taken from the first source available:
+
+1. configuration file (`aws_access_key_id` / `aws_secret_access_key` / `aws_session_token` or `*_variable`)
+1. `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_SESSION_TOKEN` environment variables
+1. container credentials endpoint (`AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` on ECS/Fargate, `AWS_CONTAINER_CREDENTIALS_FULL_URI` on EKS Pod Identity)
+1. placeholder keys `test`/`test` if `endpoint_url` is set (LocalStack)
+
+On ECS and EKS no credentials need to be configured; grant the permissions above to the task role or Pod Identity role. Credentials from the container endpoint are cached and refreshed before they expire.
 
 ## Configuration
 
@@ -64,12 +75,12 @@ validity_days: 365
 | `endpoint_url`                                                      | no       | Custom endpoint (LocalStack, VPC endpoint, etc.); `http://` or `https://`                                        |
 | `ca_bundle`                                                         | no       | TLS trust for HTTPS endpoints: PEM path, `True` (system trust, default), or `False` (disable verification)       |
 | `verify`                                                            | no       | Set `False` to disable TLS certificate verification (default `True`). Prefer `ca_bundle` over disabling verify   |
-| `aws_access_key_id` / `aws_secret_access_key` / `aws_session_token` | yes      | Explicit credentials                                                                                             |
+| `aws_access_key_id` / `aws_secret_access_key` / `aws_session_token` | no       | Explicit credentials, see [Credentials](#credentials)                                                            |
 | `*_variable`                                                        | no       | Read the matching credential from an environment variable (direct config overwrites env, same as other handlers) |
 | `poll_timeout` / `poll_interval`                                    | no       | Wait loop for `GetCertificate` after issue                                                                       |
 | `request_timeout`                                                   | no       | HTTP timeout in seconds (default `60`)                                                                           |
 
-Required unless `endpoint_url` is set (LocalStack placeholder keys `test`/`test` are used), or credentials are available via `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_SESSION_TOKEN` after config load.
+Not required if credentials are available from the environment or a container credentials endpoint, or if `endpoint_url` is set (LocalStack placeholder keys `test`/`test` are used).
 
 ## Local development / testing
 
