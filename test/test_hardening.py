@@ -2644,3 +2644,70 @@ class TestEabStoreLookupFailure:
         ):
             assert message._check_and_handle_invalid_eab_credentials("acct") == "acct"
         message.repo.account_update.assert_not_called()
+
+
+class TestStoredCahandlerLookup:
+    """Revocation reaches the CA handler stored for the certificate, or no handler."""
+
+    @pytest.fixture
+    def certificate(self):
+        logging.basicConfig(level=logging.CRITICAL)
+        logger = logging.getLogger("test_hardening_cahandler_lookup")
+        from acme2certifier.acme_srv.certificate import Certificate
+
+        cert = Certificate(debug=True, srv_name="http://srv", logger=logger)
+        cert.repository = MagicMock()
+        cert.cahandler_registry = MagicMock()
+        cert.cahandler = MagicMock()
+        cert.err_msg_dic = {
+            "serverinternal": "urn:ietf:params:acme:error:serverInternal",
+        }
+        yield cert
+
+    def test_067_revocation_lookup_failure_uses_no_handler(self, certificate) -> None:
+        certificate._validate_revocation_request = MagicMock(return_value=(200, None))
+        models_mock = MagicMock()
+        models_mock.DBstore.return_value.certificates_search.side_effect = Exception(
+            "db fail"
+        )
+        modules = {"acme2certifier.acme_srv.db_handler": models_mock}
+        with patch.dict("sys.modules", modules):
+            result = certificate._process_certificate_revocation(
+                "account1", {"certificate": "certraw"}
+            )
+        assert result == (500, "urn:ietf:params:acme:error:serverInternal", None)
+        certificate.cahandler_registry.resolve.assert_not_called()
+        certificate.cahandler.assert_not_called()
+
+    def test_068_wsgi_large_certificate_stored_handler_found(self, tmp_path) -> None:
+        from acme2certifier.acme_srv.helpers.config import cahandler_lookup
+        from acme2certifier.dbhandlers.wsgi_handler import DBstore
+
+        logger = logging.getLogger("test_hardening_cahandler_lookup")
+        dbstore = DBstore(False, logger, str(tmp_path / "acme_test.db"))
+        dbstore.account_add(
+            {"alg": "alg1", "jwk": '{"key": "val"}', "contact": "c1", "name": "acc1"}
+        )
+        dbstore.order_add(
+            {
+                "name": "order1",
+                "identifiers": "identifiers",
+                "account": "acc1",
+                "status": 1,
+                "expires": "25",
+            }
+        )
+        dbstore.order_update({"name": "order1", "cahandler": "lab"})
+        # longer than the LIKE pattern SQLite is willing to evaluate
+        cert_raw = "A" * 50004
+        dbstore.certificate_add({"name": "cert1", "csr": "csr1", "order": "order1"})
+        dbstore.certificate_add({"name": "cert1", "cert": "cert", "cert_raw": cert_raw})
+
+        models_mock = MagicMock()
+        models_mock.DBstore.return_value = dbstore
+        modules = {"acme2certifier.acme_srv.db_handler": models_mock}
+        with patch.dict("sys.modules", modules):
+            assert cahandler_lookup(logger, cert_raw=cert_raw) == "lab"
+            assert cahandler_lookup(logger, csr="csr1") == "lab"
+            assert cahandler_lookup(logger, csr="CSR_") is None
+

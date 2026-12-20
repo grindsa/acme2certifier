@@ -878,12 +878,12 @@ class Certificate(object):
                 "name", order_name, ["profile", "cahandler"]
             )
         except Exception as err:
-            self.logger.warning(
+            self.logger.error(
                 "Failed to load order profile/cahandler for %s: %s",
                 order_name,
                 err,
             )
-            return None, None
+            raise
         if not order_dic:
             return None, None
         return order_dic.get("profile") or None, order_dic.get("cahandler") or None
@@ -942,9 +942,15 @@ class Certificate(object):
                 "Certificate._resolve_cahandler: no handler resolved: %s", err
             )
             return None
-        order_profile, stored_name = self._cahandler_lookup_hints(
-            csr, cert_raw, order_name
-        )
+        try:
+            order_profile, stored_name = self._cahandler_lookup_hints(
+                csr, cert_raw, order_name
+            )
+        except Exception as err:
+            self.logger.error(
+                "Certificate._resolve_cahandler: handler lookup failed: %s", err
+            )
+            return None
         bound = self.cahandler_registry.resolve(
             cahandler_name=cahandler_name,
             order_profile=order_profile,

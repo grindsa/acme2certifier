@@ -3742,6 +3742,36 @@ class TestACMEHandler(unittest.TestCase):
         self.dbstore._db_close()
         self.assertTrue(self.dbstore.nonce_check("aaa"))
 
+    def test_180_certificates_search_exact_match(self):
+        """test DBstore.certificates_search() matches exactly, regardless of size"""
+        data_dic = {
+            "alg": "alg1",
+            "jwk": '{"key11": "val11", "key12": "val12"}',
+            "contact": "contact1",
+            "name": "name1",
+        }
+        self.dbstore.account_add(data_dic)
+        data_dic = {
+            "name": "name",
+            "identifiers": "identifiers",
+            "account": "name1",
+            "status": 1,
+            "expires": "25",
+        }
+        self.dbstore.order_add(data_dic)
+        # longer than the LIKE pattern SQLite is willing to evaluate
+        cert_raw = "A" * 50001
+        data_dic = {"name": "certname1", "csr": "csr1", "order": "name"}
+        self.dbstore.certificate_add(data_dic)
+        data_dic = {"name": "certname1", "cert": "cert", "cert_raw": cert_raw}
+        self.dbstore.certificate_add(data_dic)
+        self.assertEqual(
+            [{"name": "certname1"}],
+            self.dbstore.certificates_search("cert_raw", cert_raw, vlist=["name"]),
+        )
+        self.assertFalse(self.dbstore.certificates_search("csr", "csr_"))
+        self.assertFalse(self.dbstore.certificates_search("csr", "CSR1"))
+
 
 if __name__ == "__main__":
 

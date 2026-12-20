@@ -1801,8 +1801,8 @@ def profile_lookup(logger: logging.Logger, csr: str) -> str:
             dbstore, csr, ["id", "order_id", "order__profile"]
         )
     except Exception as err:
-        logger.warning("Profile lookup failed with: %s", err)
-        result = None
+        logger.error("Profile lookup failed with: %s", err)
+        raise
     if result and "order__profile" in result[0]:
         # we have a match - get profile name
         profile_name = result[0]["order__profile"]
@@ -1838,8 +1838,8 @@ def cahandler_lookup(
         else:
             result = dbstore.certificates_search(search_key, value, vlist)
     except Exception as err:
-        logger.warning("CAhandler lookup failed with: %s", err)
-        result = None
+        logger.error("CAhandler lookup failed with: %s", err)
+        raise
 
     cahandler_name = None
     if result and result[0].get("order__cahandler"):

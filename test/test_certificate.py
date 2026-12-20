@@ -3810,17 +3810,20 @@ class TestCertificate(unittest.TestCase):
         )
 
     def test_239_resolve_cahandler_order_lookup_exception(self):
-        """Order lookup failures are logged and resolve with empty stored name."""
-        bound = MagicMock()
+        """Order lookup failures do not resolve the default handler."""
         registry = MagicMock()
-        registry.resolve.return_value = bound
         self.cert.cahandler_registry = registry
         self.cert.repository.order_lookup.side_effect = Exception("db fail")
-        with self.assertLogs("test_a2c", level="WARNING") as lcm:
+        with self.assertLogs("test_a2c", level="ERROR") as lcm:
             result = self.cert._resolve_cahandler(order_name="ord1")
-        self.assertIs(result, bound)
+        self.assertIsNone(result)
+        registry.resolve.assert_not_called()
         self.assertIn(
-            "WARNING:test_a2c:Failed to load order profile/cahandler for ord1: db fail",
+            "ERROR:test_a2c:Failed to load order profile/cahandler for ord1: db fail",
+            lcm.output,
+        )
+        self.assertIn(
+            "ERROR:test_a2c:Certificate._resolve_cahandler: handler lookup failed: db fail",
             lcm.output,
         )
 
@@ -5020,6 +5023,48 @@ class TestCertificate(unittest.TestCase):
             lcm.output,
         )
         registry.resolve.assert_not_called()
+
+    def test_305_resolve_cahandler_revocation_lookup_exception(self):
+        """A failed stored handler lookup does not resolve the default handler."""
+        registry = MagicMock()
+        self.cert.cahandler_registry = registry
+        with (
+            patch(
+                "acme2certifier.acme_srv.certificate.cahandler_lookup",
+                side_effect=Exception("db fail"),
+            ),
+            self.assertLogs("test_a2c", level="ERROR") as lcm,
+        ):
+            result = self.cert._resolve_cahandler(cert_raw="certraw", revocation=True)
+        self.assertIsNone(result)
+        registry.resolve.assert_not_called()
+        self.assertIn(
+            "ERROR:test_a2c:Certificate._resolve_cahandler: handler lookup failed: db fail",
+            lcm.output,
+        )
+
+    def test_306_resolve_cahandler_csr_lookup_exception(self):
+        """A failed profile lookup does not resolve the default handler."""
+        registry = MagicMock()
+        self.cert.cahandler_registry = registry
+        with (
+            patch(
+                "acme2certifier.acme_srv.certificate.profile_lookup",
+                side_effect=Exception("db fail"),
+            ),
+            patch(
+                "acme2certifier.acme_srv.certificate.cahandler_lookup",
+                return_value=None,
+            ),
+            self.assertLogs("test_a2c", level="ERROR") as lcm,
+        ):
+            result = self.cert._resolve_cahandler(csr="csr1")
+        self.assertIsNone(result)
+        registry.resolve.assert_not_called()
+        self.assertIn(
+            "ERROR:test_a2c:Certificate._resolve_cahandler: handler lookup failed: db fail",
+            lcm.output,
+        )
 
 
 if __name__ == "__main__":

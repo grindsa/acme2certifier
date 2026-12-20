@@ -844,8 +844,9 @@ def test_176_profile_lookup(
     modules = {"acme2certifier.acme_srv.db_handler": models_mock}
     patch.dict("sys.modules", modules).start()
     with capture_logs("test_a2c", level="INFO") as lcm:
-        assert not profile_lookup(logger, "csr")
-    assert "WARNING:test_a2c:Profile lookup failed with: mock_search" in lcm.output
+        with pytest.raises(Exception, match="mock_search"):
+            profile_lookup(logger, "csr")
+    assert "ERROR:test_a2c:Profile lookup failed with: mock_search" in lcm.output
 
 
 @patch("acme2certifier.acme_srv.helpers.network.proxy_check")
@@ -1923,7 +1924,7 @@ def test_239_cahandler_lookup_no_input(logger: logging.Logger) -> None:
 def test_240_cahandler_lookup_db_error(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
-    """cahandler_lookup logs a warning when certificates_search fails"""
+    """cahandler_lookup raises when certificates_search fails"""
     from acme2certifier.acme_srv.helpers.config import cahandler_lookup
 
     models_mock = MagicMock()
@@ -1932,8 +1933,9 @@ def test_240_cahandler_lookup_db_error(
     )
     with patch.dict("sys.modules", {"acme2certifier.acme_srv.db_handler": models_mock}):
         with capture_logs("test_a2c", level="WARNING") as lcm:
-            assert cahandler_lookup(logger, csr="csr") is None
-    assert "WARNING:test_a2c:CAhandler lookup failed with: db fail" in lcm.output
+            with pytest.raises(Exception, match="db fail"):
+                cahandler_lookup(logger, cert_raw="cert_raw")
+    assert "ERROR:test_a2c:CAhandler lookup failed with: db fail" in lcm.output
 
 
 @patch("acme2certifier.acme_srv.helpers.config.load_config")
