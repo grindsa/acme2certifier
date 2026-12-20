@@ -4,7 +4,7 @@
 from __future__ import print_function
 import json
 import copy
-from typing import Any, List, Tuple, Dict, Optional
+from typing import Any, List, Tuple, Dict, Optional, Union
 from dataclasses import dataclass, field
 from acme2certifier.acme_srv.helper import (
     b64_url_recode,
@@ -35,6 +35,7 @@ from acme2certifier.acme_srv.helper import (
 )
 from acme2certifier.acme_srv.certificate import Certificate
 from acme2certifier.acme_srv.db_handler import DBstore
+from acme2certifier.acme_srv.helpers.cahandler_registry import CAHandlerRegistry
 from acme2certifier.acme_srv.helpers.global_variables import (
     DRYRUN_ENROLLMENT_SKIPPED_DETAIL,
     ENROLLMENT_FAILED_DETAIL,
@@ -216,7 +217,10 @@ class OrderConfiguration:
     shortname_denylist: List[str] = field(default_factory=list)
     eab_profiling: bool = False
     eab_handler: Optional[Any] = None
-    profile_mapping_field: Optional[str] = None
+    # one field name (single handler) or a list of them (multi-handler mode)
+    profile_mapping_field: Union[str, List[str], None] = None
+    multi_handler: bool = False
+    eab_profile_mapping_applied: bool = False
     dryrun_profilename: Optional[str] = None
     wildcard_certificate_disable: bool = False
     ca_error_details_forward: bool = False
@@ -396,7 +400,11 @@ class Order(object):
                 )
                 # cover cornercase, where we have only one profile configured, and the submitted profile is not valid
                 # in this case we overwrite the submitted profile silently
-                if len(self.config.profiles.keys()) == 1:
+                # multi-handler EAB lists must not rewrite: the new name can route to another CA
+                if (
+                    len(self.config.profiles.keys()) == 1
+                    and not self._eab_mapping_blocks_profile_rewrite()
+                ):
                     self.logger.info(
                         "Only one profile configured. Overwriting submitted profile '%s' with '%s'.",
                         profile,
@@ -458,6 +466,7 @@ class Order(object):
                         and self.config.dryrun_profilename == profile
                     )
                     and len(self.config.profiles.keys()) == 1
+                    and not self._eab_mapping_blocks_profile_rewrite()
                 ):
                     profile = next(iter(self.config.profiles.keys()))
                     self.logger.info(
@@ -494,6 +503,7 @@ class Order(object):
             "Order._apply_eab_profile() - apply eab profile setting for account %s",
             account_name,
         )
+        self.config.eab_profile_mapping_applied = False
 
         if not self.config.eab_profiling:
             return None
@@ -622,18 +632,53 @@ class Order(object):
             )
         return None
 
+    def _profile_mapping_fields(self) -> List[str]:
+        """Return the profile mapping field(s) from the configuration as a list."""
+        mapping_field = self.config.profile_mapping_field
+        if not mapping_field:
+            return []
+        if isinstance(mapping_field, str):
+            return [mapping_field]
+        return list(mapping_field)
+
+    def _eab_mapping_blocks_profile_rewrite(self) -> bool:
+        """True when a multi-handler EAB list must refuse a mismatched profile."""
+        return bool(
+            self.config.multi_handler and self.config.eab_profile_mapping_applied
+        )
+
+    def _config_multi_handler(self, config_dic: Any) -> bool:
+        """Return True if [CAhandler] multi_handler is enabled."""
+        if not config_dic or "CAhandler" not in config_dic:
+            return False
+        try:
+            getboolean = getattr(config_dic, "getboolean", None)
+            if callable(getboolean):
+                return bool(
+                    getboolean("CAhandler", "multi_handler", fallback=False)
+                )
+            value = config_dic["CAhandler"].get("multi_handler", False)
+        except Exception:
+            return False
+        if isinstance(value, bool):
+            return value
+        return str(value).strip().lower() in ("true", "1", "yes", "on")
+
     def _load_eab_profile_mapping(self, profile_dic, eab_kid) -> Dict[str, bool]:
         """Load and normalize profile mapping from EAB profile."""
-        if not self.config.profile_mapping_field:
-            return {}
-
-        eab_profile = self._load_eab_profile_param(
-            profile_dic,
-            eab_kid,
-            self.config.profile_mapping_field,
-            None,
-        )
-        return self._profile_mapping_to_dict(eab_profile)
+        eab_profile_dic: Dict[str, bool] = {}
+        for mapping_field in self._profile_mapping_fields():
+            eab_profile = self._load_eab_profile_param(
+                profile_dic,
+                eab_kid,
+                mapping_field,
+                None,
+            )
+            # strings stay handler attribute overrides in multi-handler mode
+            if self.config.multi_handler and isinstance(eab_profile, str):
+                continue
+            eab_profile_dic.update(self._profile_mapping_to_dict(eab_profile))
+        return eab_profile_dic
 
     def _apply_eab_profile_mapping(
         self, account_name: str, eab_profile_dic: Dict[str, bool]
@@ -645,6 +690,7 @@ class Order(object):
                 account_name,
             )
             self.config.profiles = eab_profile_dic
+            self.config.eab_profile_mapping_applied = True
             if self.config.profiles_check_disable:
                 self.logger.debug(
                     "Order._apply_eab_profile() - enabling profile validation because EAB profile mapping is present"
@@ -772,7 +818,7 @@ class Order(object):
                 cahandler_cfg = {}
             if param_name in cahandler_cfg:
                 value = cahandler_cfg.get(param_name)
-                if param_name != self.config.profile_mapping_field:
+                if param_name not in self._profile_mapping_fields():
                     self.logger.warning(
                         "%s parameter found in cahandler section of the eab-profile - this is deprecated, please use the order section",
                         param_name,
@@ -981,15 +1027,37 @@ class Order(object):
             self.config.eab_handler,
         ) = config_eab_profile_load(self.logger, config_dic)
 
+        self.config.multi_handler = self._config_multi_handler(config_dic)
         self.config.profile_mapping_field = self._load_profile_mapping_field(config_dic)
 
         self.logger.debug("Order._load_configuration() ended.")
 
-    def _load_profile_mapping_field(self, config_dic: Any) -> Optional[str]:
-        """Load profile mapping field from configuration."""
+    def _load_profile_mapping_field(
+        self, config_dic: Any
+    ) -> Union[str, List[str], None]:
+        """Load profile mapping field(s) from configuration."""
         self.logger.debug("Order._load_profile_mapping_field()")
-        ca_handler_module = ca_handler_load(self.logger, config_dic)
+        if self._config_multi_handler(config_dic):
+            # [CAhandler] names no module in multi-handler mode, so
+            # ca_handler_load() has nothing to return. Which handler enrolls is
+            # decided per order: take the mapping field of every registered one.
+            registry = CAHandlerRegistry(self.logger).load(config_dic)
+            mapping_fields = {
+                self._profile_mapping_field_get(entry["module"])
+                for entry in registry.handlers.values()
+            }
+            mapping_field_list = sorted(field_ for field_ in mapping_fields if field_)
+            self.logger.debug(
+                "Order._load_profile_mapping_field() - multi_handler enabled: profile_mapping_fields %s loaded",
+                mapping_field_list,
+            )
+            return mapping_field_list or None
 
+        ca_handler_module = ca_handler_load(self.logger, config_dic)
+        return self._profile_mapping_field_get(ca_handler_module)
+
+    def _profile_mapping_field_get(self, ca_handler_module: Any) -> Optional[str]:
+        """Get profile mapping field from a CA handler module."""
         if not ca_handler_module:
             return None
 

@@ -5,6 +5,7 @@
 import unittest
 from unittest.mock import patch, MagicMock, call, ANY
 
+import configparser
 import logging
 import types
 import json
@@ -4449,6 +4450,186 @@ class TestOrderClass(unittest.TestCase):
         self.assertFalse(auth_dic)
         mock_check.assert_not_called()
         mock_add.assert_not_called()
+
+    def _multi_handler_config(self, handler_dic):
+        config_dic = configparser.ConfigParser()
+        config_dic.read_dict(
+            {"CAhandler": {"multi_handler": "True", "default_handler": "one"}}
+        )
+        for name, handler_module in handler_dic.items():
+            config_dic.read_dict(
+                {f"CAhandler:{name}": {"handler_module": handler_module}}
+            )
+        return config_dic
+
+    def test_257_load_profile_mapping_field_multi_handler(self):
+        """Multi-handler mode returns the mapping fields of all registered handlers."""
+
+        class NoFieldCAHandler:
+            def __init__(self, logger=None):
+                self.logger = logger
+
+        modules = {
+            "one_ca_handler": types.SimpleNamespace(profile_mapping_field="vault_role"),
+            "two_ca_handler": types.SimpleNamespace(CAhandler=NoFieldCAHandler),
+            "three_ca_handler": types.SimpleNamespace(
+                profile_mapping_field="template_name"
+            ),
+            "four_ca_handler": types.SimpleNamespace(
+                profile_mapping_field="template_name"
+            ),
+        }
+
+        def _module_load(_logger, config_dic, section, **_kwargs):
+            return modules[config_dic[section]["handler_module"]]
+
+        with (
+            patch(
+                "acme2certifier.acme_srv.helpers.cahandler_registry.ca_handler_load_from_section",
+                side_effect=_module_load,
+            ),
+            patch("acme2certifier.acme_srv.order.ca_handler_load") as mock_load,
+        ):
+            result = self.order._load_profile_mapping_field(
+                self._multi_handler_config(
+                    {
+                        "one": "one_ca_handler",
+                        "two": "two_ca_handler",
+                        "three": "three_ca_handler",
+                        "four": "four_ca_handler",
+                    }
+                )
+            )
+
+        self.assertEqual(result, ["template_name", "vault_role"])
+        mock_load.assert_not_called()
+
+    def test_258_load_profile_mapping_field_multi_handler_no_field(self):
+        """Multi-handler mode returns None if no handler has a mapping field."""
+        with (
+            patch(
+                "acme2certifier.acme_srv.helpers.cahandler_registry.ca_handler_load_from_section",
+                return_value=types.SimpleNamespace(),
+            ),
+            patch("acme2certifier.acme_srv.order.ca_handler_load") as mock_load,
+        ):
+            result = self.order._load_profile_mapping_field(
+                self._multi_handler_config({"one": "one_ca_handler"})
+            )
+
+        self.assertIsNone(result)
+        mock_load.assert_not_called()
+
+    def test_259_load_profile_mapping_field_multi_handler_shipped_handlers(self):
+        """The [CAhandler:<name>] sections supply the handlers, not [CAhandler]."""
+        config_dic = self._multi_handler_config(
+            {
+                "one": "acme2certifier.cahandlers.openssl_ca_handler",
+                "two": "acme2certifier.cahandlers.xca_ca_handler",
+            }
+        )
+        self.assertEqual(
+            self.order._load_profile_mapping_field(config_dic), ["template_name"]
+        )
+
+    def test_260_load_eab_profile_mapping_multiple_mapping_fields(self):
+        """Values found under several mapping fields end up in one mapping."""
+        self.order.config.profile_mapping_field = ["template_name", "vault_role"]
+        profile_dic = {
+            "kid": {
+                "order": {"template_name": "web"},
+                "cahandler": {"vault_role": ["serverauth", "clientauth"]},
+            }
+        }
+        with patch.object(self.order.logger, "warning") as mock_warning:
+            result = self.order._load_eab_profile_mapping(profile_dic, "kid")
+        self.assertEqual(result, {"web": True, "serverauth": True, "clientauth": True})
+        mock_warning.assert_not_called()
+
+    def test_261_apply_eab_profile_multi_handler_restricts_profiles(self):
+        """An advertised profile missing from the kid's list is rejected."""
+        self.order.config.profiles = {
+            "serverauth": "http://foo.bar/serverauth",
+            "clientauth": "http://foo.bar/clientauth",
+            "internal": "http://foo.bar/internal",
+        }
+        self.order.config.profiles_check_disable = False
+        self.order.config.multi_handler = True
+        self.order.config.profile_mapping_field = ["vault_role"]
+        self._setup_eab_kid_profile(
+            "kid", {"cahandler": {"vault_role": ["serverauth", "clientauth"]}}
+        )
+        self.order._apply_eab_profile("acct")
+        self.assertEqual(
+            self.order.config.profiles, {"serverauth": True, "clientauth": True}
+        )
+        self.assertTrue(self.order.config.eab_profile_mapping_applied)
+        self.assertIsNone(self.order.is_profile_valid("serverauth"))
+        self.assertEqual(
+            self.order.is_profile_valid("internal"),
+            "urn:ietf:params:acme:error:invalidProfile",
+        )
+
+    def test_262_load_eab_profile_mapping_skips_string_in_multi_handler(self):
+        """A string mapping value stays an attribute override in multi-handler mode."""
+        self.order.config.multi_handler = True
+        self.order.config.profile_mapping_field = ["template_name"]
+        profile_dic = {"kid": {"cahandler": {"template_name": "acme"}}}
+        self.assertEqual(self.order._load_eab_profile_mapping(profile_dic, "kid"), {})
+
+    def test_263_load_eab_profile_mapping_keeps_string_in_single_handler(self):
+        """A string mapping value still becomes the allowed profile with one handler."""
+        self.order.config.multi_handler = False
+        self.order.config.profile_mapping_field = "template_name"
+        profile_dic = {"kid": {"cahandler": {"template_name": "acme"}}}
+        self.assertEqual(
+            self.order._load_eab_profile_mapping(profile_dic, "kid"), {"acme": True}
+        )
+
+    def test_264_multi_handler_one_entry_list_refuses_mismatch(self):
+        """A one-entry EAB list refuses a different profile instead of rewriting it."""
+        self.order.config.multi_handler = True
+        self.order.config.profiles_check_disable = False
+        self.order.config.profile_mapping_field = ["template_name"]
+        self.order.config.profiles = {
+            "xca": "http://foo.bar/xca",
+            "acme": "http://foo.bar/acme",
+        }
+        self._setup_eab_kid_profile("kid", {"cahandler": {"template_name": ["acme"]}})
+        self.order._apply_eab_profile("acct")
+        self.assertEqual(self.order.config.profiles, {"acme": True})
+        self.assertEqual(
+            self.order.is_profile_valid("xca"),
+            "urn:ietf:params:acme:error:invalidProfile",
+        )
+        data_dic = {}
+        error, updated_dic = self.order.add_profile_to_order(
+            data_dic, {"profile": "xca"}
+        )
+        self.assertEqual(error, "urn:ietf:params:acme:error:invalidProfile")
+        self.assertNotIn("profile", updated_dic)
+
+    def test_265_multi_handler_string_mapping_keeps_submitted_profile(self):
+        """A string mapping does not replace the advertised profiles in multi-handler mode."""
+        self.order.config.multi_handler = True
+        self.order.config.profiles_check_disable = False
+        self.order.config.profile_mapping_field = ["template_name"]
+        advertised = {
+            "xca": "http://foo.bar/xca",
+            "acme": "http://foo.bar/acme",
+        }
+        self.order.config.profiles = dict(advertised)
+        self._setup_eab_kid_profile("kid", {"cahandler": {"template_name": "acme"}})
+        self.order._apply_eab_profile("acct")
+        self.assertEqual(self.order.config.profiles, advertised)
+        self.assertFalse(self.order.config.eab_profile_mapping_applied)
+        self.assertIsNone(self.order.is_profile_valid("xca"))
+        data_dic = {}
+        error, updated_dic = self.order.add_profile_to_order(
+            data_dic, {"profile": "xca"}
+        )
+        self.assertIsNone(error)
+        self.assertEqual(updated_dic["profile"], "xca")
 
 
 if __name__ == "__main__":
