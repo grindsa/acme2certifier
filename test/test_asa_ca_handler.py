@@ -1457,6 +1457,33 @@ rJSbam5r3YoSelm94VwVyaSkfd+LT4YMAP7GDDvtT6Y=
             self.cahandler.revoke("cert"),
         )
 
+    def test_080_auth_set_clears_incomplete_pair(self):
+        """_auth_set drops leftover Basic auth when the pair is incomplete"""
+        self.cahandler.api_user = "admin"
+        self.cahandler.api_password = "admin-password"
+        self.cahandler._auth_set()
+        self.assertIsNotNone(self.cahandler.auth)
+        self.cahandler.api_password = None
+        self.cahandler._auth_set()
+        self.assertIsNone(self.cahandler.auth)
+
+    @patch("acme2certifier.cahandlers.asa_ca_handler.eab_profile_header_info_check")
+    def test_081_enroll_rebinds_auth_after_profile(self, mock_eab):
+        """enroll rebuilds Basic auth from profile credentials"""
+
+        def _apply_profile(_logger, cahandler, _csr, _field):
+            cahandler.api_user = "tenant"
+            cahandler.api_password = "tenant-password"
+            return "stop"
+
+        mock_eab.side_effect = _apply_profile
+        self.cahandler.eab_profiling = True
+        self.cahandler.api_user = "admin"
+        self.cahandler.api_password = "admin-password"
+        self.cahandler._auth_set()
+        self.assertEqual(("stop", None, None, None), self.cahandler.enroll("csr"))
+        self.assertEqual("tenant", self.cahandler.auth.username)
+
 
 if __name__ == "__main__":
 

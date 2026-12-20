@@ -115,6 +115,7 @@ class CAhandler(object):
         if self.api_user and self.api_password:
             self.auth = HTTPBasicAuth(self.api_user, self.api_password)
         else:
+            self.auth = None
             self.logger.error(
                 'Auth information incomplete. Either "api_user" or "api_password" parameter is missing in config file'
             )
@@ -440,6 +441,9 @@ class CAhandler(object):
         error = eab_profile_header_info_check(
             self.logger, self, csr, self.profile_mapping_field
         )
+        if self.eab_profiling:
+            # api_user/api_password may have been replaced by the eab profile
+            self._auth_set()
 
         if self.enrollment_config_log:
             enrollment_config_log(
@@ -523,6 +527,8 @@ class CAhandler(object):
         # modify handler configuration in case of eab profiling
         if self.eab_profiling:
             eab_profile_revocation_check(self.logger, self, cert)
+            # api_user/api_password may have been replaced by the eab profile
+            self._auth_set()
 
         cert_ski = cert_ski_get(
             self.logger, cert

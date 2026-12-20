@@ -454,6 +454,9 @@ class CAhandler(object):
         error = eab_profile_header_info_check(
             self.logger, self, csr, self.profile_mapping_field
         )
+        if self.eab_profiling:
+            # api_user/api_password may have been replaced by the eab profile
+            self._auth_set()
 
         self.logger.debug("CAhandler._csr_check() ended with: %s", error)
         return error
@@ -788,13 +791,16 @@ class CAhandler(object):
         rejected = False
 
         if poll_identifier:
-            (
-                error,
-                cert_bundle,
-                cert_raw,
-                poll_identifier,
-                rejected,
-            ) = self._request_poll(poll_identifier)
+            if self.eab_profiling:
+                error = self._csr_check(_csr)
+            if not error:
+                (
+                    error,
+                    cert_bundle,
+                    cert_raw,
+                    poll_identifier,
+                    rejected,
+                ) = self._request_poll(poll_identifier)
         else:
             self.logger.debug(
                 "skipping cert: %s as there is no poll_identifier", cert_name
@@ -817,6 +823,8 @@ class CAhandler(object):
         # modify handler configuration in case of eab profiling
         if self.eab_profiling:
             eab_profile_revocation_check(self.logger, self, cert)
+            # api_user/api_password may have been replaced by the eab profile
+            self._auth_set()
 
         # lookup REST-PATH of issuing CA
         ca_dic = self._ca_get_properties("name", self.ca_name)
@@ -855,6 +863,11 @@ class CAhandler(object):
             except Exception:
                 # cert is a binary der encoded object
                 cert_raw = b64_encode(self.logger, cert)
+
+            if self.eab_profiling:
+                eab_profile_revocation_check(self.logger, self, cert_raw)
+                # api_user/api_password may have been replaced by the eab profile
+                self._auth_set()
 
             # lookup REST-PATH of issuing CA
             ca_dic = self._ca_get_properties("name", self.ca_name)

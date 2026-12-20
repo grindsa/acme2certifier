@@ -1440,8 +1440,8 @@ class TestACMEHandler(unittest.TestCase):
         self.cahandler.container_info_dic = {"name": "name", "id": "id"}
         self.assertEqual(("eab", None, None, None), self.cahandler.enroll("csr"))
         self.assertTrue(mock_recode.called)
-        self.assertTrue(mock_policy.called)
-        self.assertTrue(mock_template.called)
+        self.assertFalse(mock_policy.called)
+        self.assertFalse(mock_template.called)
         self.assertFalse(mock_enroll.called)
 
     @patch(
@@ -1541,6 +1541,78 @@ class TestACMEHandler(unittest.TestCase):
         self.cahandler.template_info_dic = {"name": "foo"}
         self.cahandler._templates_enumerate({"items": {"name": "foo", "id": "id"}})
         self.assertEqual({"name": "foo"}, self.cahandler.template_info_dic)
+
+    def test_107_profile_properties_back_credential_dicts(self):
+        """EAB-visible properties write through to the NCLM credential dicts"""
+        self.cahandler.api_user = "tenant"
+        self.cahandler.api_password = "tenant-password"
+        self.cahandler.container_name = "kid-container"
+        self.cahandler.tsg_name = "kid-tsg"
+        self.cahandler.template_name = "kid-template"
+        self.assertEqual("tenant", self.cahandler.credential_dic["api_user"])
+        self.assertEqual(
+            "tenant-password", self.cahandler.credential_dic["api_password"]
+        )
+        self.assertEqual("kid-tsg", self.cahandler.container_info_dic["name"])
+        self.assertEqual("kid-template", self.cahandler.template_info_dic["name"])
+
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._container_id_lookup")
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._login")
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.eab_profile_header_info_check")
+    def test_108_csr_check_relogs_in_when_profile_changes_credentials(
+        self, mock_eab, mock_login, mock_container
+    ):
+        """_csr_check logs in again when the profile replaces NCLM credentials"""
+
+        def _apply_profile(_logger, cahandler, _csr, _field):
+            cahandler.api_user = "tenant"
+            cahandler.api_password = "tenant-password"
+            return None
+
+        def _login():
+            self.cahandler.headers = {"Authorization": "Bearer kid"}
+
+        def _container():
+            self.cahandler.container_info_dic["id"] = "kid-id"
+
+        mock_eab.side_effect = _apply_profile
+        mock_login.side_effect = _login
+        mock_container.side_effect = _container
+        self.cahandler.api_host = "https://nclm.example"
+        self.cahandler.credential_dic = {
+            "api_user": "admin",
+            "api_password": "admin-password",
+        }
+        self.cahandler.container_info_dic = {"name": "container", "id": "id"}
+        self.cahandler.headers = {"Authorization": "Bearer admin"}
+        self.assertIsNone(self.cahandler._csr_check("csr"))
+        mock_login.assert_called_once()
+        mock_container.assert_called_once()
+        self.assertEqual("kid-id", self.cahandler.container_info_dic["id"])
+
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._enroll")
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._template_id_lookup")
+    @patch(
+        "acme2certifier.cahandlers.nclm_ca_handler.CAhandler._ca_policylink_id_lookup"
+    )
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.eab_profile_header_info_check")
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.b64_url_recode")
+    def test_109_enroll_looks_up_ca_after_profile(
+        self, mock_recode, mock_eab, mock_policy, mock_template, mock_enroll
+    ):
+        """enroll applies the profile before CA and template lookups"""
+        mock_recode.return_value = "csr"
+        mock_eab.return_value = None
+        mock_policy.return_value = "policylink_id"
+        mock_enroll.return_value = (None, "bundle", "raw", "cert_id")
+        self.cahandler.template_info_dic = {"name": "name", "id": None}
+        self.cahandler.container_info_dic = {"name": "name", "id": "id"}
+        self.assertEqual(
+            (None, "bundle", "raw", "cert_id"), self.cahandler.enroll("csr")
+        )
+        mock_eab.assert_called_once()
+        mock_policy.assert_called_once()
+        mock_template.assert_called_once()
 
 
 if __name__ == "__main__":

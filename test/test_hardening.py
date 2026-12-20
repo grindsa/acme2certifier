@@ -1965,6 +1965,7 @@ class TestEabProfileDenylist:
         assert eab_profile_attr_denied("acme_sh_script") is True
         assert eab_profile_attr_denied("acme_sh_shell") is True
         assert eab_profile_attr_denied("dns_update_script_variables") is True
+        assert eab_profile_attr_denied("krb5_kinit_path") is True
 
     def test_044_path_under_base(self) -> None:
         from acme2certifier.acme_srv.helpers.security_gate import (
