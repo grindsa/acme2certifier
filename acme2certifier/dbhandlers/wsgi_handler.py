@@ -2051,6 +2051,20 @@ class DBstore(object):
         self._db_close()
         self.logger.debug("DBStore.order_update() ended")
 
+    def orders_cahandler_backfill(self, handler_name: str) -> int:
+        """Set cahandler on orders that have no stored handler name."""
+        self.logger.debug("DBStore.orders_cahandler_backfill(%s)", handler_name)
+        self._db_open()
+        self.cursor.execute(
+            """UPDATE orders SET cahandler = :handler
+               WHERE cahandler IS NULL OR cahandler = ''""",
+            {"handler": handler_name},
+        )
+        updated = self.cursor.rowcount
+        self._db_close()
+        self.logger.debug("DBStore.orders_cahandler_backfill() ended with: %s", updated)
+        return updated
+
     def order_update_if_status(
         self, name: str, new_status: str, expected_status: str
     ) -> int:

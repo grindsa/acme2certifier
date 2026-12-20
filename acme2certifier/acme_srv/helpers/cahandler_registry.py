@@ -290,6 +290,7 @@ class CAHandlerRegistry:
         self.logger = logger
         self.multi_handler = False
         self.default_name: Optional[str] = None
+        self.former_name: Optional[str] = None
         self.handlers: Dict[str, Dict[str, Any]] = {}
         self.profile_cahandler: Dict[str, str] = {}
         self._single_bound: Optional[BoundCAHandler] = None
@@ -359,6 +360,9 @@ class CAHandlerRegistry:
         self.logger.debug(
             "CAHandlerRegistry.load() multi_handler=True default_handler=%r",
             self.default_name,
+        )
+        self.former_name = config_dic.get(
+            "CAhandler", "former_handler", fallback=self.default_name
         )
         self.profile_cahandler = self._profile_cahandler_load(config_dic)
         self._named_handlers_register(config_dic)

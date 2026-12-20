@@ -158,6 +158,7 @@ profile_cahandler: {"short": "openssl", "long": "ejbca"}
 Rules:
 
 1. `multi_handler: True` requires `default_handler` naming a defined `[CAhandler:<name>]` section.
+   Optional `former_handler` names the CA that issued certificates before multi-handler mode. Empty `orders.cahandler` values are filled with that name on startup. If omitted, `default_handler` is used.
 2. Each `[CAhandler:<name>]` must set `handler_module` (or deprecated `handler_file`) exactly as classical `[CAhandler]` does today.
 3. Handler-specific options live in the named section, **not** in the registry section (except intentionally shared keys documented below).
 4. Unknown `profile_cahandler` / `cahandler_name` targets → hard error at resolve time (enrollment fails with `serverInternal` / clear log); startup should validate that all mapped names exist.
@@ -334,7 +335,7 @@ ASA special-case (`cn2san_add` when module ends with `asa_ca_handler`) must key 
 | EAB profiling without `cahandler_name` | Unchanged attribute overrides on the single/default handler |
 | ACME `profiles` without `profile_cahandler` | Unchanged; profile still maps to handler `profile_mapping_field` |
 | `multi_handler: True` | New path; classical `handler_module` on `[CAhandler]` ignored |
-| Upgrade DB without `orders.cahandler` | Column added; NULL → re-resolve |
+| Upgrade DB without `orders.cahandler` | Column added; empty values are filled with `former_handler` (or `default_handler`) |
 
 ## Error handling
 

@@ -3773,10 +3773,16 @@ class TestCertificate(unittest.TestCase):
         registry = MagicMock()
         registry.resolve.return_value = bound
         self.cert.cahandler_registry = registry
-        with patch(
-            "acme2certifier.acme_srv.certificate.cahandler_lookup",
-            return_value="openssl",
-        ) as mock_lookup:
+        with (
+            patch(
+                "acme2certifier.acme_srv.certificate.cahandler_lookup",
+                return_value="openssl",
+            ) as mock_lookup,
+            patch(
+                "acme2certifier.acme_srv.certificate.profile_lookup",
+                return_value=None,
+            ),
+        ):
             result = self.cert._resolve_cahandler(cert_raw="certraw", revocation=True)
         self.assertIs(result, bound)
         mock_lookup.assert_called_once_with(self.logger, cert_raw="certraw")
@@ -5065,6 +5071,68 @@ class TestCertificate(unittest.TestCase):
             "ERROR:test_a2c:Certificate._resolve_cahandler: handler lookup failed: db fail",
             lcm.output,
         )
+
+    def test_307_resolve_cahandler_revocation_eab_cert_raw_recoded(self):
+        """Revocation recodes cert_raw to base64 for the EAB kid lookup only."""
+        bound = MagicMock()
+        registry = MagicMock()
+        registry.resolve.return_value = bound
+        self.cert.cahandler_registry = registry
+        self.cert.eab_profiling = True
+        eab_handler = MagicMock()
+        eab_handler.cahandler_name_get.return_value = "ejbca"
+        eab_cls = MagicMock()
+        eab_cls.return_value.__enter__.return_value = eab_handler
+        self.cert.eab_handler_class = eab_cls
+        with (
+            patch(
+                "acme2certifier.acme_srv.certificate.cahandler_lookup",
+                return_value=None,
+            ) as mock_lookup,
+            patch(
+                "acme2certifier.acme_srv.certificate.profile_lookup",
+                return_value="long",
+            ) as mock_profile,
+        ):
+            result = self.cert._resolve_cahandler(cert_raw="ab-_cd9", revocation=True)
+        self.assertIs(result, bound)
+        eab_handler.cahandler_name_get.assert_called_once_with(
+            "ab+/cd9=", revocation=True
+        )
+        mock_lookup.assert_called_once_with(self.logger, cert_raw="ab-_cd9")
+        mock_profile.assert_called_once_with(self.logger, cert_raw="ab-_cd9")
+        registry.resolve.assert_called_once_with(
+            cahandler_name="ejbca",
+            order_profile="long",
+            csr=None,
+            stored_name=None,
+        )
+
+    def test_308_backfill_order_cahandler_uses_former_handler(self):
+        """Empty orders.cahandler is pinned to former_handler in multi-handler mode."""
+        registry = MagicMock()
+        registry.multi_handler = True
+        registry.former_name = "old"
+        registry.default_name = "new"
+        registry.handlers = {"old": {}, "new": {}}
+        self.cert.cahandler_registry = registry
+        self.cert.dbstore.orders_cahandler_backfill.return_value = 2
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            self.cert._backfill_order_cahandler()
+        self.cert.dbstore.orders_cahandler_backfill.assert_called_once_with("old")
+        self.assertIn(
+            "INFO:test_a2c:Backfilled orders.cahandler=old on 2 pre-migration order(s)",
+            lcm.output,
+        )
+
+    def test_309_backfill_order_cahandler_skips_classical_mode(self):
+        """Classical mode does not rewrite orders.cahandler."""
+        registry = MagicMock()
+        registry.multi_handler = False
+        self.cert.cahandler_registry = registry
+        self.cert.dbstore.orders_cahandler_backfill.reset_mock()
+        self.cert._backfill_order_cahandler()
+        self.cert.dbstore.orders_cahandler_backfill.assert_not_called()
 
 
 if __name__ == "__main__":

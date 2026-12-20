@@ -31,7 +31,7 @@ def initialize():  # nopep8
 DJANGO_VERSION = initialize()
 from django.conf import settings  # nopep8
 from django.db import connections, transaction  # nopep8
-from django.db.models import QuerySet  # nopep8
+from django.db.models import Q, QuerySet  # nopep8
 from acme2certifier.django_app.models import (
     Account,
     Authorization,
@@ -784,6 +784,19 @@ class DBstore(object):
             return obj
 
         self._sqlite_immediate_write(_update_order)
+
+    def orders_cahandler_backfill(self, handler_name: str) -> int:
+        """Set cahandler on orders that have no stored handler name."""
+        self.logger.debug("DBStore.orders_cahandler_backfill(%s)", handler_name)
+
+        def _backfill() -> int:
+            return Order.objects.filter(
+                Q(cahandler__isnull=True) | Q(cahandler="")
+            ).update(cahandler=handler_name)
+
+        updated = self._sqlite_immediate_write(_backfill)
+        self.logger.debug("DBStore.orders_cahandler_backfill() ended with: %s", updated)
+        return updated
 
     def order_update_if_status(
         self, name: str, new_status: str, expected_status: str

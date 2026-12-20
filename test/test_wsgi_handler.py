@@ -3772,6 +3772,45 @@ class TestACMEHandler(unittest.TestCase):
         self.assertFalse(self.dbstore.certificates_search("csr", "csr_"))
         self.assertFalse(self.dbstore.certificates_search("csr", "CSR1"))
 
+    def test_181_orders_cahandler_backfill(self):
+        """empty orders.cahandler is filled; stored names stay unchanged"""
+        data_dic = {
+            "alg": "alg1",
+            "jwk": '{"key11": "val11", "key12": "val12"}',
+            "contact": "contact1",
+            "name": "name1",
+        }
+        self.dbstore.account_add(data_dic)
+        self.dbstore.order_add(
+            {
+                "name": "ordEmpty",
+                "identifiers": "identifiers",
+                "account": "name1",
+                "status": 1,
+                "expires": "25",
+            }
+        )
+        self.dbstore.order_add(
+            {
+                "name": "ordKept",
+                "identifiers": "identifiers",
+                "account": "name1",
+                "status": 1,
+                "expires": "25",
+            }
+        )
+        self.dbstore.order_update({"name": "ordKept", "cahandler": "openssl"})
+        self.assertEqual(1, self.dbstore.orders_cahandler_backfill("old"))
+        self.assertEqual(
+            {"cahandler": "old"},
+            self.dbstore.order_lookup("name", "ordEmpty", ["cahandler"]),
+        )
+        self.assertEqual(
+            {"cahandler": "openssl"},
+            self.dbstore.order_lookup("name", "ordKept", ["cahandler"]),
+        )
+        self.assertEqual(0, self.dbstore.orders_cahandler_backfill("old"))
+
 
 if __name__ == "__main__":
 

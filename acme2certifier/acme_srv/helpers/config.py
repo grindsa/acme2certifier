@@ -1788,18 +1788,28 @@ def header_info_lookup(logger, csr: str, header_info_field, key: str) -> str:
     return result
 
 
-def profile_lookup(logger: logging.Logger, csr: str) -> str:
-    """get profile name from csr"""
+def profile_lookup(
+    logger: logging.Logger,
+    csr: Optional[str] = None,
+    cert_raw: Optional[str] = None,
+) -> Optional[str]:
+    """get profile name from csr or certificate"""
     logger.debug("Helper.profile_lookup()")
 
     from acme2certifier.acme_srv.db_handler import DBstore  # pylint: disable=c0415
 
     dbstore = DBstore(logger=logger)
+    vlist = ["id", "order_id", "order__profile"]
 
     try:
-        result = csr_certificates_search(
-            dbstore, csr, ["id", "order_id", "order__profile"]
-        )
+        if cert_raw:
+            result = dbstore.certificates_search(
+                "cert_raw", b64_url_recode(logger, cert_raw), vlist
+            )
+        elif csr:
+            result = csr_certificates_search(dbstore, csr, vlist)
+        else:
+            return None
     except Exception as err:
         logger.error("Profile lookup failed with: %s", err)
         raise
