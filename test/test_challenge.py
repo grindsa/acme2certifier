@@ -2128,10 +2128,11 @@ class TestChallenge(unittest.TestCase):
             Exception("Database error")
         )
 
+        # a lookup which failed does not mean the account has no eab_kid
         with self.assertLogs("test_a2c", level="DEBUG") as log_context:
-            result = self.challenge._get_eab_kid_from_challenge("test_challenge")
+            with self.assertRaises(self.DatabaseError):
+                self.challenge._get_eab_kid_from_challenge("test_challenge")
 
-        self.assertIsNone(result)
         # Verify error log message
         self.assertTrue(
             any(
@@ -3924,6 +3925,42 @@ class TestChallenge(unittest.TestCase):
         self.assertEqual(result, (True, False, None))
         context = self.challenge.validator_registry.validate_challenge.call_args[0][1]
         self.assertEqual(context.authorization_type, "ip")
+
+    def test_187_get_eab_kid_from_challenge_not_found(self):
+        """_get_eab_kid_from_challenge raises if the challenge record is unreadable"""
+        # a failed query comes back as an empty result from the wsgi db-handler
+        self.challenge.repository = Mock()
+        self.challenge.repository.get_challengeinfo_by_challengename.return_value = None
+
+        with self.assertLogs("test_a2c", level="ERROR") as lcm:
+            with self.assertRaises(self.DatabaseError):
+                self.challenge._get_eab_kid_from_challenge("c1")
+        self.assertTrue(
+            any("Failed to get EAB kid from challenge c1" in msg for msg in lcm.output)
+        )
+
+    def test_188_perform_challenge_validation_eab_kid_lookup_failed(self):
+        """An unknown eab_kid must not lead to a validation with global settings"""
+        self.challenge.config.eab_profiling = True
+        self.challenge.config.eab_handler = Mock()
+        self.challenge.config.validation_disabled = False
+        self.challenge.state_manager.transition_to_processing = Mock(return_value=True)
+        self.challenge.state_manager.transition_to_invalid = Mock()
+        self.challenge.repository = Mock()
+        self.challenge.repository.get_challengeinfo_by_challengename.side_effect = (
+            self.DatabaseError("db fail")
+        )
+        self.challenge._execute_challenge_validation = Mock()
+        self.challenge.error_handler.handle_error.return_value = "fail"
+
+        with self.assertLogs("test_a2c", level="ERROR") as lcm:
+            self.assertFalse(self.challenge._perform_challenge_validation("c1", {}))
+        self.assertIn(
+            "ERROR:test_a2c:Challenge validation error for c1: fail", lcm.output
+        )
+        self.challenge._execute_challenge_validation.assert_not_called()
+        self.challenge.config.eab_handler.assert_not_called()
+        self.challenge.state_manager.transition_to_invalid.assert_called_once()
 
 
 if __name__ == "__main__":

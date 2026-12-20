@@ -446,7 +446,12 @@ class TestACMEHandler(unittest.TestCase):
         }
         modules = {"acme2certifier.acme_srv.db_handler": models_mock}
         patch.dict("sys.modules", modules).start()
-        self.assertFalse(self.eabhandler.eab_profile_get("csr"))
+        # enrollment: a result lacking the eab_kid field does not mean "no eab_kid"
+        from acme2certifier.acme_srv.helpers.eab_profile import EabProfileLookupError
+
+        with self.assertRaises(EabProfileLookupError):
+            self.eabhandler.eab_profile_get("csr")
+        self.assertFalse(self.eabhandler.eab_profile_get("cert", revocation=True))
 
     @patch("acme2certifier.eabhandlers.kid_profile_handler.EABhandler.key_file_load")
     def test_046_eab_profile_get(self, mock_prof):
@@ -473,8 +478,19 @@ class TestACMEHandler(unittest.TestCase):
         models_mock.DBstore().certificate_lookup.side_effect = Exception("ex_db_lookup")
         modules = {"acme2certifier.acme_srv.db_handler": models_mock}
         patch.dict("sys.modules", modules).start()
+        from acme2certifier.acme_srv.helpers.eab_profile import EabProfileLookupError
+
+        # enrollment is refused: a lookup which failed does not mean "no eab_kid"
         with self.assertLogs("test_a2c", level="INFO") as lcm:
-            self.assertFalse(self.eabhandler.eab_profile_get("csr"))
+            with self.assertRaises(EabProfileLookupError):
+                self.eabhandler.eab_profile_get("csr")
+        self.assertIn(
+            "ERROR:test_a2c:Database error while retrieving eab_kid: ex_db_lookup",
+            lcm.output,
+        )
+        # revocation goes on without a profile
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            self.assertFalse(self.eabhandler.eab_profile_get("cert", revocation=True))
         self.assertIn(
             "ERROR:test_a2c:Database error while retrieving eab_kid: ex_db_lookup",
             lcm.output,
@@ -538,6 +554,50 @@ class TestACMEHandler(unittest.TestCase):
             finally:
                 enrollment_certificate_reset(token, self.logger)
             self.assertEqual("kid_by_csr", self.eabhandler.eab_kid_get("csr"))
+
+    def test_052_eab_kid_get_lookup_empty(self):
+        """eab_kid_get() fails closed when the lookup comes back empty"""
+        from acme2certifier.acme_srv.helpers.eab_profile import EabProfileLookupError
+
+        models_mock = MagicMock()
+        modules = {"acme2certifier.acme_srv.db_handler": models_mock}
+        patch.dict("sys.modules", modules).start()
+        # {} from the wsgi handler (a failed query included), None from django
+        for lookup_result in ({}, None):
+            models_mock.DBstore().certificate_lookup.return_value = lookup_result
+            with self.assertRaises(EabProfileLookupError):
+                self.eabhandler.eab_kid_get("csr")
+            self.assertIsNone(self.eabhandler.eab_kid_get("cert", revocation=True))
+
+    def test_053_eab_kid_get_account_without_kid(self):
+        """eab_kid_get() accepts an account which has no eab_kid"""
+        models_mock = MagicMock()
+        modules = {"acme2certifier.acme_srv.db_handler": models_mock}
+        patch.dict("sys.modules", modules).start()
+        for eab_kid in (None, ""):
+            models_mock.DBstore().certificate_lookup.return_value = {
+                "name": "cert_name",
+                "order__account__eab_kid": eab_kid,
+            }
+            self.assertFalse(self.eabhandler.eab_kid_get("csr"))
+
+    @patch("acme2certifier.eabhandlers.kid_profile_handler.EABhandler.key_file_load")
+    def test_054_cahandler_name_get_lookup_failed(self, mock_prof):
+        """cahandler_name_get() does not turn a failed kid lookup into None"""
+        from acme2certifier.acme_srv.helpers.eab_profile import EabProfileLookupError
+
+        mock_prof.return_value = {"kid1": {"cahandler_name": "ejbca"}}
+        models_mock = MagicMock()
+        models_mock.DBstore().certificate_lookup.side_effect = Exception("ex_db_lookup")
+        modules = {"acme2certifier.acme_srv.db_handler": models_mock}
+        patch.dict("sys.modules", modules).start()
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            with self.assertRaises(EabProfileLookupError):
+                self.eabhandler.cahandler_name_get("csr")
+        self.assertIn(
+            "ERROR:test_a2c:Database error while retrieving eab_kid: ex_db_lookup",
+            lcm.output,
+        )
 
 
 if __name__ == "__main__":

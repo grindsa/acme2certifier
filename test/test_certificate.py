@@ -4940,6 +4940,66 @@ class TestCertificate(unittest.TestCase):
         self.assertEqual(["cert_name"], bound)
         self.assertIsNone(enrollment_certificate_get())
 
+    def test_301_resolve_cahandler_eab_kid_lookup_failed(self):
+        """The default handler is not used when the eab_kid lookup fails."""
+        from acme2certifier.acme_srv.helpers.eab_profile import EabProfileLookupError
+
+        registry = MagicMock()
+        self.cert.cahandler_registry = registry
+        self.cert.eab_profiling = True
+        eab_handler = MagicMock()
+        eab_handler.cahandler_name_get.side_effect = EabProfileLookupError(
+            "eab_kid lookup failed for csr"
+        )
+        eab_cls = MagicMock()
+        eab_cls.return_value.__enter__.return_value = eab_handler
+        eab_cls.return_value.__exit__.return_value = False
+        self.cert.eab_handler_class = eab_cls
+        with self.assertLogs("test_a2c", level="ERROR") as lcm:
+            self.assertIsNone(self.cert._resolve_cahandler(csr="csr1"))
+        self.assertIn(
+            "ERROR:test_a2c:Certificate._resolve_cahandler: no handler resolved: eab_kid lookup failed for csr",
+            lcm.output,
+        )
+        eab_handler.cahandler_name_get.assert_called_once_with("csr1", revocation=False)
+        registry.resolve.assert_not_called()
+
+    def test_302_process_certificate_enrollment_eab_kid_lookup_failed(self):
+        """Enrollment stops before any CA handler if the eab_kid is unknown."""
+        from acme2certifier.acme_srv.helpers.eab_profile import EabProfileLookupError
+
+        self.cert.config.cert_reusage_timeframe = 0
+        self.cert.cahandler_registry = MagicMock()
+        self.cert.eab_profiling = True
+        eab_handler = MagicMock()
+        eab_handler.cahandler_name_get.side_effect = EabProfileLookupError(
+            "eab_kid lookup failed for csr"
+        )
+        eab_cls = MagicMock()
+        eab_cls.return_value.__enter__.return_value = eab_handler
+        eab_cls.return_value.__exit__.return_value = False
+        self.cert.eab_handler_class = eab_cls
+        with patch.object(self.cert, "_enroll_via_cahandler") as mock_enroll:
+            result = self.cert._process_certificate_enrollment("csr1", "order1")
+        self.assertEqual(result, ("serverinternal", None, None, None, False))
+        mock_enroll.assert_not_called()
+        self.mock_cahandler.assert_not_called()
+
+    def test_303_eab_cahandler_profile_lookup_failed(self):
+        """A failed kid lookup is not turned into an empty chain profile."""
+        from acme2certifier.acme_srv.helpers.eab_profile import EabProfileLookupError
+
+        handler = MagicMock()
+        handler.eab_profile_get.side_effect = EabProfileLookupError(
+            "eab_kid lookup failed for csr"
+        )
+        eab_cls = MagicMock()
+        eab_cls.return_value.__enter__.return_value = handler
+        self.cert.eab_profiling = True
+        self.cert.eab_handler_class = eab_cls
+        with self.assertRaises(EabProfileLookupError):
+            self.cert._eab_cahandler_profile("csr")
+
 
 if __name__ == "__main__":
     unittest.main()

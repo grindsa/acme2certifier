@@ -1531,6 +1531,24 @@ class TestACMEHandler(unittest.TestCase):
         )
         self.assertIsNone(enrollment_certificate_get())
 
+    def test_075_eab_cahandler_profile_lookup_failed(self):
+        """A failed kid lookup is not turned into an empty chain profile."""
+        from acme2certifier.acme_srv.helpers.eab_profile import EabProfileLookupError
+
+        handler = MagicMock()
+        handler.eab_profile_get.side_effect = EabProfileLookupError(
+            "eab_kid lookup failed for csr"
+        )
+        eab_cls = MagicMock()
+        eab_cls.return_value.__enter__.return_value = handler
+        self.trigger.eab_profiling = True
+        self.trigger.eab_handler_class = eab_cls
+        with self.assertRaises(EabProfileLookupError):
+            self.trigger._eab_cahandler_profile("csr", "cert1")
+        from acme2certifier.acme_srv.helpers.config import enrollment_certificate_get
+
+        self.assertIsNone(enrollment_certificate_get())
+
 
 if __name__ == "__main__":
     unittest.main()

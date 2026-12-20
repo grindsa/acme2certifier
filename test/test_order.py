@@ -2452,14 +2452,18 @@ class TestOrderClass(unittest.TestCase):
         self.order.config.eab_profiling = True
         self.order.repository.account_lookup.side_effect = Exception("fail")
         with patch.object(self.order.logger, "critical") as mock_critical:
-            self.order._apply_eab_profile("acct")
+            # an unknown eab_kid differs from an account which has none
+            self.assertEqual(
+                self.order.error_msg_dic["serverinternal"],
+                self.order._apply_eab_profile("acct"),
+            )
             mock_critical.assert_called()
 
     def test_146_apply_eab_profile_no_eab_kid(self):
         self.order.config.eab_profiling = True
-        self.order.repository.account_lookup.return_value = {}
+        self.order.repository.account_lookup.return_value = {"name": "acct"}
         with patch.object(self.order.logger, "debug") as mock_debug:
-            self.order._apply_eab_profile("acct")
+            self.assertIsNone(self.order._apply_eab_profile("acct"))
             mock_debug.assert_any_call(
                 "Order._apply_eab_profile() - apply eab profile setting for account %s",
                 "acct",
@@ -2621,7 +2625,9 @@ class TestOrderClass(unittest.TestCase):
         # Covers: if self.config.eab_profiling and self.config.eab_handler
         self.order.config.eab_profiling = True
         self.order.config.eab_handler = MagicMock()
-        with patch.object(self.order, "_apply_eab_profile") as mock_apply_eab:
+        with patch.object(
+            self.order, "_apply_eab_profile", return_value=None
+        ) as mock_apply_eab:
             payload = {"identifiers": [{"type": "dns", "value": "example.com"}]}
             account_name = "acct"
             with (
@@ -2630,10 +2636,12 @@ class TestOrderClass(unittest.TestCase):
                 ),
                 patch.object(
                     self.order, "_add_order_and_authorizations", return_value=None
-                ),
+                ) as mock_add,
             ):
-                self.order.create_order(payload, account_name)
+                error = self.order.create_order(payload, account_name)[0]
                 mock_apply_eab.assert_called_once_with(account_name)
+                self.assertIsNone(error)
+                mock_add.assert_called_once()
 
     def test_160_create_order_invalid_profile_detail(self):
         # Covers: if error == self.error_msg_dic["invalidprofile"]: detail = "Invalid profile specified"
@@ -4332,6 +4340,75 @@ class TestOrderClass(unittest.TestCase):
             "WARNING:test_a2c:Order finalize failed: csr is not a string order=ordername",
             log_cm.output,
         )
+
+    def test_251_apply_eab_profile_account_not_found(self):
+        """an unreadable account must not be taken for one without eab_kid."""
+        self.order.config.eab_profiling = True
+        self.order.config.eab_handler = MagicMock()
+        # a failed query comes back as an empty result from the wsgi db-handler
+        for lookup_result in ({}, None):
+            self.order.repository.account_lookup.return_value = lookup_result
+            with self.assertLogs("test_a2c", level="ERROR") as log_cm:
+                self.assertEqual(
+                    self.order.error_msg_dic["serverinternal"],
+                    self.order._apply_eab_profile("acct"),
+                )
+            self.assertIn(
+                "ERROR:test_a2c:EAB kid lookup for account acct failed.",
+                log_cm.output,
+            )
+        self.order.config.eab_handler.assert_not_called()
+
+    def test_252_create_order_eab_kid_lookup_failed(self):
+        """newOrder gets refused and is not validated with the global settings."""
+        self.order.config.eab_profiling = True
+        self.order.config.eab_handler = MagicMock()
+        self.order.repository.account_lookup.return_value = {}
+        payload = {"identifiers": [{"type": "dns", "value": "example.com"}]}
+        with (
+            patch.object(self.order, "_check_identifiers_validity") as mock_check,
+            patch.object(self.order, "_add_order_and_authorizations") as mock_add,
+            self.assertLogs("test_a2c", level="WARNING") as log_cm,
+        ):
+            error, detail, _name, auth_dic, _expires = self.order.create_order(
+                payload, "acct"
+            )
+        self.assertEqual(self.order.error_msg_dic["serverinternal"], error)
+        self.assertIsNone(detail)
+        self.assertFalse(auth_dic)
+        mock_check.assert_not_called()
+        mock_add.assert_not_called()
+        self.assertIn(
+            "WARNING:test_a2c:Order create failed: EAB profile lookup failed account=acct",
+            log_cm.output,
+        )
+
+    def test_253_process_csr_eab_kid_lookup_failed(self):
+        """finalize refuses when the account kid cannot be read."""
+        self.order.config.eab_profiling = True
+        self.order.config.eab_handler = MagicMock()
+        self.order._get_order_info = MagicMock(return_value={"name": "order1"})
+        self.order._get_order_account_name = MagicMock(return_value="acc1")
+        self.order.repository.account_lookup.return_value = {}
+        with patch.object(self.order, "_enroll_certificate_for_order") as mock_enroll:
+            code, message, detail = self.order._process_csr("order1", "csr", "header")
+        self.assertEqual(code, 500)
+        self.assertEqual(message, self.order.error_msg_dic["serverinternal"])
+        self.assertEqual(detail, "EAB profile lookup failed")
+        mock_enroll.assert_not_called()
+
+    def test_254_process_csr_eab_account_name_missing(self):
+        """finalize refuses when the order account cannot be resolved."""
+        self.order.config.eab_profiling = True
+        self.order.config.eab_handler = MagicMock()
+        self.order._get_order_info = MagicMock(return_value={"name": "order1"})
+        self.order._get_order_account_name = MagicMock(return_value=None)
+        with patch.object(self.order, "_enroll_certificate_for_order") as mock_enroll:
+            code, message, detail = self.order._process_csr("order1", "csr", "header")
+        self.assertEqual(code, 500)
+        self.assertEqual(message, self.order.error_msg_dic["serverinternal"])
+        self.assertEqual(detail, "EAB profile lookup failed")
+        mock_enroll.assert_not_called()
 
 
 if __name__ == "__main__":

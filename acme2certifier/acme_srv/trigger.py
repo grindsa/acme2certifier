@@ -24,6 +24,7 @@ from acme2certifier.acme_srv.helpers.cahandler_registry import (
     CAHandlerRegistry,
     resolve_default_ca_handler,
 )
+from acme2certifier.acme_srv.helpers.eab_profile import EabProfileLookupError
 from acme2certifier.acme_srv.helpers.global_variables import DB_ERROR_MSG
 from acme2certifier.acme_srv.helpers.trigger_auth import (
     TRIGGER_SIGNATURE_HEADER,
@@ -307,6 +308,8 @@ class Trigger(object):
             with self.eab_handler_class(self.logger) as eab_handler:
                 if hasattr(eab_handler, "eab_profile_get"):
                     return eab_handler.eab_profile_get(csr) or {}
+        except EabProfileLookupError:
+            raise
         except Exception as err:
             self.logger.warning("Failed to look up EAB cahandler profile: %s", err)
         finally:
@@ -333,7 +336,11 @@ class Trigger(object):
         factory = self.cahandler
         csr, certificate_name = self._eab_processing_csr(cert_pem)
         if csr:
-            profile = self._eab_cahandler_profile(csr, certificate_name)
+            try:
+                profile = self._eab_cahandler_profile(csr, certificate_name)
+            except EabProfileLookupError as err:
+                self.logger.error("Trigger chain rewrite failed: %s", err)
+                return "EAB profile lookup failed", None
             overlay_error, factory = factory.eab_chain_overlay(self.logger, profile)
             if overlay_error:
                 return overlay_error, None

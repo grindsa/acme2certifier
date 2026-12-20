@@ -50,6 +50,7 @@ from acme2certifier.acme_srv.helpers.cahandler_registry import (
     resolve_default_ca_handler,
 )
 from acme2certifier.acme_srv.helpers.csr import _normalize_bound_name
+from acme2certifier.acme_srv.helpers.eab_profile import EabProfileLookupError
 from acme2certifier.acme_srv.db_handler import DBstore
 from acme2certifier.acme_srv.message import Message, finish_response
 from acme2certifier.acme_srv.threadwithreturnvalue import ThreadWithReturnValue
@@ -845,6 +846,9 @@ class Certificate(object):
                     return eab_handler.cahandler_name_get(
                         lookup_value, revocation=revocation
                     )
+        except EabProfileLookupError:
+            # eab_kid not known - falling back to the default handler is not an option
+            raise
         except Exception as err:
             self.logger.warning(
                 "Failed to look up cahandler_name via EAB handler: %s", err
@@ -859,6 +863,8 @@ class Certificate(object):
             with self.eab_handler_class(self.logger) as eab_handler:
                 if hasattr(eab_handler, "eab_profile_get"):
                     return eab_handler.eab_profile_get(csr) or {}
+        except EabProfileLookupError:
+            raise
         except Exception as err:
             self.logger.warning("Failed to look up EAB cahandler profile: %s", err)
         return {}
@@ -929,7 +935,13 @@ class Certificate(object):
             return self.cahandler
 
         lookup_value = cert_raw if revocation and cert_raw else csr
-        cahandler_name = self._eab_cahandler_name(lookup_value, revocation)
+        try:
+            cahandler_name = self._eab_cahandler_name(lookup_value, revocation)
+        except EabProfileLookupError as err:
+            self.logger.error(
+                "Certificate._resolve_cahandler: no handler resolved: %s", err
+            )
+            return None
         order_profile, stored_name = self._cahandler_lookup_hints(
             csr, cert_raw, order_name
         )
@@ -1364,7 +1376,13 @@ class Certificate(object):
         if isinstance(handler_factory, BoundCAHandler):
             factory = handler_factory
             if self.eab_profiling and self.eab_handler_class and csr:
-                profile = self._eab_cahandler_profile(csr)
+                try:
+                    profile = self._eab_cahandler_profile(csr)
+                except EabProfileLookupError as err:
+                    self.logger.error(
+                        "Certificate chain rewrite failed: %s", err
+                    )
+                    return "EAB profile lookup failed", None, None
                 overlay_error, factory = handler_factory.eab_chain_overlay(
                     self.logger, profile
                 )

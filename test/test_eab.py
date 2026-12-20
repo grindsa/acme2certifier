@@ -1095,3 +1095,66 @@ def test_463_eab_subject_repeated_ou_allows_each_listed_value(
         )
         is False
     )
+
+
+def test_464_eab_profile_check_kid_lookup_failed(
+    logger: logging.Logger,
+    capture_logs: Callable[..., AbstractContextManager[Any]],
+) -> None:
+    """the check reports an error when the eab_kid lookup fails (no empty profile)"""
+    from acme2certifier.acme_srv.helpers.eab_profile import EabProfileLookupError
+
+    cahandler = MagicMock()
+    eab_handler = MagicMock()
+    cahandler.eab_handler.return_value.__enter__.return_value = eab_handler
+    cahandler.eab_handler.return_value.__exit__.return_value = False
+    eab_handler.eab_profile_get.side_effect = EabProfileLookupError(
+        "eab_kid lookup failed for csr"
+    )
+    with capture_logs("test_a2c", level="INFO") as lcm:
+        assert (
+            eab_profile_check(logger, cahandler, "csr", "field")
+            == "EAB profile lookup failed"
+        )
+    assert (
+        "ERROR:test_a2c:EAB profile check failed: eab_kid lookup failed for csr"
+        in lcm.output
+    )
+
+
+def test_465_eab_profile_header_info_check_kid_lookup_failed(
+    logger: logging.Logger,
+) -> None:
+    """an account whose eab_kid cannot be looked up does not get a certificate"""
+    from acme2certifier.eabhandlers.kid_profile_handler import EABhandler
+
+    cahandler = MagicMock()
+    cahandler.eab_profiling = True
+    cahandler.eab_handler = EABhandler
+    cahandler.cert_profile_name = "server-wide"
+    dbstore = MagicMock()
+    # a failed query comes back as an empty result from the wsgi db-handler
+    dbstore.return_value.certificate_lookup.return_value = {}
+    with (
+        patch.object(
+            EABhandler,
+            "key_file_load",
+            return_value={"kid1": {"cahandler": {"cert_profile_name": "kid1"}}},
+        ),
+        patch("acme2certifier.acme_srv.db_handler.DBstore", dbstore),
+    ):
+        assert (
+            eab_profile_header_info_check(logger, cahandler, "csr", "cert_profile_name")
+            == "EAB profile lookup failed"
+        )
+        assert cahandler.cert_profile_name == "server-wide"
+
+        # control: with a working lookup the profile of the kid is applied
+        dbstore.return_value.certificate_lookup.return_value = {
+            "name": "cert_name",
+            "order__account__eab_kid": "kid1",
+        }
+        assert not eab_profile_header_info_check(
+            logger, cahandler, "csr", "cert_profile_name"
+        )
+        assert cahandler.cert_profile_name == "kid1"

@@ -20,6 +20,7 @@ from .security_gate import (
 )
 from .validation import cn_validate
 from .domain_utils import allowed_domainlist_check
+from .eab_profile import EabProfileLookupError
 
 _EAB_CREDENTIAL_KEY_MARKERS = (
     "password",
@@ -399,7 +400,12 @@ def eab_profile_check(
 
     result = None
     with cahandler.eab_handler(logger) as eab_handler:
-        eab_profile_dic = eab_handler.eab_profile_get(csr)
+        try:
+            eab_profile_dic = eab_handler.eab_profile_get(csr)
+        except EabProfileLookupError as err:
+            # without a profile the handler would enroll with its global settings
+            logger.error("EAB profile check failed: %s", err)
+            return "EAB profile lookup failed"
         result = _eab_profile_entries_check(
             logger, cahandler, eab_handler, csr, eab_profile_dic
         )

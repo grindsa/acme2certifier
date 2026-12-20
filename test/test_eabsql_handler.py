@@ -203,7 +203,12 @@ class TestEABHandler(unittest.TestCase):
         }
         modules = {"acme2certifier.acme_srv.db_handler": models_mock}
         patch.dict("sys.modules", modules).start()
-        self.assertFalse(self.eabhandler.eab_profile_get("csr"))
+        from acme2certifier.acme_srv.helpers.eab_profile import EabProfileLookupError
+
+        # enrollment: a result lacking the eab_kid field does not mean "no eab_kid"
+        with self.assertRaises(EabProfileLookupError):
+            self.eabhandler.eab_profile_get("csr")
+        self.assertFalse(self.eabhandler.eab_profile_get("cert", revocation=True))
 
     @patch("acme2certifier.eabhandlers.sql_handler.EABhandler.key_file_load")
     def test_015_eab_profile_get(self, mock_key_file_load):
@@ -230,8 +235,19 @@ class TestEABHandler(unittest.TestCase):
         models_mock.DBstore().certificate_lookup.side_effect = Exception("ex_db_lookup")
         modules = {"acme2certifier.acme_srv.db_handler": models_mock}
         patch.dict("sys.modules", modules).start()
+        from acme2certifier.acme_srv.helpers.eab_profile import EabProfileLookupError
+
+        # enrollment is refused: a lookup which failed does not mean "no eab_kid"
         with self.assertLogs("test_a2c", level="INFO") as lcm:
-            self.assertFalse(self.eabhandler.eab_profile_get("csr"))
+            with self.assertRaises(EabProfileLookupError):
+                self.eabhandler.eab_profile_get("csr")
+        self.assertIn(
+            "ERROR:test_a2c:Database error while retrieving eab_kid: ex_db_lookup",
+            lcm.output,
+        )
+        # revocation goes on without a profile
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            self.assertFalse(self.eabhandler.eab_profile_get("cert", revocation=True))
         self.assertIn(
             "ERROR:test_a2c:Database error while retrieving eab_kid: ex_db_lookup",
             lcm.output,
@@ -610,7 +626,9 @@ class TestEABHandler(unittest.TestCase):
         self.assertTrue(any("error" in msg.lower() for msg in lcm.output))
 
     def test_047_eab_kid_get_exception(self):
-        """Exception branch: should log error and return None"""
+        """Exception branch: should log error and fail closed for enrollment"""
+        from acme2certifier.acme_srv.helpers.eab_profile import EabProfileLookupError
+
         self.eabhandler.db_host = "host"
         self.eabhandler.db_name = "name"
         self.eabhandler.db_user = "user"
@@ -621,7 +639,13 @@ class TestEABHandler(unittest.TestCase):
             DBstore=dbstore_mock
         )
         with self.assertLogs("test_a2c", level="ERROR") as lcm:
-            result = self.eabhandler.eab_kid_get("csr")
+            with self.assertRaises(EabProfileLookupError):
+                self.eabhandler.eab_kid_get("csr")
+        self.assertTrue(
+            any("Database error while retrieving eab_kid" in msg for msg in lcm.output)
+        )
+        with self.assertLogs("test_a2c", level="ERROR") as lcm:
+            result = self.eabhandler.eab_kid_get("cert", revocation=True)
         self.assertIsNone(result)
         self.assertTrue(
             any("Database error while retrieving eab_kid" in msg for msg in lcm.output)

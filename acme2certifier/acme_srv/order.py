@@ -483,15 +483,20 @@ class Order(object):
         self.logger.debug("Order.add_profile_to_order() ended with %s", error)
         return error, data_dic
 
-    def _apply_eab_profile(self, account_name: str) -> None:
-        """Apply EAB profile settings to the order configuration."""
+    def _apply_eab_profile(self, account_name: str) -> Optional[str]:
+        """Apply EAB profile settings to the order configuration.
+
+        An account which cannot be read yields an error: its eab_kid is not
+        known, which differs from having none, so the global settings must
+        not be applied in its place.
+        """
         self.logger.debug(
             "Order._apply_eab_profile() - apply eab profile setting for account %s",
             account_name,
         )
 
         if not self.config.eab_profiling:
-            return
+            return None
 
         try:
             account_dic = self.repository.account_lookup("name", account_name)
@@ -501,10 +506,14 @@ class Order(object):
             )
             account_dic = {}
 
-        eab_kid = account_dic.get("eab_kid") if account_dic else None
+        if not account_dic:
+            self.logger.error("EAB kid lookup for account %s failed.", account_name)
+            return self.error_msg_dic["serverinternal"]
+
+        eab_kid = account_dic.get("eab_kid")
 
         if not eab_kid:
-            return
+            return None
 
         try:
             with self.config.eab_handler(self.logger) as eab_handler:
@@ -598,6 +607,7 @@ class Order(object):
                 eab_kid,
                 err,
             )
+        return None
 
     def _load_eab_profile_mapping(self, profile_dic, eab_kid) -> Dict[str, bool]:
         """Load and normalize profile mapping from EAB profile."""
@@ -681,9 +691,15 @@ class Order(object):
 
         # apply eab profiling if enabled
         if self.config.eab_profiling and self.config.eab_handler:
-            self._apply_eab_profile(account_name)
+            error = self._apply_eab_profile(account_name)
 
-        if "identifiers" in payload:
+        if error:
+            # the identifiers must not be validated with the global settings
+            self.logger.warning(
+                "Order create failed: EAB profile lookup failed account=%s",
+                account_name,
+            )
+        elif "identifiers" in payload:
             data_dic = {"status": 2, "expires": expires, "account": account_name}
             data_dic["name"] = order_name
             data_dic["identifiers"] = json.dumps(
@@ -1724,14 +1740,16 @@ class Order(object):
         )
         return (code, message, detail, certificate_name)
 
-    def _apply_finalize_eab_profile(self, order_name: str) -> None:
+    def _apply_finalize_eab_profile(self, order_name: str) -> Optional[str]:
         """Apply EAB profile for finalize flow when enabled."""
         if not (self.config.eab_profiling and self.config.eab_handler):
-            return
+            return None
 
         account_name = self._get_order_account_name(order_name)
         if account_name:
-            self._apply_eab_profile(account_name)
+            return self._apply_eab_profile(account_name)
+        self.logger.error("EAB kid lookup for order %s failed.", order_name)
+        return self.error_msg_dic["serverinternal"]
 
     def _map_csr_enrollment_result(
         self, certificate_name: str, error: str, detail: str
@@ -1796,12 +1814,17 @@ class Order(object):
             message = self.error_msg_dic["unauthorized"]
             detail = f"order: {order_name} not found"
         else:
-            self._apply_finalize_eab_profile(order_name)
-            warn_p256_csr_public_key(self.logger, csr, order_name)
-            csr = b64_url_recode(self.logger, csr)
-            code, message, detail = self._enroll_certificate_for_order(
-                order_name, csr, header_info
-            )
+            profile_error = self._apply_finalize_eab_profile(order_name)
+            if profile_error:
+                code = 500
+                message = profile_error
+                detail = "EAB profile lookup failed"
+            else:
+                warn_p256_csr_public_key(self.logger, csr, order_name)
+                csr = b64_url_recode(self.logger, csr)
+                code, message, detail = self._enroll_certificate_for_order(
+                    order_name, csr, header_info
+                )
 
         self.logger.debug(
             "Order._process_csr() ended with order:%s %s:{%s:%s",
