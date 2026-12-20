@@ -469,3 +469,13 @@ class TestCrypto:
         assert detail.startswith('Unknown type "None", valid types are:'), detail
         assert not mock_generate.called
         assert "ERROR:test_a2c:No jwkey extracted" in lcm.output
+
+    def test_042_signature_check_undeserializable_message(
+        self, logger: logging.Logger
+    ) -> None:
+        """undeserializable message (signature missing) is reported, not raised"""
+        mkey = '{"k": "ZndUSkZvVldvMEFiRzQ5VWNCdERtNkNBNnBTcTl4czNKVEVxdUZiaEdpZXZNUVJBVmRuSFREcDJYX2s3X0NxTA", "kty": "oct"}'
+        message = '{"payload": "eyJmb28iOiAiYmFyIn0", "protected": "eyJ1cmwiOiAiaHR0cDovL2FjbWUtc3J2LmJhci5sb2NhbC9hY21lL25ld2FjY291bnQiLCAiYWxnIjogIkhTMjU2IiwgImtpZCI6ICJiYXIifQ"}'
+        ok, detail = signature_check(logger, message, mkey, json_=True)
+        assert not ok
+        assert "Invalid format" in detail, detail

@@ -185,8 +185,8 @@ def _verify_jws_with_key(
 ) -> Tuple[bool, Optional[str]]:
     """Verify *message* with *jwkey*. Returns ``(ok, error)``."""
     jwstoken = jws.JWS()
-    jwstoken.deserialize(message)
     try:
+        jwstoken.deserialize(message)
         jwstoken.verify(jwkey)
         return True, None
     except Exception as err:

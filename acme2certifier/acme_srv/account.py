@@ -43,6 +43,15 @@ class ExternalAccountBinding:
 
     INVALID_EAB_CREDENTIALS_DETAIL = "invalid eab credentials"
     MALFORMED_REQUEST_DETAIL = "Malformed request"
+    # MAC key used for the throwaway verification of an unknown kid. It decodes
+    # to 64 bytes: jwcrypto rejects a key shorter than the digest (HS512 needs
+    # 512 bits) without hashing anything, and then no time would be spent.
+    DUMMY_MAC_KEY = "A" * 86
+    # Largest serialized binding we accept. The client decides how much data
+    # the MAC runs over; capping it keeps that cost below what the response
+    # time reveals when the stored key is too short for the chosen algorithm,
+    # a case the dummy key cannot imitate.
+    MAX_BINDING_LENGTH = 8192
 
     def __init__(self, logger, eab_handler, server_name=None):
         self.logger = logger
@@ -105,6 +114,26 @@ class ExternalAccountBinding:
                 )
                 return (403, err_msg_dic["malformed"], self.MALFORMED_REQUEST_DETAIL)
 
+        return None
+
+    def _reject_eab_oversized_binding(
+        self, binding: dict, err_msg_dic: dict
+    ) -> Optional[Tuple[int, str, str]]:
+        """RFC 8555 §6.2: EAB must be a flattened JWS; limit the data under the MAC."""
+        # With a "signatures" member jwcrypto runs one MAC over the payload for
+        # each entry and no longer looks at the top-level protected header,
+        # which is where kid and url are taken from.
+        if not isinstance(binding, dict):
+            self.logger.warning("EAB malformed: binding is not a flattened JWS")
+            return (403, err_msg_dic["malformed"], self.MALFORMED_REQUEST_DETAIL)
+        if "signatures" in binding:
+            self.logger.warning("EAB malformed: binding is not a flattened JWS")
+            return (403, err_msg_dic["malformed"], self.MALFORMED_REQUEST_DETAIL)
+        if len(json.dumps(binding)) > self.MAX_BINDING_LENGTH:
+            self.logger.warning(
+                "EAB malformed: binding exceeds %s bytes", self.MAX_BINDING_LENGTH
+            )
+            return (403, err_msg_dic["malformed"], self.MALFORMED_REQUEST_DETAIL)
         return None
 
     def compare_jwk(self, protected: dict, payload: str) -> bool:
@@ -189,7 +218,7 @@ class ExternalAccountBinding:
             try:
                 self.verify_signature(
                     payload.get("externalaccountbinding", {}),
-                    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                    self.DUMMY_MAC_KEY,
                 )
             except Exception as err:
                 self.logger.debug(
@@ -223,6 +252,14 @@ class ExternalAccountBinding:
             and "externalaccountbinding" in payload
             and payload["externalaccountbinding"]
         ):
+            size_reject = self._reject_eab_oversized_binding(
+                payload["externalaccountbinding"], err_msg_dic
+            )
+            if size_reject is not None:
+                self.logger.debug(
+                    "ExternalAccountBinding.check() ended with: %s", size_reject[0]
+                )
+                return size_reject
             jwk_compare = self.compare_jwk(
                 protected, payload["externalaccountbinding"]["payload"]
             )
