@@ -8,7 +8,7 @@ import os
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from typing import Any
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import MagicMock, Mock, call, patch
 
 import pytest
 
@@ -1205,3 +1205,23 @@ def test_467_eab_profile_check_redacts_handler_credentials(
         joined = "\n".join(lcm.output)
         assert secret not in joined
         assert "<redacted>" in joined
+
+
+def test_468_eab_profile_acme_keyfile_applied_last(logger: logging.Logger) -> None:
+    """acme_keyfile is applied last while the other entries keep their stored order"""
+    cahandler = MagicMock()
+    cahandler.header_info_field = False
+    eab_handler = cahandler.eab_handler.return_value.__enter__.return_value
+    eab_handler.eab_profile_get.return_value = {
+        "acme_keyfile": "keyfile",
+        "foo": "bar",
+        "acme_url": "url",
+    }
+    with patch(
+        "acme2certifier.acme_srv.helpers.eab.eab_profile_string_check"
+    ) as mock_string:
+        assert eab_profile_check(logger, cahandler, "csr", "field") is None
+        eab_profile_revocation_check(logger, cahandler, "cert")
+    assert ["foo", "acme_url", "acme_keyfile"] * 2 == [
+        call.args[2] for call in mock_string.call_args_list
+    ]

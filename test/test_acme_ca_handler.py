@@ -3737,6 +3737,67 @@ class TestACMEHandler(unittest.TestCase):
             lcm.output,
         )
 
+    def _eab_profile_apply(self, profile, revocation=False):
+        """run an EAB profile against a handler reset to its configured defaults"""
+        from acme2certifier.acme_srv.helpers.eab import (
+            eab_profile_check,
+            eab_profile_revocation_check,
+        )
+
+        self.cahandler.acme_keypath = "/var/www/acme2certifier/volume/acme"
+        self.cahandler.acme_url = "http://acme-le-sim-1.acme"
+        self.cahandler.acme_keyfile = (
+            "/var/www/acme2certifier/volume/acme/acme-le-sim-1.acme.json"
+        )
+        self.cahandler.eab_handler = MagicMock()
+        eab_handler = self.cahandler.eab_handler.return_value.__enter__.return_value
+        eab_handler.eab_profile_get.return_value = profile
+        if revocation:
+            eab_profile_revocation_check(self.logger, self.cahandler, "cert")
+        else:
+            self.assertFalse(
+                eab_profile_check(self.logger, self.cahandler, "csr", "profile")
+            )
+
+    @patch("acme2certifier.cahandlers.acme_ca_handler.client_parameter_validate")
+    def test_180_eab_profile_acme_keyfile_before_acme_url(self, mock_val):
+        """acme_keyfile of a profile survives an acme_url list in either key order"""
+        mock_val.return_value = ("http://acme-le-sim-2.acme", None)
+        keyfile = "/var/www/acme2certifier/volume/acme/kid.json"
+        url_list = ["http://acme-le-sim-2.acme"]
+        for revocation in (False, True):
+            for profile in (
+                {"acme_url": url_list, "acme_keyfile": keyfile},
+                {"acme_keyfile": keyfile, "acme_url": url_list},
+            ):
+                with self.subTest(revocation=revocation, keys=list(profile)):
+                    self._eab_profile_apply(profile, revocation)
+                    self.assertEqual(
+                        "http://acme-le-sim-2.acme", self.cahandler.acme_url
+                    )
+                    self.assertEqual(keyfile, self.cahandler.acme_keyfile)
+
+    @patch("acme2certifier.cahandlers.acme_ca_handler.client_parameter_validate")
+    def test_181_eab_profile_paired_acme_keyfile_before_acme_url(self, mock_val):
+        """acme_keyfile list is paired with the selected acme_url in either key order"""
+        mock_val.return_value = ("http://acme-le-sim-2.acme", None)
+        url_list = ["http://acme-le-sim-1.acme", "http://acme-le-sim-2.acme"]
+        keyfile_list = [
+            "/var/www/acme2certifier/volume/acme/kid-1.json",
+            "/var/www/acme2certifier/volume/acme/kid-2.json",
+        ]
+        for revocation in (False, True):
+            for profile in (
+                {"acme_url": url_list, "acme_keyfile": keyfile_list},
+                {"acme_keyfile": keyfile_list, "acme_url": url_list},
+            ):
+                with self.subTest(revocation=revocation, keys=list(profile)):
+                    self._eab_profile_apply(profile, revocation)
+                    self.assertEqual(
+                        "http://acme-le-sim-2.acme", self.cahandler.acme_url
+                    )
+                    self.assertEqual(keyfile_list[1], self.cahandler.acme_keyfile)
+
 
 if __name__ == "__main__":
     unittest.main()
