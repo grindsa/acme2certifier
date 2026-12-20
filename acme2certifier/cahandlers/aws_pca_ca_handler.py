@@ -7,8 +7,10 @@ import base64
 import datetime
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
+import threading
 import time
 from typing import Any, Dict, Optional, Tuple
 from urllib.parse import urlparse
@@ -54,6 +56,47 @@ _REV_REASON_MAP: Dict[str, str] = {
     "privilegewithdrawn": "PRIVILEGE_WITHDRAWN",
     "aacompromise": "A_A_COMPROMISE",
 }
+
+# ECS / EKS Pod Identity container credentials endpoint
+CONTAINER_CREDENTIALS_HOST = "http://169.254.170.2"
+CONTAINER_CREDENTIALS_ALLOWED_HOSTS = (
+    "169.254.170.2",
+    "169.254.170.23",
+    "fd00:ec2::23",
+)
+CONTAINER_CREDENTIALS_TIMEOUT = 2
+CONTAINER_CREDENTIALS_REFRESH = 300
+
+# CAhandler is created per request, so keep the cache at module level
+_CONTAINER_CREDENTIALS_CACHE: Dict[str, Dict[str, Any]] = {}
+_CONTAINER_CREDENTIALS_LOCK = threading.Lock()
+
+
+def _container_full_uri_allowed(uri: str) -> bool:
+    parsed = urlparse(uri)
+    if parsed.scheme == "https":
+        return True
+    if parsed.scheme != "http":
+        return False
+    host = parsed.hostname or ""
+    if host in CONTAINER_CREDENTIALS_ALLOWED_HOSTS or host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _expiration_parse(value: Optional[str]) -> Optional[float]:
+    if not value:
+        return None
+    try:
+        parsed = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+    return parsed.timestamp()
 
 
 def _sha256_hex(data: bytes) -> str:
@@ -191,19 +234,110 @@ class CAhandler:
             return self.endpoint_url.rstrip("/")
         return f"https://acm-pca.{self.aws_region}.amazonaws.com"
 
+    def _container_authorization_token(self) -> Optional[str]:
+        """get authorization token for the container endpoint"""
+        token_file = os.environ.get("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE")
+        if token_file:
+            try:
+                with open(token_file, "r", encoding="utf-8") as fh:
+                    token = fh.read().strip()
+            except OSError as err:
+                raise RuntimeError(
+                    f"Unable to read AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE: {err}"
+                ) from err
+        else:
+            token = os.environ.get("AWS_CONTAINER_AUTHORIZATION_TOKEN")
+        if token and ("\r" in token or "\n" in token):
+            raise RuntimeError("Container authorization token contains a line break")
+        return token or None
+
+    def _container_credentials_url(self) -> Optional[str]:
+        """get container credentials endpoint url"""
+        relative = os.environ.get("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI")
+        if relative:
+            return CONTAINER_CREDENTIALS_HOST + relative
+        full = os.environ.get("AWS_CONTAINER_CREDENTIALS_FULL_URI")
+        if full:
+            if not _container_full_uri_allowed(full):
+                raise RuntimeError(
+                    "AWS_CONTAINER_CREDENTIALS_FULL_URI must use HTTPS or a "
+                    "loopback or AWS container credentials address"
+                )
+            return full
+        return None
+
+    def _container_credentials_fetch(self, url: str) -> Dict[str, Any]:
+        """fetch temporary credentials from the container endpoint"""
+        self.logger.debug("CAhandler._container_credentials_fetch()")
+        headers: Dict[str, str] = {}
+        token = self._container_authorization_token()
+        if token:
+            headers["Authorization"] = token
+        try:
+            with requests.Session() as session:
+                # link-local endpoint, do not use proxies
+                session.trust_env = False
+                response = session.get(
+                    url, headers=headers, timeout=CONTAINER_CREDENTIALS_TIMEOUT
+                )
+            if response.status_code != 200:
+                raise RuntimeError(
+                    "Container credentials endpoint returned "
+                    f"HTTP {response.status_code}"
+                )
+            data = response.json()
+        except (requests.RequestException, ValueError) as err:
+            raise RuntimeError(f"Unable to fetch container credentials: {err}") from err
+
+        if not isinstance(data, dict) or not (
+            data.get("AccessKeyId") and data.get("SecretAccessKey")
+        ):
+            raise RuntimeError(
+                "Container credentials response has no AccessKeyId or SecretAccessKey"
+            )
+        self.logger.debug("CAhandler._container_credentials_fetch() ended")
+        return {
+            "access": data["AccessKeyId"],
+            "secret": data["SecretAccessKey"],
+            "token": data.get("Token"),
+            "expires": _expiration_parse(data.get("Expiration")),
+        }
+
+    def _container_credentials_get(self) -> Optional[Dict[str, Any]]:
+        """return cached container credentials, refresh before expiry"""
+        url = self._container_credentials_url()
+        if not url:
+            return None
+        with _CONTAINER_CREDENTIALS_LOCK:
+            cached = _CONTAINER_CREDENTIALS_CACHE.get(url)
+            if (
+                cached
+                and cached["expires"]
+                and cached["expires"] - time.time() > CONTAINER_CREDENTIALS_REFRESH
+            ):
+                return cached
+            credentials = self._container_credentials_fetch(url)
+            _CONTAINER_CREDENTIALS_CACHE.clear()
+            _CONTAINER_CREDENTIALS_CACHE[url] = credentials
+            return credentials
+
     def _credentials_resolve(self) -> Tuple[str, str, Optional[str]]:
-        """Return access/secret/session; placeholder keys for LocalStack-style endpoints."""
+        """Return access/secret/session; static keys, container credentials or LocalStack placeholder."""
         access = self.aws_access_key_id
         secret = self.aws_secret_access_key
         token = self.aws_session_token
-        if self.endpoint_url and not access and not secret:
-            return "test", "test", None
-        if not access or not secret:
-            raise RuntimeError(
-                "aws_access_key_id and aws_secret_access_key are required "
-                "(or set endpoint_url for LocalStack placeholder credentials)"
-            )
-        return access, secret, token
+        if access and secret:
+            return access, secret, token
+        if not access and not secret:
+            container = self._container_credentials_get()
+            if container:
+                return container["access"], container["secret"], container["token"]
+            if self.endpoint_url:
+                return "test", "test", None
+        raise RuntimeError(
+            "aws_access_key_id and aws_secret_access_key are required "
+            "(or set endpoint_url for LocalStack placeholder credentials)"
+        )
 
     def _config_check(self) -> Optional[str]:
         """check if config is valid"""
