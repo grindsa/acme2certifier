@@ -509,6 +509,36 @@ class TestACMEHandler(unittest.TestCase):
         mock_kid.return_value = "kid1"
         self.assertIsNone(self.eabhandler.cahandler_name_get("csr"))
 
+    def test_051_eab_kid_get_enrollment_certificate(self):
+        """eab_kid_get() returns the kid behind the certificate in enrollment"""
+        from acme2certifier.acme_srv.helpers.config import (
+            enrollment_certificate_reset,
+            enrollment_certificate_set,
+        )
+
+        models_mock = MagicMock()
+        dbstore = models_mock.DBstore.return_value
+        dbstore.certificate_lookup.side_effect = lambda key, _value, vlist=None: {
+            "order__account__eab_kid": f"kid_by_{key}"
+        }
+        with patch.dict(
+            "sys.modules", {"acme2certifier.acme_srv.db_handler": models_mock}
+        ):
+            token = enrollment_certificate_set("certname", self.logger)
+            try:
+                self.assertEqual("kid_by_name", self.eabhandler.eab_kid_get("csr"))
+                self.assertEqual(
+                    ("name", "certname"), dbstore.certificate_lookup.call_args[0]
+                )
+                # a revocation still searches by the certificate it was given
+                self.assertEqual(
+                    "kid_by_cert_raw",
+                    self.eabhandler.eab_kid_get("cert_raw", revocation=True),
+                )
+            finally:
+                enrollment_certificate_reset(token, self.logger)
+            self.assertEqual("kid_by_csr", self.eabhandler.eab_kid_get("csr"))
+
 
 if __name__ == "__main__":
 

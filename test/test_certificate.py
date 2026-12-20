@@ -4890,6 +4890,56 @@ class TestCertificate(unittest.TestCase):
             {"name": "order_name", "status": "invalid"}
         )
 
+    def test_299_enrollment_binds_certificate_name(self):
+        """The certificate name is bound for CSR lookups during enrollment only."""
+        from acme2certifier.acme_srv.helpers.config import enrollment_certificate_get
+
+        bound = []
+
+        def _enroll(_csr, _order_name):
+            bound.append(enrollment_certificate_get())
+            return (None, "cert", "raw", "poll", False)
+
+        with (
+            patch.object(self.cert, "_execute_pre_enrollment_hooks", return_value=None),
+            patch.object(
+                self.cert, "_process_certificate_enrollment", side_effect=_enroll
+            ),
+            patch.object(
+                self.cert,
+                "_store_certificate_and_update_order",
+                return_value=("result", None),
+            ),
+            patch.object(self.cert, "_execute_post_enrollment_hooks", return_value=[]),
+        ):
+            self.cert._process_enrollment_and_store_certificate(
+                "cert_name", "csr", "order_name"
+            )
+        self.assertEqual(["cert_name"], bound)
+        self.assertIsNone(enrollment_certificate_get())
+
+    def test_300_poll_binds_certificate_name(self):
+        """The certificate name is bound for CSR lookups during a poll only."""
+        from acme2certifier.acme_srv.helpers.config import enrollment_certificate_get
+
+        bound = []
+
+        def _poll(_certificate_name, _poll_identifier, _csr):
+            bound.append(enrollment_certificate_get())
+            return ("error", None, None, "poll", False)
+
+        with (
+            patch.object(self.cert, "_validate_input_parameters", return_value=None),
+            patch.object(self.cert, "cahandler") as mock_cahandler,
+            patch.object(self.cert, "_handle_failed_certificate_poll"),
+        ):
+            mock_ca = MagicMock()
+            mock_ca.poll.side_effect = _poll
+            mock_cahandler.return_value.__enter__.return_value = mock_ca
+            self.cert.poll_certificate_status("cert_name", "poll", "csr", "order")
+        self.assertEqual(["cert_name"], bound)
+        self.assertIsNone(enrollment_certificate_get())
+
 
 if __name__ == "__main__":
     unittest.main()

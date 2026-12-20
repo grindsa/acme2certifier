@@ -16,6 +16,8 @@ from acme2certifier.acme_srv.helper import (
     load_config,
     ca_handler_load,
     config_eab_profile_load,
+    enrollment_certificate_reset,
+    enrollment_certificate_set,
 )
 from acme2certifier.acme_srv.helpers.cahandler_registry import (
     BoundCAHandler,
@@ -293,26 +295,34 @@ class Trigger(object):
         self.logger.debug("Trigger._cert_store() ended")
         return (200, "OK", None)
 
-    def _eab_cahandler_profile(self, csr: Optional[str]) -> dict:
+    def _eab_cahandler_profile(
+        self, csr: Optional[str], certificate_name: Optional[str] = None
+    ) -> dict:
         """Return the per-kid cahandler profile dict, if EAB profiling is on."""
         if not (self.eab_profiling and self.eab_handler_class is not None and csr):
             return {}
+        # resolve the kid through the processing order that was matched
+        token = enrollment_certificate_set(certificate_name, self.logger)
         try:
             with self.eab_handler_class(self.logger) as eab_handler:
                 if hasattr(eab_handler, "eab_profile_get"):
                     return eab_handler.eab_profile_get(csr) or {}
         except Exception as err:
             self.logger.warning("Failed to look up EAB cahandler profile: %s", err)
+        finally:
+            enrollment_certificate_reset(token, self.logger)
         return {}
 
-    def _eab_processing_csr(self, cert_pem: str) -> Optional[str]:
-        """CSR of the unique processing order matching *cert_pem*, if any."""
+    def _eab_processing_csr(
+        self, cert_pem: str
+    ) -> Tuple[Optional[str], Optional[str]]:
+        """CSR and certificate name of the unique processing order for *cert_pem*."""
         if not (self.eab_profiling and self.eab_handler_class):
-            return None
+            return None, None
         names = self._certname_lookup(cert_pem)
         if len(names) == 1:
-            return names[0].get("csr")
-        return None
+            return names[0].get("csr"), names[0].get("cert_name")
+        return None, None
 
     def _cert_bundle_rewrite(
         self, cert_bundle: str, cert_pem: str
@@ -321,9 +331,9 @@ class Trigger(object):
         if not isinstance(self.cahandler, BoundCAHandler):
             return None, cert_bundle
         factory = self.cahandler
-        csr = self._eab_processing_csr(cert_pem)
+        csr, certificate_name = self._eab_processing_csr(cert_pem)
         if csr:
-            profile = self._eab_cahandler_profile(csr)
+            profile = self._eab_cahandler_profile(csr, certificate_name)
             overlay_error, factory = factory.eab_chain_overlay(self.logger, profile)
             if overlay_error:
                 return overlay_error, None

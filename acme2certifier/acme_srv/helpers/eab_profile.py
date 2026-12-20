@@ -6,6 +6,7 @@ import logging
 import re
 from typing import Any, Dict, List, Optional, Tuple, Union
 
+from .config import enrollment_certificate_get
 from .csr import csr_cn_get
 from .domain_utils import is_domain_whitelisted, sancheck_lists_create
 
@@ -178,10 +179,17 @@ class EabProfileMixin:
             )
 
             search_key = "cert_raw" if revocation else "csr"
+            search_value = csr
+            certificate_name = None if revocation else enrollment_certificate_get()
+            if certificate_name:
+                # while enrolling, the kid is that of the account behind this
+                # certificate's order - an older row with the same CSR is not it
+                search_key = "name"
+                search_value = certificate_name
             dbstore = DBstore(False, self.logger)
             result_dic = dbstore.certificate_lookup(
                 search_key,
-                csr,
+                search_value,
                 vlist=[
                     "name",
                     "order__name",
