@@ -539,9 +539,17 @@ class CAhandler(object):
         )
         return error, cert_bundle, cert_raw
 
+    def _normalize_serial(self, serial: str) -> str:
+        """Return *serial* with a 0x prefix so FreeIPA does not read hex as decimal."""
+        serial = str(serial)
+        if serial.lower().startswith("0x"):
+            return serial
+        return f"0x{serial}"
+
     def _held_cert_matches(self, cert: str, serial: str) -> bool:
         """Return True when FreeIPA holds *cert* under *serial*."""
         self.logger.debug("CAhandler._held_cert_matches(%s)", serial)
+        serial = self._normalize_serial(serial)
         content = self._rpc_post(
             {
                 "id": 0,
@@ -563,12 +571,13 @@ class CAhandler(object):
         """
         Revoke a certificate via RPC.
         Args:
-            serial (str): Certificate serial number.
+            serial (str): Certificate serial number in hex format (without 0x prefix).
         Returns:
             Tuple[int, str, str]: Code, message, and detail.
         """
         self.logger.debug("CAhandler._revoke()")
 
+        serial = self._normalize_serial(serial)
         rpc_payload = {
             "id": 0,
             "method": "cert_revoke/1",

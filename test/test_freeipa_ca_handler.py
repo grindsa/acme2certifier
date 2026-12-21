@@ -1,6 +1,13 @@
+import base64
+import datetime
 import unittest
 from unittest.mock import MagicMock, patch
 import sys
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
 
 sys.path.insert(0, ".")
 sys.path.insert(1, "..")
@@ -16,6 +23,27 @@ from acme2certifier.acme_srv.helper import (
     eab_profile_header_info_check,
 )
 import requests
+
+
+def _make_cert(serial: int) -> tuple[str, str]:
+    """Return (standard base64 DER, unpadded base64url DER) for *serial*."""
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "host.example.com")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(serial)
+        .not_valid_before(now - datetime.timedelta(days=1))
+        .not_valid_after(now + datetime.timedelta(days=30))
+        .sign(key, hashes.SHA256())
+    )
+    der = cert.public_bytes(serialization.Encoding.DER)
+    held = base64.b64encode(der).decode()
+    submitted = base64.urlsafe_b64encode(der).decode().rstrip("=")
+    return held, submitted
 
 
 class TestCAhandler(unittest.TestCase):
@@ -539,6 +567,13 @@ class TestCAhandler(unittest.TestCase):
     def test_041_revoke_success_testcase(self):
         self.handler._rpc_post = MagicMock(return_value={})
         code, message, detail = self.handler._revoke("serial")
+        self.handler._rpc_post.assert_called_once_with(
+            {
+                "id": 0,
+                "method": "cert_revoke/1",
+                "params": [["0xserial"], {"version": "2.257"}],
+            }
+        )
         self.assertEqual(code, 200)
         self.assertEqual(message, "Certificate revoked successfully")
         self.assertIsNone(detail)
@@ -907,6 +942,39 @@ class TestCAhandler(unittest.TestCase):
         self.assertEqual("Certificate was not issued by this CA", detail)
         self.handler._revoke.assert_not_called()
         self.assertTrue(message)
+
+    def test_067_revoke_serial_uses_0x_prefix(self):
+        """cert_show and cert_revoke get 0x-prefixed hex, not bare digits."""
+        self.assertEqual("0x10", self.handler._normalize_serial("10"))
+        self.assertEqual("0x10", self.handler._normalize_serial("0x10"))
+        for serial, expected in (
+            (16, "0x10"),
+            (153, "0x99"),
+            (4096, "0x1000"),
+            (2817, "0x0b01"),
+        ):
+            with self.subTest(serial=serial):
+                held, submitted = _make_cert(serial)
+                calls = []
+
+                def _rpc(payload, held_cert=held):
+                    calls.append(payload)
+                    if payload["method"] == "cert_show/1":
+                        return {"result": {"result": {"certificate": held_cert}}}
+                    return {"error": None}
+
+                self.handler._rpc_post = _rpc
+                code, message, detail = self.handler.revoke(submitted)
+                self.assertEqual(
+                    [
+                        ("cert_show/1", expected),
+                        ("cert_revoke/1", expected),
+                    ],
+                    [(item["method"], item["params"][0][0]) for item in calls],
+                )
+                self.assertEqual(200, code)
+                self.assertEqual("Certificate revoked successfully", message)
+                self.assertIsNone(detail)
 
 
 if __name__ == "__main__":
