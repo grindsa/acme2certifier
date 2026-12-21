@@ -437,10 +437,14 @@ class DBstore(object):
 
         result = None
         certificate_list = self.certificate_lookup(
-            "cert_raw", certificate, ["name", "order__name", "order__account__name"]
+            "cert_raw",
+            certificate,
+            ["name", "cert_raw", "order__name", "order__account__name"],
         )
 
-        if certificate_list:
+        # "=" in the db follows the column collation (MariaDB/MySQL ignore case by
+        # default), so only an identical cert_raw counts as the stored certificate
+        if certificate_list and certificate_list.get("cert_raw") == certificate:
             if account_name:
                 # if there is an acoount name validate it against the account_name from db-query
                 if account_name == certificate_list["order__account__name"]:

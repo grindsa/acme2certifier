@@ -1012,6 +1012,33 @@ class TestDjangoHandler(unittest.TestCase):
         self.assertEqual("openssl", Order.objects.get(name="ordKept").cahandler)
         self.assertEqual(0, self.dbstore.orders_cahandler_backfill("old"))
 
+    def test_053_certificate_account_check_case_insensitive_collation(self) -> None:
+        """certificate_account_check() compares cert_raw itself, not via the db."""
+        acct = self._seed_account("acctCi")
+        self._seed_order(acct, "ordCi")
+        self.dbstore.certificate_add(
+            {"name": "certCi", "order": "ordCi", "cert_raw": "MIIDAQAkMA0G"}
+        )
+        orm_filter = Certificate.objects.filter
+
+        def _ci_filter(**kwargs):
+            # behave like "=" under a case-insensitive MariaDB/MySQL collation
+            return orm_filter(**{f"{key}__iexact": val for key, val in kwargs.items()})
+
+        with patch.object(Certificate.objects, "filter", side_effect=_ci_filter):
+            # the lookup itself still hands back the row for the other spelling
+            result = self.dbstore.certificate_lookup("cert_raw", "MIIDAQAKMA0G")
+            self.assertEqual("certCi", result["name"])
+            # but that spelling is a different certificate and must be refused
+            for aname in ("acctCi", None):
+                self.assertIsNone(
+                    self.dbstore.certificate_account_check(aname, "MIIDAQAKMA0G")
+                )
+                self.assertEqual(
+                    "ordCi",
+                    self.dbstore.certificate_account_check(aname, "MIIDAQAkMA0G"),
+                )
+
 
 class TestDjangoHandlerInitializeReload(unittest.TestCase):
     """cover initialize monkey_patches import for Django < 4 via reload"""
