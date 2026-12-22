@@ -1221,6 +1221,11 @@ class Order(object):
                 identifier, account_name=account_name, order_name=order_name
             )
 
+        if id_type == "email":
+            return self._validate_email_identifier_policy(
+                identifier, account_name=account_name, order_name=order_name
+            )
+
         return None, None
 
     def _validate_identifier_structure(
@@ -1451,6 +1456,36 @@ class Order(object):
         return (
             self.error_msg_dic["rejectedidentifier"],
             f'IP address {identifier["value"]} not allowed by configuration',
+        )
+
+    def _validate_email_identifier_policy(
+        self,
+        identifier: dict,
+        account_name: Optional[str] = None,
+        order_name: Optional[str] = None,
+    ) -> Tuple[Optional[str], Optional[str]]:
+        """Validate email-specific policy constraints."""
+        if not self.config.allowed_domainlist:
+            return None, None
+
+        # same rule as allowed_domainlist_check() applies to the email SANs
+        # of a CSR: the part behind the last @ has to be on the list
+        _email_name, separator, email_domain = identifier["value"].rpartition("@")
+        if separator and is_domain_whitelisted(
+            self.logger,
+            email_domain,
+            self.config.allowed_domainlist,
+        ):
+            return None, None
+
+        self.logger.error(
+            "Email address %s not allowed by configuration%s",
+            identifier["value"],
+            self._corr_suffix(account_name, order_name),
+        )
+        return (
+            self.error_msg_dic["rejectedidentifier"],
+            f'Email address {identifier["value"]} not allowed by configuration',
         )
 
     def _rewrite_email_identifiers(

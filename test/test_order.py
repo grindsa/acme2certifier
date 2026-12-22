@@ -4690,6 +4690,77 @@ class TestOrderClass(unittest.TestCase):
             ),
         )
 
+    def test_269_are_identifiers_allowed_email_domain_not_whitelisted(self):
+        """the domain part of an email identifier has to be on allowed_domainlist"""
+        self.order.config.email_identifier_support = True
+        self.order.config.allowed_domainlist = ["corp.example", "*.corp.example"]
+        for value in (
+            "mallory@outside.example",
+            "mallory@corp.example.outside.example",
+            "mallory@notcorp.example",
+            "mallory@a_b.corp.example",
+            "mallory@ab--cd.corp.example",
+        ):
+            with self.assertLogs("test_a2c", level="ERROR") as log_cm:
+                result = self.order.are_identifiers_allowed(
+                    [{"type": "email", "value": value}],
+                    account_name="acct1",
+                    order_name="ord1",
+                )
+            self.assertEqual(
+                result,
+                (
+                    self.order.error_msg_dic["rejectedidentifier"],
+                    f"Email address {value} not allowed by configuration",
+                ),
+            )
+            self.assertIn(
+                f"ERROR:test_a2c:Email address {value} not allowed by configuration account=acct1 order=ord1",
+                log_cm.output,
+            )
+
+    def test_270_are_identifiers_allowed_email_domain_whitelisted(self):
+        """listed domains are accepted in any case, every domain when no list is set"""
+        self.order.config.email_identifier_support = True
+        self.order.config.allowed_domainlist = ["corp.example", "*.corp.example"]
+        for value in (
+            "mallory@corp.example",
+            "mallory@mail.corp.example",
+            "Mallory@Corp.Example",
+        ):
+            self.assertEqual(
+                self.order.are_identifiers_allowed([{"type": "email", "value": value}]),
+                (None, None),
+            )
+        self.order.config.allowed_domainlist = []
+        self.assertEqual(
+            self.order.are_identifiers_allowed(
+                [{"type": "email", "value": "mallory@outside.example"}]
+            ),
+            (None, None),
+        )
+
+    def test_271_check_identifiers_validity_rewritten_email_not_whitelisted(self):
+        """the list also applies to a dns identifier that is rewritten to email"""
+        self.order.config.email_identifier_support = True
+        self.order.config.email_identifier_rewrite = True
+        self.order.config.allowed_domainlist = ["corp.example"]
+        self.assertEqual(
+            self.order._check_identifiers_validity(
+                [{"type": "dns", "value": "mallory@outside.example"}]
+            ),
+            (
+                self.order.error_msg_dic["rejectedidentifier"],
+                "Email address mallory@outside.example not allowed by configuration",
+            ),
+        )
+        self.assertEqual(
+            self.order._check_identifiers_validity(
+                [{"type": "dns", "value": "mallory@corp.example"}]
+            ),
+            (None, None),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
