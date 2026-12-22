@@ -20,6 +20,17 @@ def http01_url_for_log(url: str) -> str:
 class HttpChallengeValidator(ChallengeValidator):
     """Validator for HTTP-01 challenges."""
 
+    # Every failed fetch yields this one error. Redirects are followed, so the
+    # last hop may be a host the client cannot reach: its status and the failing
+    # step must not show in the challenge (the log keeps the specifics).
+    _VALIDATION_ERROR = json.dumps(
+        {
+            "status": 403,
+            "type": "urn:ietf:params:acme:error:incorrectResponse",
+            "detail": "Key authorization not found or incorrect",
+        }
+    )
+
     def get_challenge_type(self) -> str:
         return "http-01"
 
@@ -140,13 +151,7 @@ class HttpChallengeValidator(ChallengeValidator):
             return ValidationResult(
                 success=False,
                 invalid=False,
-                error_message=json.dumps(
-                    {
-                        "status": 403,
-                        "type": "urn:ietf:params:acme:error:connection",
-                        "detail": f"HTTP request failed: {status_code}",
-                    }
-                ),
+                error_message=self._VALIDATION_ERROR,
                 details={
                     "url": logical_url,
                     "pinned_ips": allowed_ips,
@@ -174,17 +179,7 @@ class HttpChallengeValidator(ChallengeValidator):
         return ValidationResult(
             success=success,
             invalid=not success,
-            error_message=(
-                None
-                if success
-                else json.dumps(
-                    {
-                        "status": 403,
-                        "type": "urn:ietf:params:acme:error:incorrectResponse",
-                        "detail": "Keyauthorization mismatch",
-                    }
-                )
-            ),
+            error_message=None if success else self._VALIDATION_ERROR,
             details={
                 "expected": response_expected,
                 "received": response_got,

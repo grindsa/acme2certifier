@@ -623,7 +623,7 @@ def test_149_helper_fqdn_resolve(
     mock_resolve.return_value.resolve.side_effect = Mock(
         side_effect=dns.resolver.NoNameservers
     )
-    err_msg = "A: DNS resolution error: All nameservers failed to answer the query.; AAAA: DNS resolution error: All nameservers failed to answer the query."
+    err_msg = "A: DNS resolution error: NoNameservers; AAAA: DNS resolution error: NoNameservers"
     assert (None, True, err_msg) == fqdn_resolve(logger, "foo.bar.local")
 
 
@@ -636,7 +636,7 @@ def test_150_helper_fqdn_resolve(
     assert (
         None,
         True,
-        "A: DNS resolution error: foo; AAAA: DNS resolution error: foo",
+        "A: DNS resolution error: Exception; AAAA: DNS resolution error: Exception",
     ) == fqdn_resolve(logger, "foo.bar.local")
 
 
@@ -1364,7 +1364,8 @@ def test_205_fqdn_resolve_generic_error(logger: logging.Logger) -> None:
     expected_result = None
     assert result == expected_result
     assert invalid
-    assert "DNS resolution error: Connection refused" in error_msg
+    assert "DNS resolution error: Exception" in error_msg
+    assert "Connection refused" not in error_msg
 
 
 def test_206_fqdn_resolve_mixed_errors_catch_all(logger: logging.Logger) -> None:
