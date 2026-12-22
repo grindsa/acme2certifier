@@ -294,15 +294,26 @@ class CAhandler(object):
                         err_dic["serverinternal"],
                         "Certificate was not issued by this CA",
                     )
+                status_url = href + "/status"
+                if not self._api_url_allowed(status_url):
+                    # api credentials ride on the session - do not post outside api_host
+                    self.logger.warning(
+                        "Rejecting CA-provided URL %s (api_host=%s)",
+                        status_url,
+                        self.api_host,
+                    )
+                    return (
+                        500,
+                        err_dic["serverinternal"],
+                        "CA-provided URL host does not match configured api_host",
+                    )
                 # revoke the cert
                 data = {
                     "newStatus": "revoked",
                     "crlReason": rev_reason,
                     "invalidityDate": rev_date,
                 }
-                cert_dic = self._api_post(
-                    cert_dic["certificates"][0]["href"] + "/status", data
-                )
+                cert_dic = self._api_post(status_url, data)
                 if "status" in cert_dic:
                     code = 400
                     message = err_dic["alreadyrevoked"]
