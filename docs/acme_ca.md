@@ -92,6 +92,8 @@ The handler must be configured via `acme_srv`.
 | ssl_verify                      | Verify certificates on SSL connections                                                                                                                         |    No     | `True`       |
 | renewalinfo_lookup              | Fetch the ARI window from the upstream ACME server. See [ARI](ari.md).                                                                                         |    No     | False        |
 
+All requests of the handler go to scheme, host and port of `acme_url` and nowhere else. A link handed out by the ACME server (directory entries, authorizations, challenges, finalize, certificate, renewalInfo) or a redirect which leads to a different server is refused; `acme_url` must therefore be the address the ACME server uses in its own links.
+
 Modify the server configuration (`acme_srv/acme_srv.cfg`) and add at least the following parameters:
 
 ```cfg
