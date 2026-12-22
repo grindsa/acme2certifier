@@ -16,6 +16,7 @@ import pytest
 from acme2certifier.acme_srv.helpers.logging_utils import (
     _logger_certificate_modify,
     _logger_challenges_modify,
+    logger_keyauthorization_modify,
     _logger_nonce_modify,
     _logger_token_modify,
     handle_exception,
@@ -803,3 +804,19 @@ def test_269_apply_log_levels_and_dict_debug_invalid() -> None:
         assert _explicit_default_debug(None) is None
         assert _explicit_default_debug({"DEFAULT": {"debug": "maybe"}}) is None
         assert not _explicit_default_debug({"DEFAULT": {"debug": False}})
+
+
+def test_270_logger_keyauthorization_modify() -> None:
+    """logger_keyauthorization_modify() masks the value in a copy only"""
+    data_dic = {"name": "name", "keyauthorization": "token1"}
+    assert {
+        "name": "name",
+        "keyauthorization": "- modified -",
+    } == logger_keyauthorization_modify(data_dic)
+    assert {"name": "name", "keyauthorization": "token1"} == data_dic
+
+
+def test_271_logger_keyauthorization_modify() -> None:
+    """logger_keyauthorization_modify() passes through input without the key"""
+    assert {"name": "name"} == logger_keyauthorization_modify({"name": "name"})
+    assert logger_keyauthorization_modify(None) is None

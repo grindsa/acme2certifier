@@ -283,16 +283,13 @@ or application."""
             if callback:
                 result = callback(parsed_email)
                 if result:
-                    self.logger.info("Email passed filter: %s", result["subject"])
+                    self.logger.info("Email passed filter")
                     emails = (
                         result  # return this email only if callback returns a value
                     )
                     break
                 else:
-                    self.logger.debug(
-                        "EmailHandler.receive(): email did not pass filter: %s",
-                        parsed_email["subject"],
-                    )
+                    self.logger.debug("EmailHandler.receive(): email did not pass filter")
             else:
                 emails.append(parsed_email)
 

@@ -2390,6 +2390,20 @@ abc-DEF_123.xyz==
         self.assertIsNone(self.validator._thread_matches_challenge(email_data, None))
         self.assertIsNone(self.validator._thread_matches_challenge(email_data, ""))
 
+    def test_093_filter_email_token1_not_logged(self):
+        """_filter_email logs neither token1 nor the subject of a mail"""
+        self.validator.logger = Mock()
+        for email_data in (
+            {"subject": "ACME: token123", "from": "user@example.com"},
+            {"subject": "ACME: token123", "from": "attacker@example.com"},
+            {"subject": "Re: ACME: othertoken", "from": "user@example.com"},
+        ):
+            self.validator._filter_email(email_data, "token123", "user@example.com")
+
+        logged = str(self.validator.logger.mock_calls)
+        self.assertNotIn("token123", logged)
+        self.assertNotIn("othertoken", logged)
+
 
 class TestTkauthChallengeValidator(unittest.TestCase):
     """Test cases for TkauthChallengeValidator"""

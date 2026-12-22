@@ -3811,6 +3811,47 @@ class TestACMEHandler(unittest.TestCase):
         )
         self.assertEqual(0, self.dbstore.orders_cahandler_backfill("old"))
 
+    def test_182_challenge_lookup_keyauthorization_not_logged(self):
+        """challenge_lookup() returns keyauthorization but logs it masked"""
+        data_dic = {
+            "alg": "alg1",
+            "jwk": '{"key11": "val11", "key12": "val12"}',
+            "contact": "contact1",
+            "name": "name1",
+        }
+        self.dbstore.account_add(data_dic)
+        data_dic = {
+            "name": "name",
+            "identifiers": "identifiers",
+            "account": "name1",
+            "status": 1,
+            "expires": "25",
+        }
+        self.dbstore.order_add(data_dic)
+        data_dic = {"name": "name1", "type": "type1", "value": "value1", "order": 1}
+        self.dbstore.authorization_add(data_dic)
+        data_dic = {
+            "name": "challenge1",
+            "token": "token",
+            "authorization": "name1",
+            "expires": 25,
+            "type": "email-reply-00",
+            "keyauthorization": "secret_token1",
+        }
+        self.dbstore.challenge_add("value", "mtype", data_dic)
+        with self.assertLogs("test_a2c", level="DEBUG") as lcm:
+            self.assertEqual(
+                {"name": "challenge1", "keyauthorization": "secret_token1"},
+                self.dbstore.challenge_lookup(
+                    "name", "challenge1", ("name", "keyauthorization")
+                ),
+            )
+        self.assertIn(
+            "DEBUG:test_a2c:DBStore.challenge_lookup() ended with:{'name': 'challenge1', 'keyauthorization': '- modified -'}",
+            lcm.output,
+        )
+        self.assertFalse([line for line in lcm.output if "secret_token1" in line])
+
 
 if __name__ == "__main__":
 

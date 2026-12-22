@@ -12,6 +12,7 @@ import os
 
 # pylint: disable=E0401
 from acme2certifier.acme_srv.helper import (
+    logger_keyauthorization_modify,
     datestr_to_date,
     default_wsgi_dbfile,
     load_config,
@@ -1663,7 +1664,10 @@ class DBstore(object):
                 else:
                     result[ele] = lookup[ele]
 
-        self.logger.debug("DBStore.challenge_lookup() ended with:%s", result)
+        self.logger.debug(
+            "DBStore.challenge_lookup() ended with:%s",
+            logger_keyauthorization_modify(result),
+        )
         return result
 
     def challenge_update(self, data_dic: Dict[str, str]):

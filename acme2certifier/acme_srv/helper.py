@@ -204,6 +204,7 @@ from .helpers.logging_utils import (
     _logger_certificate_modify,
     _logger_token_modify,
     _logger_challenges_modify,
+    logger_keyauthorization_modify,
     apply_log_levels,
     config_debug_get,
     env_debug_get,

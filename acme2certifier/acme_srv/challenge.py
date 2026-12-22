@@ -9,6 +9,7 @@ from typing import List, Tuple, Dict, Optional, Any
 from dataclasses import dataclass
 from acme2certifier.acme_srv.threadwithreturnvalue import ThreadWithReturnValue
 from acme2certifier.acme_srv.helper import (
+    logger_keyauthorization_modify,
     generate_random_string,
     jwk_thumbprint_get,
     parse_url,
@@ -182,7 +183,7 @@ class DatabaseChallengeRepository(ChallengeRepository):
 
             self.logger.debug(
                 "DatabaseChallengeRepository.get_challengeinfo_by_challengename() ended: found challenge %s",
-                challenge_dic,
+                logger_keyauthorization_modify(challenge_dic),
             )
             if not challenge_dic:
                 return None
