@@ -1,5 +1,6 @@
 """email handler for ACME server"""
 
+import re
 import time
 import email
 import ssl
@@ -11,6 +12,12 @@ from email.mime.multipart import MIMEMultipart
 from email.utils import make_msgid
 from typing import Dict, List, Callable, Optional, Any
 from acme2certifier.acme_srv.helper import load_config
+
+# Bound inbound mail before MIME parsing. A challenge reply is a short digest;
+# parse cost grows with size times open multipart boundaries.
+MAX_EMAIL_SIZE = 64 * 1024
+MAX_EMAIL_MULTIPARTS = 10
+_RFC822_SIZE_RE = re.compile(rb"RFC822\.SIZE (\d+)")
 
 
 class EmailHandler:
@@ -264,6 +271,44 @@ or application."""
         self.logger.debug("EmailHandler._imap_connect() ended")
         return mail
 
+    def _email_size_get(self, mail, email_id) -> Optional[int]:
+        """Return RFC822.SIZE when the server reports it, else None."""
+        status, size_data = mail.fetch(email_id, "(RFC822.SIZE)")
+        if status != "OK" or not size_data:
+            return None
+        chunks: List[bytes] = []
+        for item in size_data:
+            if isinstance(item, bytes):
+                chunks.append(item)
+            elif isinstance(item, tuple):
+                chunks.extend(part for part in item if isinstance(part, bytes))
+        match = _RFC822_SIZE_RE.search(b" ".join(chunks))
+        return int(match.group(1)) if match else None
+
+    def _email_body_allowed(self, email_body: bytes) -> bool:
+        """True when a fetched message is small enough to parse."""
+        if not isinstance(email_body, (bytes, bytearray)):
+            self.logger.warning(
+                "EmailHandler.receive(): skipping email: body is not bytes"
+            )
+            return False
+        if len(email_body) > MAX_EMAIL_SIZE:
+            self.logger.warning(
+                "EmailHandler.receive(): skipping email: size %s, limit %s",
+                len(email_body),
+                MAX_EMAIL_SIZE,
+            )
+            return False
+        multiparts = bytes(email_body).lower().count(b"multipart/")
+        if multiparts > MAX_EMAIL_MULTIPARTS:
+            self.logger.warning(
+                "EmailHandler.receive(): skipping email: %s multiparts, limit %s",
+                multiparts,
+                MAX_EMAIL_MULTIPARTS,
+            )
+            return False
+        return True
+
     def _emails_fetch(
         self,
         mail,
@@ -285,11 +330,22 @@ or application."""
 
         email_ids = messages[0].split()
         for email_id in email_ids:
+            size = self._email_size_get(mail, email_id)
+            if size is not None and size > MAX_EMAIL_SIZE:
+                self.logger.warning(
+                    "EmailHandler.receive(): skipping email: size %s, limit %s",
+                    size,
+                    MAX_EMAIL_SIZE,
+                )
+                # Leave oversized mail unread; it may belong to another challenge.
+                continue
             # RFC 3501: BODY.PEEK[] reads the message without setting \Seen.
             status, msg_data = mail.fetch(email_id, "(BODY.PEEK[])")
             if status != "OK":
                 continue
             email_body = msg_data[0][1]
+            if not self._email_body_allowed(email_body):
+                continue
             try:
                 email_message = email.message_from_bytes(email_body)
                 parsed_email = self._email_parse(email_message)
