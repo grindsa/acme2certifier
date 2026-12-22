@@ -1068,6 +1068,124 @@ class TestEmailHandler(unittest.TestCase):
             log.output,
         )
 
+    def test_055_emails_fetch_does_not_set_seen_implicitly(self):
+        """reading an email with BODY.PEEK[] does not flag it as a side effect"""
+        mail = self._mock_mail()
+        self.email_handler._emails_fetch(mail, callback=None, mark_as_read=True)
+        mail.fetch.assert_any_call(b"1", "(BODY.PEEK[])")
+        mail.fetch.assert_any_call(b"2", "(BODY.PEEK[])")
+
+    def test_056_emails_fetch_callback_rejected_stay_unread(self):
+        """no flag is stored for emails the callback rejects"""
+        mail = self._mock_mail(subjects=["NoMatch", "NoMatch2"])
+        emails = self.email_handler._emails_fetch(
+            mail, callback=lambda email: None, mark_as_read=True
+        )
+        self.assertEqual(emails, [])
+        self.assertEqual(mail.fetch.call_count, 2)
+        mail.store.assert_not_called()
+
+    def test_057_emails_fetch_callback_only_accepted_marked_read(self):
+        """the email the callback accepts is the only one marked as read"""
+        mail = MagicMock()
+        mail.search.return_value = ("OK", [b"1 2 3"])
+        mail.fetch.side_effect = [
+            ("OK", [(None, b"Subject: Other\r\nFrom: a@test.com\r\n\r\nBody 1")]),
+            ("OK", [(None, b"Subject: Mine\r\nFrom: b@test.com\r\n\r\nBody 2")]),
+            ("OK", [(None, b"Subject: Late\r\nFrom: c@test.com\r\n\r\nBody 3")]),
+        ]
+
+        def callback(email):
+            return email if email["subject"] == "Mine" else None
+
+        emails = self.email_handler._emails_fetch(
+            mail, callback=callback, mark_as_read=True
+        )
+        self.assertEqual(emails["subject"], "Mine")
+        self.assertEqual(mail.fetch.call_count, 2)
+        mail.store.assert_called_once_with(b"2", "+FLAGS", "\\Seen")
+
+    def test_058_emails_fetch_subject_search(self):
+        """a subject is added to the search sent to the server"""
+        mail = self._mock_mail(search_ids=b"")
+        self.email_handler._emails_fetch(
+            mail, callback=None, mark_as_read=True, subject="token1"
+        )
+        mail.search.assert_called_once_with(None, "UNSEEN", "SUBJECT", '"token1"')
+
+    def test_059_emails_fetch_subject_search_quoted(self):
+        """a subject with quotes and backslashes is escaped as an IMAP string"""
+        mail = self._mock_mail(search_ids=b"")
+        self.email_handler._emails_fetch(
+            mail, callback=None, mark_as_read=True, subject='a"b\\c'
+        )
+        mail.search.assert_called_once_with(None, "UNSEEN", "SUBJECT", '"a\\"b\\\\c"')
+
+    def test_060_receive_passes_subject(self):
+        """the subject given to receive arrives in _emails_fetch"""
+        self.email_handler.imap_server = "imap.test.com"
+        self.email_handler.username = "test@test.com"
+        self.email_handler.password = "testpass"
+        callback = MagicMock()
+        with patch.object(self.email_handler, "_imap_connect") as mock_connect:
+            with patch.object(self.email_handler, "_emails_fetch") as mock_fetch:
+                mock_fetch.return_value = []
+                self.email_handler.receive(callback=callback, subject="token1")
+        mock_fetch.assert_called_once_with(
+            mock_connect.return_value, callback, True, "token1"
+        )
+
+    def test_061_emails_fetch_shared_mailbox(self):
+        """a poll for one challenge keeps the replies to other challenges unread"""
+        raw = {
+            b"1": b"Subject: Re: ACME: tokenbob\r\nFrom: bob@test.com\r\n\r\nbob",
+            b"2": b"Subject: Re: ACME: tokenamy\r\nFrom: amy@test.com\r\n\r\namy",
+        }
+        seen = set()
+
+        def search(_charset, *criteria):
+            text = criteria[2].strip('"').encode() if len(criteria) > 2 else b""
+            ids = [eid for eid in raw if eid not in seen and text in raw[eid]]
+            return ("OK", [b" ".join(ids)])
+
+        def fetch(email_id, message_parts):
+            if "PEEK" not in message_parts:
+                seen.add(email_id)
+            return ("OK", [(None, raw[email_id])])
+
+        def store(email_id, command, _flags):
+            if command == "+FLAGS":
+                seen.add(email_id)
+            else:
+                seen.discard(email_id)
+
+        mail = MagicMock()
+        mail.search.side_effect = search
+        mail.fetch.side_effect = fetch
+        mail.store.side_effect = store
+
+        def reply_filter(token):
+            return lambda email: email if token in email["subject"] else None
+
+        for subject in (None, "tokeneve"):
+            emails = self.email_handler._emails_fetch(
+                mail, reply_filter("tokeneve"), True, subject
+            )
+            self.assertEqual(emails, [])
+            self.assertEqual(seen, set())
+
+        emails = self.email_handler._emails_fetch(
+            mail, reply_filter("tokenamy"), True, "tokenamy"
+        )
+        self.assertEqual(emails["body"], "amy")
+        self.assertEqual(seen, {b"2"})
+
+        emails = self.email_handler._emails_fetch(
+            mail, reply_filter("tokenbob"), True, "tokenbob"
+        )
+        self.assertEqual(emails["body"], "bob")
+        self.assertEqual(seen, {b"1", b"2"})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -49,7 +49,8 @@ class EmailReplyChallengeValidator(ChallengeValidator):
             email_receive = email_handler.receive(
                 callback=lambda email_data: self._filter_email(
                     email_data, rfc_token1, context.authorization_value
-                )
+                ),
+                subject=rfc_token1,
             )
 
             if not email_receive or "body" not in email_receive:

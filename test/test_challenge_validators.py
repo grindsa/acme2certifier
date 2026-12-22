@@ -1992,6 +1992,10 @@ class TestEmailReplyChallengeValidator(unittest.TestCase):
         self.assertFalse(result.invalid)
         self.assertIsNone(result.error_message)
         self.assertEqual(result.details["calculated_keyauth"], "expected_keyauth")
+        mock_handler_instance.receive.assert_called_once()
+        self.assertEqual(
+            mock_handler_instance.receive.call_args.kwargs["subject"], "rfc_token1"
+        )
 
     @patch("acme2certifier.acme_srv.email_handler.EmailHandler")
     @patch.object(EmailReplyChallengeValidator, "_generate_email_keyauth")
