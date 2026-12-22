@@ -1243,9 +1243,12 @@ class TestACMEHandler(unittest.TestCase):
         """CAhandler.revoke() _ca_get_properties get_cert_properties returns cert_list revocation successful"""
         mock_getca.return_value = {"foo": "bar", "href": "href"}
         mock_serial.return_value = 123
+        self.cahandler.api_host = "https://ca.example.com"
         mock_getcert.return_value = {
             "foo": "bar",
-            "certificates": [{"foo": "bar", "href": "href"}],
+            "certificates": [
+                {"foo": "bar", "href": "https://ca.example.com/v1/certificates/1"}
+            ],
         }
         mock_getjson.return_value = (None, {"certificate": "held"})
         mock_post.return_value = {}
@@ -1282,9 +1285,12 @@ class TestACMEHandler(unittest.TestCase):
         mock_getca.return_value = {"foo": "bar", "href": "href"}
         self.cahandler.eab_profiling = True
         mock_serial.return_value = 123
+        self.cahandler.api_host = "https://ca.example.com"
         mock_getcert.return_value = {
             "foo": "bar",
-            "certificates": [{"foo": "bar", "href": "href"}],
+            "certificates": [
+                {"foo": "bar", "href": "https://ca.example.com/v1/certificates/1"}
+            ],
         }
         mock_getjson.return_value = (None, {"certificate": "held"})
         mock_post.return_value = {}
@@ -1310,9 +1316,12 @@ class TestACMEHandler(unittest.TestCase):
         """CAhandler.revoke() _ca_get_properties get_cert_properties returns href. revocation returns status without message"""
         mock_getca.return_value = {"foo": "bar", "href": "href"}
         mock_serial.return_value = 123
+        self.cahandler.api_host = "https://ca.example.com"
         mock_getcert.return_value = {
             "foo": "bar",
-            "certificates": [{"foo": "bar", "href": "href"}],
+            "certificates": [
+                {"foo": "bar", "href": "https://ca.example.com/v1/certificates/1"}
+            ],
         }
         mock_getjson.return_value = (None, {"certificate": "held"})
         mock_post.return_value = {"foo": "bar", "status": "status"}
@@ -1340,9 +1349,12 @@ class TestACMEHandler(unittest.TestCase):
         """CAhandler.revoke() _ca_get_properties get_cert_properties returns href. revocation returns status with message"""
         mock_getca.return_value = {"foo": "bar", "href": "href"}
         mock_serial.return_value = 123
+        self.cahandler.api_host = "https://ca.example.com"
         mock_getcert.return_value = {
             "foo": "bar",
-            "certificates": [{"foo": "bar", "href": "href"}],
+            "certificates": [
+                {"foo": "bar", "href": "https://ca.example.com/v1/certificates/1"}
+            ],
         }
         mock_getjson.return_value = (None, {"certificate": "held"})
         mock_post.return_value = {
@@ -2078,6 +2090,73 @@ class TestACMEHandler(unittest.TestCase):
         self.assertEqual("Certificate was not issued by this CA", detail)
         mock_post.assert_not_called()
         self.assertTrue(message)
+
+    @patch("acme2certifier.cahandlers.certifier_ca_handler.CAhandler._api_post")
+    @patch("acme2certifier.cahandlers.certifier_ca_handler.CAhandler._api_get_json")
+    @patch(
+        "acme2certifier.cahandlers.certifier_ca_handler.cert_raw_equal",
+        return_value=True,
+    )
+    @patch(
+        "acme2certifier.cahandlers.certifier_ca_handler.CAhandler._cert_get_properties"
+    )
+    def test_126_certificate_revoke_rejects_foreign_href(
+        self, mock_getcert, mock_equal, mock_getjson, mock_post
+    ):
+        """_certificate_revoke does not post to a certificate href outside api_host"""
+        self.cahandler.api_host = "https://ca.example.com"
+        mock_getcert.return_value = {
+            "certificates": [{"href": "https://evil.example.com/v1/certificates/1"}]
+        }
+        mock_getjson.return_value = (None, {"certificate": "held"})
+        with self.assertLogs("test_a2c", level="WARNING") as lcm:
+            result = self.cahandler._certificate_revoke(
+                "123", {"href": "href"}, "unspecified", "rev_date", "cert"
+            )
+        self.assertEqual(
+            (
+                500,
+                "urn:ietf:params:acme:error:serverInternal",
+                "CA-provided URL host does not match configured api_host",
+            ),
+            result,
+        )
+        mock_post.assert_not_called()
+        self.assertTrue(any("Rejecting CA-provided URL" in line for line in lcm.output))
+
+    @patch("acme2certifier.cahandlers.certifier_ca_handler.CAhandler._api_post")
+    @patch("acme2certifier.cahandlers.certifier_ca_handler.CAhandler._api_get_json")
+    @patch(
+        "acme2certifier.cahandlers.certifier_ca_handler.cert_raw_equal",
+        return_value=True,
+    )
+    @patch(
+        "acme2certifier.cahandlers.certifier_ca_handler.CAhandler._cert_get_properties"
+    )
+    def test_127_certificate_revoke_posts_below_api_host(
+        self, mock_getcert, mock_equal, mock_getjson, mock_post
+    ):
+        """_certificate_revoke posts the status change to a href below api_host"""
+        self.cahandler.api_host = "https://ca.example.com"
+        mock_getcert.return_value = {
+            "certificates": [{"href": "https://ca.example.com/v1/certificates/1"}]
+        }
+        mock_getjson.return_value = (None, {"certificate": "held"})
+        mock_post.return_value = {}
+        self.assertEqual(
+            (200, None, None),
+            self.cahandler._certificate_revoke(
+                "123", {"href": "href"}, "unspecified", "rev_date", "cert"
+            ),
+        )
+        mock_post.assert_called_once_with(
+            "https://ca.example.com/v1/certificates/1/status",
+            {
+                "newStatus": "revoked",
+                "crlReason": "unspecified",
+                "invalidityDate": "rev_date",
+            },
+        )
 
 
 if __name__ == "__main__":
