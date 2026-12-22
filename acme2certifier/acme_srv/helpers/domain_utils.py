@@ -52,7 +52,10 @@ def pattern_check(logger, domain, pattern):
     """compare domain to whitelist returns false if not matching"""
     logger.debug("Helper.pattern_check(%s, %s)", domain, pattern)
 
-    pattern = pattern.lower().strip()
+    # a trailing DNS root dot names the same host: host.foo.bar. equals host.foo.bar
+    if isinstance(domain, str):
+        domain = domain.strip().rstrip(".")
+    pattern = pattern.lower().strip().rstrip(".")
     encoded_pattern = encode_domain(logger, pattern)
     encoded_domain = encode_domain(logger, domain)
 
@@ -122,7 +125,8 @@ def is_domain_whitelisted(
 
     result = False
     if domain:
-        domain = domain.lower().strip()
+        # a trailing DNS root dot names the same host: host.foo.bar. equals host.foo.bar
+        domain = domain.lower().strip().rstrip(".")
         for pattern in whitelist:
             # corner-case blank entry
             if not pattern:

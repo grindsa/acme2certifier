@@ -424,6 +424,23 @@ class TestDomainUtils:
             assert not is_domain_whitelisted(logger, entry, list_)
         assert is_domain_whitelisted(logger, "ab-cd.example.com", list_)
 
+    def test_048_is_domain_whitelisted_trailing_root_dot(
+        self, logger: logging.Logger
+    ) -> None:
+        """A trailing DNS root dot on a name or a list entry leaves the match as is."""
+        from acme2certifier.acme_srv.helpers.domain_utils import pattern_check
+
+        list_ = ["*.example.com", "host.bar.foo"]
+        assert is_domain_whitelisted(logger, "www.example.com.", list_)
+        assert is_domain_whitelisted(logger, "*.foo.example.com.", list_)
+        assert is_domain_whitelisted(logger, "host.bar.foo.", list_)
+        assert not is_domain_whitelisted(logger, "example.com.", list_)
+        assert not is_domain_whitelisted(logger, "www.notexample.com.", list_)
+        assert is_domain_whitelisted(logger, "www.example.com", ["*.example.com."])
+        assert is_domain_whitelisted(logger, "host.bar.foo", ["host.bar.foo."])
+        assert pattern_check(logger, "www.example.com.", "*.example.com")
+        assert not pattern_check(logger, "example.com.", "*.example.com")
+
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v", "--no-cov"]))

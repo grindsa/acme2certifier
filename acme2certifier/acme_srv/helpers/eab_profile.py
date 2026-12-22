@@ -47,6 +47,9 @@ def list_regex_check(logger: logging.Logger, entry: str, list_: List[str]) -> bo
     expression.
     """
     logger.debug("EABhandler._list_regex_check()")
+    # a trailing DNS root dot names the same host: host.foo.bar. equals host.foo.bar
+    if entry:
+        entry = entry.rstrip(".")
     check_result = False
     for pattern in list_:
         if pattern.startswith("*."):

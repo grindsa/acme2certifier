@@ -2819,6 +2819,21 @@ class TestACMEHandler(unittest.TestCase):
         )
         self.assertFalse(os.path.exists(self.dir_path + "/ca/foo-ca-crl.pem"))
 
+    def test_181_string_wlbl_check_trailing_root_dot(self):
+        """blocked_domainlist also stops a name written with a trailing root dot"""
+        white_list = []
+        black_list = ["*.google.com.foo.bar", "host\\.foo\\.bar$"]
+        for entry in ("host.foo.bar.", "www.google.com.foo.bar."):
+            self.assertFalse(
+                self.cahandler._string_wlbl_check(entry, white_list, black_list)
+            )
+        self.assertTrue(
+            self.cahandler._string_wlbl_check("www.foo.bar.", white_list, black_list)
+        )
+        self.assertTrue(
+            self.cahandler._string_wlbl_check("www.foo.bar.", ["*.foo.bar"], black_list)
+        )
+
 
 if __name__ == "__main__":
 

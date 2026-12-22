@@ -963,6 +963,14 @@ class TestEABHandler(unittest.TestCase):
                 any("Failed to retrieve MAC key" in msg for msg in lcm.output)
             )
 
+    def test_069_list_regex_check_trailing_root_dot(self):
+        """a trailing DNS root dot on the name gives the same result as no dot"""
+        patterns = ["*.foo.bar", "host\\.bar\\.local$"]
+        self.assertTrue(self.eabhandler._list_regex_check("www.foo.bar.", patterns))
+        self.assertTrue(self.eabhandler._list_regex_check("host.bar.local.", patterns))
+        self.assertFalse(self.eabhandler._list_regex_check("foo.bar.", patterns))
+        self.assertFalse(self.eabhandler._list_regex_check("www.bar.local.", patterns))
+
 
 if __name__ == "__main__":
 

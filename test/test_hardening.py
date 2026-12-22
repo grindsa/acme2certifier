@@ -3155,3 +3155,37 @@ class TestEmailIdentifierHostChallenges:
         assert [challenge["type"] for challenge in offered] == ["tkauth-01"]
 
 
+class TestDomainListTrailingRootDot:
+    """Domain lists treat host.foo.bar. (trailing DNS root dot) as host.foo.bar."""
+
+    @pytest.fixture
+    def cahandler(self):
+        from acme2certifier.cahandlers.openssl_ca_handler import CAhandler
+
+        return CAhandler(False, logging.getLogger("test_a2c"))
+
+    @pytest.mark.parametrize("name", ["vault.secret.foo.bar", "host.foo.bar"])
+    def test_001_blocked_domainlist_not_evaded(self, cahandler, name) -> None:
+        cahandler.blocked_domainlist = ["*.secret.foo.bar", "host\\.foo\\.bar$"]
+        for csr_name in (name, f"{name}."):
+            csr = _build_csr_b64(cn=csr_name, dns_sans=[csr_name])
+            assert cahandler._csr_check(csr)[0] is False
+            csr = _build_csr_b64(dns_sans=["www.foo.bar", csr_name])
+            assert cahandler._csr_check(csr)[0] is False
+
+    def test_002_unblocked_name_still_allowed(self, cahandler) -> None:
+        cahandler.blocked_domainlist = ["*.secret.foo.bar", "host\\.foo\\.bar$"]
+        for csr_name in ("www.foo.bar", "www.foo.bar."):
+            csr = _build_csr_b64(cn=csr_name, dns_sans=[csr_name])
+            assert cahandler._csr_check(csr)[0] is True
+
+    def test_003_allowed_domainlist_same_result_with_root_dot(self, cahandler) -> None:
+        cahandler.allowed_domainlist = ["*.foo.bar", "host\\.bar\\.local$"]
+        for csr_name in ("www.foo.bar.", "host.bar.local."):
+            csr = _build_csr_b64(cn=csr_name, dns_sans=[csr_name])
+            assert cahandler._csr_check(csr)[0] is True
+        for csr_name in ("foo.bar.", "www.bar.local.", "www.foo.bar.evil.example."):
+            csr = _build_csr_b64(cn=csr_name, dns_sans=[csr_name])
+            assert cahandler._csr_check(csr)[0] is False
+
+
