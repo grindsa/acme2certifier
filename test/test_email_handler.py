@@ -16,7 +16,11 @@ from email.mime.multipart import MIMEMultipart
 sys.path.insert(0, ".")
 sys.path.insert(1, "..")
 
-from acme2certifier.acme_srv.email_handler import EmailHandler
+from acme2certifier.acme_srv.email_handler import (
+    EmailHandler,
+    MAX_EMAIL_MULTIPARTS,
+    MAX_EMAIL_SIZE,
+)
 
 
 class TestEmailHandler(unittest.TestCase):
@@ -38,18 +42,15 @@ class TestEmailHandler(unittest.TestCase):
         if subjects is None:
             subjects = ["Test 1", "Test 2"]
 
-        def fetch_side_effect(email_id, _):
+        def fetch_side_effect(email_id, message_parts):
             idx = int(email_id.decode()) - 1
-            msg = Mock()
-            msg.get.side_effect = lambda k, d="": {
-                "Subject": subjects[idx],
-                "From": "sender@test.com",
-                "To": "rcpt@test.com",
-                "Date": "2025-01-01",
-            }.get(k, d)
-            msg.is_multipart.return_value = False
-            msg.get_payload.return_value = f"Body {idx+1}".encode()
-            return (fetch_status, [(None, msg.get_payload.return_value)])
+            payload = f"Body {idx+1}".encode()
+            if message_parts == "(RFC822.SIZE)":
+                return (
+                    fetch_status,
+                    [b"%s (RFC822.SIZE %d)" % (email_id, len(payload))],
+                )
+            return (fetch_status, [(None, payload)])
 
         mail.fetch.side_effect = fetch_side_effect
         return mail
@@ -369,7 +370,13 @@ class TestEmailHandler(unittest.TestCase):
 
         # Mock email message
         mock_email_data = b"Subject: Test\r\nFrom: sender@test.com\r\n\r\nTest body"
-        mock_mail.fetch.return_value = ("OK", [(None, mock_email_data)])
+
+        def fetch_side_effect(email_id, message_parts):
+            if message_parts == "(RFC822.SIZE)":
+                return ("OK", [b"%s (RFC822.SIZE %d)" % (email_id, len(mock_email_data))])
+            return ("OK", [(None, mock_email_data)])
+
+        mock_mail.fetch.side_effect = fetch_side_effect
 
         # Test
         emails = self.email_handler.receive()
@@ -649,12 +656,15 @@ class TestEmailHandler(unittest.TestCase):
         email2_data = b"Subject: Test Email 2\r\nFrom: sender2@test.com\r\nTo: recipient@test.com\r\n\r\nSecond email body"
         email3_data = b"Subject: Test Email 3\r\nFrom: sender3@test.com\r\nTo: recipient@test.com\r\n\r\nThird email body"
 
-        # Mock fetch to return different emails for each call
-        mock_mail.fetch.side_effect = [
-            ("OK", [(None, email1_data)]),
-            ("OK", [(None, email2_data)]),
-            ("OK", [(None, email3_data)]),
-        ]
+        raw = {b"1": email1_data, b"2": email2_data, b"3": email3_data}
+
+        def fetch_side_effect(email_id, message_parts):
+            payload = raw[email_id]
+            if message_parts == "(RFC822.SIZE)":
+                return ("OK", [b"%s (RFC822.SIZE %d)" % (email_id, len(payload))])
+            return ("OK", [(None, payload)])
+
+        mock_mail.fetch.side_effect = fetch_side_effect
 
         # Create callback function to track calls
         callback_calls = []
@@ -678,7 +688,15 @@ class TestEmailHandler(unittest.TestCase):
         mock_mail.login.assert_called_once_with("test@test.com", "testpass")
         mock_mail.select.assert_called_once_with("INBOX")
         mock_mail.search.assert_called_once_with(None, "UNSEEN")
-        self.assertEqual(mock_mail.fetch.call_count, 2)
+        self.assertEqual(
+            mock_mail.fetch.call_args_list,
+            [
+                call(b"1", "(RFC822.SIZE)"),
+                call(b"1", "(BODY.PEEK[])"),
+                call(b"2", "(RFC822.SIZE)"),
+                call(b"2", "(BODY.PEEK[])"),
+            ],
+        )
 
         # Verify callback was called for each email
         self.assertEqual(callback_calls[0]["subject"], "Test Email 1")
@@ -1083,18 +1101,26 @@ class TestEmailHandler(unittest.TestCase):
             mail, callback=lambda email: None, mark_as_read=True
         )
         self.assertEqual(emails, [])
-        self.assertEqual(mail.fetch.call_count, 2)
+        self.assertEqual(mail.fetch.call_count, 4)
         mail.store.assert_not_called()
 
     def test_057_emails_fetch_callback_only_accepted_marked_read(self):
         """the email the callback accepts is the only one marked as read"""
         mail = MagicMock()
         mail.search.return_value = ("OK", [b"1 2 3"])
-        mail.fetch.side_effect = [
-            ("OK", [(None, b"Subject: Other\r\nFrom: a@test.com\r\n\r\nBody 1")]),
-            ("OK", [(None, b"Subject: Mine\r\nFrom: b@test.com\r\n\r\nBody 2")]),
-            ("OK", [(None, b"Subject: Late\r\nFrom: c@test.com\r\n\r\nBody 3")]),
-        ]
+        raw = {
+            b"1": b"Subject: Other\r\nFrom: a@test.com\r\n\r\nBody 1",
+            b"2": b"Subject: Mine\r\nFrom: b@test.com\r\n\r\nBody 2",
+            b"3": b"Subject: Late\r\nFrom: c@test.com\r\n\r\nBody 3",
+        }
+
+        def fetch_side_effect(email_id, message_parts):
+            payload = raw[email_id]
+            if message_parts == "(RFC822.SIZE)":
+                return ("OK", [b"%s (RFC822.SIZE %d)" % (email_id, len(payload))])
+            return ("OK", [(None, payload)])
+
+        mail.fetch.side_effect = fetch_side_effect
 
         def callback(email):
             return email if email["subject"] == "Mine" else None
@@ -1103,7 +1129,7 @@ class TestEmailHandler(unittest.TestCase):
             mail, callback=callback, mark_as_read=True
         )
         self.assertEqual(emails["subject"], "Mine")
-        self.assertEqual(mail.fetch.call_count, 2)
+        self.assertEqual(mail.fetch.call_count, 4)
         mail.store.assert_called_once_with(b"2", "+FLAGS", "\\Seen")
 
     def test_058_emails_fetch_subject_search(self):
@@ -1150,6 +1176,11 @@ class TestEmailHandler(unittest.TestCase):
             return ("OK", [b" ".join(ids)])
 
         def fetch(email_id, message_parts):
+            if message_parts == "(RFC822.SIZE)":
+                return (
+                    "OK",
+                    [b"%s (RFC822.SIZE %d)" % (email_id, len(raw[email_id]))],
+                )
             if "PEEK" not in message_parts:
                 seen.add(email_id)
             return ("OK", [(None, raw[email_id])])
@@ -1215,7 +1246,13 @@ class TestEmailHandler(unittest.TestCase):
             b"1": b"Subject: caf\xe9\r\nFrom: outsider@example.com\r\n\r\nhello\r\n",
             b"2": b"Subject: ACME: token\r\nFrom: sender@example.com\r\n\r\nreply\r\n",
         }
-        mail.fetch.side_effect = lambda email_id, _: ("OK", [(None, raw[email_id])])
+        def fetch(email_id, message_parts):
+            payload = raw[email_id]
+            if message_parts == "(RFC822.SIZE)":
+                return ("OK", [b"%s (RFC822.SIZE %d)" % (email_id, len(payload))])
+            return ("OK", [(None, payload)])
+
+        mail.fetch.side_effect = fetch
 
         def callback(email_data):
             return email_data if "ACME: token" in email_data["subject"] else None
@@ -1264,6 +1301,133 @@ class TestEmailHandler(unittest.TestCase):
         self.assertEqual(emails, [{"subject": "Test", "body": "Body"}])
         self.assertIn(
             "ERROR:test_a2c:Failed to process email b'1': parse error", log.output
+        )
+
+    def test_066_emails_fetch_skips_oversized_size(self):
+        """an email over the size limit is skipped before the body is fetched"""
+        small = b"Subject: Small\r\nFrom: sender@example.com\r\n\r\nBody"
+        mail = MagicMock()
+        mail.search.return_value = ("OK", [b"1 2"])
+
+        def fetch(email_id, message_parts):
+            if email_id == b"1" and message_parts == "(RFC822.SIZE)":
+                return ("OK", [b"1 (RFC822.SIZE %d)" % (MAX_EMAIL_SIZE + 1)])
+            if message_parts == "(RFC822.SIZE)":
+                return ("OK", [b"2 (RFC822.SIZE %d)" % len(small)])
+            return ("OK", [(None, small)])
+
+        mail.fetch.side_effect = fetch
+        with self.assertLogs(self.logger, level="WARNING") as log:
+            emails = self.email_handler._emails_fetch(
+                mail, callback=None, mark_as_read=True
+            )
+        self.assertEqual([email["subject"] for email in emails], ["Small"])
+        self.assertNotIn(call(b"1", "(BODY.PEEK[])"), mail.fetch.call_args_list)
+        mail.store.assert_called_once_with(b"2", "+FLAGS", "\\Seen")
+        self.assertIn(
+            "WARNING:test_a2c:EmailHandler.receive(): skipping email: "
+            f"size {MAX_EMAIL_SIZE + 1}, limit {MAX_EMAIL_SIZE}",
+            log.output,
+        )
+
+    def test_067_emails_fetch_skips_oversized_body(self):
+        """a fetched body over the size limit is not parsed"""
+        big = b"Subject: Big\r\n\r\n" + b"A" * MAX_EMAIL_SIZE
+        mail = MagicMock()
+        mail.search.return_value = ("OK", [b"1"])
+        mail.fetch.side_effect = [
+            ("OK", [b"1 (RFC822.SIZE 10)"]),
+            ("OK", [(None, big)]),
+        ]
+        with patch(
+            "acme2certifier.acme_srv.email_handler.email.message_from_bytes"
+        ) as mock_parse:
+            with self.assertLogs(self.logger, level="WARNING"):
+                emails = self.email_handler._emails_fetch(
+                    mail, callback=None, mark_as_read=True
+                )
+        self.assertEqual(emails, [])
+        mock_parse.assert_not_called()
+        mail.store.assert_not_called()
+
+    def test_068_emails_fetch_skips_nested_multiparts(self):
+        """an email nesting more multiparts than the limit is not parsed"""
+        nested = b"Subject: Nested\r\n"
+        for level in range(MAX_EMAIL_MULTIPARTS + 1):
+            nested += (
+                b"Content-Type: multipart/mixed; boundary=b%d\r\n\r\n--b%d\r\n"
+                % (level, level)
+            )
+        nested += b"Content-Type: text/plain\r\n\r\nBody"
+        mail = MagicMock()
+        mail.search.return_value = ("OK", [b"1"])
+
+        def fetch(email_id, message_parts):
+            if message_parts == "(RFC822.SIZE)":
+                return ("OK", [b"1 (RFC822.SIZE %d)" % len(nested)])
+            return ("OK", [(None, nested)])
+
+        mail.fetch.side_effect = fetch
+        with patch(
+            "acme2certifier.acme_srv.email_handler.email.message_from_bytes"
+        ) as mock_parse:
+            with self.assertLogs(self.logger, level="WARNING") as log:
+                emails = self.email_handler._emails_fetch(
+                    mail, callback=lambda email_data: email_data, mark_as_read=True
+                )
+        self.assertEqual(emails, [])
+        mock_parse.assert_not_called()
+        mail.store.assert_not_called()
+        self.assertIn(
+            "WARNING:test_a2c:EmailHandler.receive(): skipping email: "
+            f"{MAX_EMAIL_MULTIPARTS + 1} multiparts, limit {MAX_EMAIL_MULTIPARTS}",
+            log.output,
+        )
+
+    def test_069_emails_fetch_multipart_within_limits(self):
+        """a multipart email inside both limits is fetched and parsed"""
+        msg = MIMEMultipart("alternative")
+        msg["Subject"] = "ACME: token"
+        msg["From"] = "sender@test.com"
+        msg.attach(MIMEText("plain body", "plain"))
+        msg.attach(MIMEText("<p>html body</p>", "html"))
+        raw = msg.as_bytes()
+        mail = MagicMock()
+        mail.search.return_value = ("OK", [b"1"])
+
+        def fetch(email_id, message_parts):
+            if message_parts == "(RFC822.SIZE)":
+                return ("OK", [b"1 (RFC822.SIZE %d)" % len(raw)])
+            return ("OK", [(None, raw)])
+
+        mail.fetch.side_effect = fetch
+        emails = self.email_handler._emails_fetch(
+            mail,
+            callback=lambda email_data: (
+                email_data if "ACME: token" in email_data["subject"] else None
+            ),
+            mark_as_read=True,
+        )
+        self.assertEqual(emails["subject"], "ACME: token")
+        self.assertEqual(emails["body"].rstrip("\r\n"), "plain body")
+        self.assertIn("html body", emails["html_body"])
+
+    def test_070_emails_fetch_unknown_size_still_fetches(self):
+        """an email whose size is unknown is still fetched and capped by body length"""
+        raw = b"Subject: Small\r\nFrom: sender@example.com\r\n\r\nBody"
+        mail = MagicMock()
+        mail.search.return_value = ("OK", [b"1"])
+        mail.fetch.side_effect = [
+            ("OK", [None]),
+            ("OK", [(None, raw)]),
+        ]
+        emails = self.email_handler._emails_fetch(
+            mail, callback=None, mark_as_read=True
+        )
+        self.assertEqual(emails[0]["subject"], "Small")
+        self.assertEqual(
+            mail.fetch.call_args_list,
+            [call(b"1", "(RFC822.SIZE)"), call(b"1", "(BODY.PEEK[])")],
         )
 
 
