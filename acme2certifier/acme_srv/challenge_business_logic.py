@@ -297,6 +297,16 @@ class ChallengeFactory:
         """Return lower-cased identifier type, or empty string if unset."""
         return id_type.lower() if id_type else ""
 
+    def _supports_standard_challenges(self, id_type: str, value: str) -> bool:
+        """True only for DNS names and IP addresses.
+
+        A mailbox is never eligible, neither as type ``email`` nor as type
+        ``dns`` with an ``@`` in the value (``email_identifier_rewrite``).
+        """
+        return self._normalized_id_type(id_type) in ("dns", "ip") and "@" not in (
+            value or ""
+        )
+
     def _is_wildcard_identifier(
         self, id_type: str, value: str, is_wildcard: bool
     ) -> bool:
@@ -354,6 +364,14 @@ class ChallengeFactory:
             value,
             is_wildcard,
         )
+        if not self._supports_standard_challenges(id_type, value):
+            # fail closed: host challenges cannot prove control of this identifier
+            self.logger.error(
+                "No standard challenge available for identifier %s:%s",
+                id_type,
+                value,
+            )
+            return []
         if self._is_wildcard_identifier(id_type, value, is_wildcard):
             challenge_types = self._challenge_types_for_wildcard()
         else:

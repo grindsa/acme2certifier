@@ -197,6 +197,19 @@ class HttpChallengeValidator(ChallengeValidator):
     ) -> Tuple[List[str], Optional[ValidationResult]]:
         """Resolve authorization identifier to candidate IP addresses."""
         if context.authorization_type == "dns":
+            if "@" in (context.authorization_value or ""):
+                return [], ValidationResult(
+                    success=False,
+                    invalid=True,
+                    error_message=json.dumps(
+                        {
+                            "status": 400,
+                            "type": "urn:ietf:params:acme:error:malformed",
+                            "detail": "HTTP-01 identifier is not a DNS name",
+                        }
+                    ),
+                    details={"fqdn": context.authorization_value},
+                )
             resolved, invalid, error_msg = fqdn_resolve(
                 self.logger,
                 context.authorization_value,

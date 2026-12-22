@@ -2969,3 +2969,115 @@ class TestNamedCahandlerAllowedDomainlist:
         assert (error, cert, raw, poll) == (None, "cert", "raw", None)
         assert _NamedListHandler.last_enroll_csr == csr
 
+
+class TestEmailIdentifierHostChallenges:
+    """A mail address must not be offered or pass host challenges."""
+
+    @staticmethod
+    def _offered_challenge_types(id_type: str, id_value: str) -> List[str]:
+        from acme2certifier.acme_srv.challenge_business_logic import (
+            ChallengeFactory,
+            ChallengeService,
+        )
+
+        logger = logging.getLogger("test_hardening_email_fallback")
+        repository = MagicMock()
+        repository.find_challenges_by_authorization.return_value = []
+        repository.create_challenge.return_value = "chal1"
+        factory = ChallengeFactory(
+            repository,
+            logger,
+            "http://srv",
+            "/acme/chall/",
+            dns_persist_01_support=True,
+        )
+        service = ChallengeService(repository, MagicMock(), factory, logger)
+        # the state Challenge._load_configuration() ends up in when
+        # [Order] email_identifier_support is on and [DEFAULT] email_address is unset
+        config = Mock(
+            email_identifier_support=False,
+            email_address=None,
+            tnauthlist_support=False,
+            sectigo_sim=False,
+        )
+        challenges = service.get_challenge_set_for_authorization(
+            "authz1", "token", id_type, id_value, config
+        )
+        return [challenge["type"] for challenge in challenges]
+
+    @pytest.mark.parametrize("id_type", ["email", "dns"])
+    def test_001_mail_address_gets_no_standard_challenge(self, id_type: str) -> None:
+        assert self._offered_challenge_types(id_type, "ceo@mail.example.com") == []
+
+    def test_002_dns_name_keeps_standard_challenges(self) -> None:
+        assert self._offered_challenge_types("dns", "mail.example.com") == [
+            "http-01",
+            "dns-01",
+            "tls-alpn-01",
+            "dns-persist-01",
+        ]
+
+    def test_003_dns_01_validator_rejects_email_authorization(self) -> None:
+        from acme2certifier.acme_srv.challenge_validators.dns_validator import (
+            DnsChallengeValidator,
+        )
+
+        context = ChallengeContext(
+            challenge_name="chal1",
+            token="token",
+            jwk_thumbprint="thumbprint",
+            authorization_type="email",
+            authorization_value="ceo@mail.example.com",
+        )
+        validator = DnsChallengeValidator(
+            logging.getLogger("test_hardening_email_fallback")
+        )
+        with patch("acme2certifier.acme_srv.helper.txt_get") as mock_txt_get:
+            result = validator.perform_validation(context)
+        mock_txt_get.assert_not_called()
+        assert result.success is False
+        assert result.invalid is True
+
+    def test_004_dns_01_validator_rejects_rewritten_mailbox(self) -> None:
+        from acme2certifier.acme_srv.challenge_validators.dns_validator import (
+            DnsChallengeValidator,
+        )
+
+        context = ChallengeContext(
+            challenge_name="chal1",
+            token="token",
+            jwk_thumbprint="thumbprint",
+            authorization_type="dns",
+            authorization_value="ceo@mail.example.com",
+        )
+        validator = DnsChallengeValidator(
+            logging.getLogger("test_hardening_email_fallback")
+        )
+        with patch("acme2certifier.acme_srv.helper.txt_get") as mock_txt_get:
+            result = validator.perform_validation(context)
+        mock_txt_get.assert_not_called()
+        assert result.success is False
+        assert result.invalid is True
+
+    def test_005_http_01_validator_rejects_rewritten_mailbox(self) -> None:
+        from acme2certifier.acme_srv.challenge_validators.http_validator import (
+            HttpChallengeValidator,
+        )
+
+        context = ChallengeContext(
+            challenge_name="chal1",
+            token="token",
+            jwk_thumbprint="thumbprint",
+            authorization_type="dns",
+            authorization_value="ceo@mail.example.com",
+        )
+        validator = HttpChallengeValidator(
+            logging.getLogger("test_hardening_email_fallback")
+        )
+        with patch("acme2certifier.acme_srv.helper.fqdn_resolve") as mock_resolve:
+            result = validator.perform_validation(context)
+        mock_resolve.assert_not_called()
+        assert result.success is False
+        assert result.invalid is True
+
+
