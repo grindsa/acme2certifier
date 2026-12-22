@@ -208,15 +208,10 @@ class EmailReplyChallengeValidator(ChallengeValidator):
         self, email_data: Dict[str, Any], rfc_token1: str, authorization_value: str
     ):
         filter_string = f"ACME: {rfc_token1}"
-        self.logger.debug(
-            "Challenge._validate_email_reply_challenge(): filter string: %s",
-            filter_string,
-        )
 
         if filter_string not in email_data.get("subject", ""):
             self.logger.debug(
-                "Challenge._validate_email_reply_challenge(): email subject does not match filter: %s",
-                email_data.get("subject", ""),
+                "Challenge._validate_email_reply_challenge(): email subject does not match filter"
             )
             return None
 
@@ -230,8 +225,7 @@ class EmailReplyChallengeValidator(ChallengeValidator):
             return None
 
         self.logger.debug(
-            "Challenge._validate_email_reply_challenge(): email subject matches filter: %s",
-            email_data["subject"],
+            "Challenge._validate_email_reply_challenge(): email subject matches filter"
         )
         return email_data
 

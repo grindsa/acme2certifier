@@ -381,6 +381,21 @@ class TestDatabaseChallengeRepository(unittest.TestCase):
             lcm.output,
         )
 
+    def test_031_get_challengeinfo_by_challengename_keyauthorization_not_logged(self):
+        """caller gets the keyauthorization (email-reply-00 token1), the log does not"""
+        self.dbstore.challenge_lookup.return_value = {
+            "name": "c1",
+            "keyauthorization": "secret_token1",
+        }
+        with self.assertLogs("test_a2c", level="DEBUG") as log_context:
+            result = self.repo.get_challengeinfo_by_challengename(
+                "c1", vlist=("name", "keyauthorization")
+            )
+        self.assertEqual("secret_token1", result["keyauthorization"])
+        self.assertFalse(
+            [line for line in log_context.output if "secret_token1" in line]
+        )
+
 
 class TestChallenge(unittest.TestCase):
     def setUp(self):

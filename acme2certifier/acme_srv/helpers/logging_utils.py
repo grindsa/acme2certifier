@@ -64,6 +64,20 @@ def _logger_challenges_modify(data_dic: Dict[str, str]) -> Dict[str, str]:
     return data_dic
 
 
+def logger_keyauthorization_modify(
+    data_dic: Optional[Dict[str, str]],
+) -> Optional[Dict[str, str]]:
+    """Mask keyauthorization in a challenge dictionary which gets logged.
+
+    The field holds token1 of an email-reply-00 challenge. Masking is done
+    on a copy so callers keep working with the original.
+    """
+    if isinstance(data_dic, dict) and "keyauthorization" in data_dic:
+        data_dic = dict(data_dic)
+        data_dic["keyauthorization"] = "- modified -"
+    return data_dic
+
+
 def _response_http_code(data_dic: Any) -> Optional[int]:
     """Extract HTTP status code from an ACME response dict."""
     if not isinstance(data_dic, dict):
