@@ -1663,6 +1663,8 @@ def encode_url(logger: logging.Logger, input_string: str) -> str:
 
 
 RETRYABLE_STATUS_CODES = {500, 502, 503, 504}
+# Redirect answers that must not be treated as a CA success if they are not followed.
+REDIRECT_STATUS_CODES = {301, 302, 303, 307, 308}
 
 # Credential headers stripped on cross-origin redirects (requests only strips Authorization).
 _SENSITIVE_REDIRECT_HEADERS = frozenset(
@@ -1684,6 +1686,20 @@ else:  # pragma: no cover - module reload
         "_a2c_original_rebuild_auth",
         requests.Session.rebuild_auth,
     )
+
+# Unpatched requests.Session.resolve_redirects (captured once before our wrapper).
+if not getattr(requests.Session, "_a2c_resolve_redirects_patched", False):
+    _ORIGINAL_SESSION_RESOLVE_REDIRECTS = requests.Session.resolve_redirects
+else:  # pragma: no cover - module reload
+    _ORIGINAL_SESSION_RESOLVE_REDIRECTS = getattr(
+        requests.Session,
+        "_a2c_original_resolve_redirects",
+        requests.Session.resolve_redirects,
+    )
+
+
+class CrossOriginRedirectRefused(requests.exceptions.RequestException):
+    """Raised when a request is redirected to another scheme, host, or port."""
 
 
 def _is_credential_header(name: str) -> bool:
@@ -1714,13 +1730,96 @@ def _a2c_session_rebuild_auth(self, prepared_request, response):
         _strip_credential_headers(prepared_request)
 
 
+def _a2c_session_resolve_redirects(
+    self,
+    resp,
+    req,
+    stream=False,
+    timeout=None,
+    verify=True,
+    cert=None,
+    proxies=None,
+    yield_requests=False,
+    **adapter_kwargs,
+):
+    """Follow redirects only while the next hop stays on the same origin.
+
+    ``yield_requests=True`` is used by ``requests`` to fill ``response.next``
+    when ``allow_redirects=False`` (HTTP-01). That path must not raise: the
+    caller inspects ``Location`` and applies its own redirect policy.
+    """
+    if yield_requests:
+        yield from _ORIGINAL_SESSION_RESOLVE_REDIRECTS(
+            self,
+            resp,
+            req,
+            stream=stream,
+            timeout=timeout,
+            verify=verify,
+            cert=cert,
+            proxies=proxies,
+            yield_requests=True,
+            **adapter_kwargs,
+        )
+        return
+
+    had_instance_send = "send" in self.__dict__
+    original_instance_send = self.__dict__.get("send")
+    previous_url = resp.request.url if resp.request is not None else resp.url
+    original_send = self.send
+
+    def _guarded_send(request, **send_kwargs):
+        nonlocal previous_url
+        next_url = request.url
+        if previous_url and next_url and self.should_strip_auth(previous_url, next_url):
+            raise CrossOriginRedirectRefused(
+                f"Redirect to another origin refused: {next_url}",
+                response=resp,
+            )
+        response = original_send(request, **send_kwargs)
+        previous_url = next_url
+        return response
+
+    self.send = _guarded_send
+    try:
+        yield from _ORIGINAL_SESSION_RESOLVE_REDIRECTS(
+            self,
+            resp,
+            req,
+            stream=stream,
+            timeout=timeout,
+            verify=verify,
+            cert=cert,
+            proxies=proxies,
+            yield_requests=False,
+            **adapter_kwargs,
+        )
+    finally:
+        if had_instance_send:
+            self.send = original_instance_send
+        else:
+            del self.send
+
+
 def _install_session_rebuild_auth_patch() -> None:
     """Patch requests.Session so requests.get/post and custom Sessions all strip."""
+    _install_session_resolve_redirects_patch()
     if getattr(requests.Session, "_a2c_rebuild_auth_patched", False):
         return
     requests.Session._a2c_original_rebuild_auth = _ORIGINAL_SESSION_REBUILD_AUTH
     requests.Session.rebuild_auth = _a2c_session_rebuild_auth
     requests.Session._a2c_rebuild_auth_patched = True
+
+
+def _install_session_resolve_redirects_patch() -> None:
+    """Patch requests.Session so CA redirects cannot leave the requested origin."""
+    if getattr(requests.Session, "_a2c_resolve_redirects_patched", False):
+        return
+    requests.Session._a2c_original_resolve_redirects = (
+        _ORIGINAL_SESSION_RESOLVE_REDIRECTS
+    )
+    requests.Session.resolve_redirects = _a2c_session_resolve_redirects
+    requests.Session._a2c_resolve_redirects_patched = True
 
 
 _install_session_rebuild_auth_patch()
@@ -1783,6 +1882,13 @@ def _request_parse_response(
 ) -> Tuple[int, Optional[Union[Dict, str]]]:
     """Parse HTTP response body as JSON when possible."""
     code = api_response.status_code
+    if code in REDIRECT_STATUS_CODES:
+        logger.error(
+            "Request_operation refused to follow a redirect (%s) to %s",
+            code,
+            api_response.headers.get("Location"),
+        )
+        return code, "Redirect refused"
     if not api_response.text:
         return code, None
 

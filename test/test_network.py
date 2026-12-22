@@ -3287,4 +3287,121 @@ def test_275_header_info_get_bound_to_enrollment_certificate(
         assert [{"header_info": "foreign"}] == header_info_get(logger, "csr")
 
 
+def _serve(handler_cls):
+    """Start a loopback HTTP server and return it with its base URL."""
+    import threading
+    from http.server import HTTPServer
+
+    server = HTTPServer(("127.0.0.1", 0), handler_cls)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, f"http://127.0.0.1:{server.server_port}"
+
+
+def test_276_request_operation_refuses_cross_origin_redirect(
+    logger: logging.Logger,
+) -> None:
+    """A CA 302 to another origin must not be followed."""
+    from http.server import BaseHTTPRequestHandler
+
+    internal_hits = []
+
+    class Internal(BaseHTTPRequestHandler):
+        def do_GET(self):
+            internal_hits.append(self.path)
+            body = b'{"db_password": "secret"}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args):
+            return
+
+    internal, internal_url = _serve(Internal)
+
+    class CA(BaseHTTPRequestHandler):
+        def do_PUT(self):
+            self.send_response(302)
+            self.send_header("Location", f"{internal_url}/config.json")
+            self.end_headers()
+
+        def log_message(self, *_args):
+            return
+
+    ca, ca_url = _serve(CA)
+    try:
+        code, content = request_operation(
+            logger, url=f"{ca_url}/revoke", method="put", payload={}, verify=False
+        )
+        assert internal_hits == []
+        assert code == 500
+        assert "Redirect to another origin refused" in str(content)
+    finally:
+        ca.shutdown()
+        internal.shutdown()
+
+
+def test_277_request_operation_follows_same_origin_redirect(
+    logger: logging.Logger,
+) -> None:
+    """A same-origin CA redirect is still followed."""
+    from http.server import BaseHTTPRequestHandler
+
+    class CA(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/start":
+                self.send_response(302)
+                self.send_header("Location", "/final")
+                self.end_headers()
+                return
+            body = b'{"ok": true}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args):
+            return
+
+    ca, ca_url = _serve(CA)
+    try:
+        assert (200, {"ok": True}) == request_operation(
+            logger, url=f"{ca_url}/start", method="get", verify=False
+        )
+    finally:
+        ca.shutdown()
+
+
+def test_278_request_operation_unfollowed_redirect_is_error(
+    logger: logging.Logger,
+    capture_logs: Callable[..., AbstractContextManager[Any]],
+) -> None:
+    """A 3xx that is not followed is reported as an error, not parsed as JSON."""
+    from http.server import BaseHTTPRequestHandler
+
+    class CA(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(302)
+            self.end_headers()
+
+        def log_message(self, *_args):
+            return
+
+    ca, ca_url = _serve(CA)
+    try:
+        with capture_logs("test_a2c", level="INFO") as lcm:
+            assert (302, "Redirect refused") == request_operation(
+                logger, url=f"{ca_url}/gone", method="get", verify=False
+            )
+        assert (
+            "ERROR:test_a2c:Request_operation refused to follow a redirect (302) to None"
+            in lcm.output
+        )
+    finally:
+        ca.shutdown()
+
+
 
