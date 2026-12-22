@@ -2158,6 +2158,64 @@ class TestACMEHandler(unittest.TestCase):
             },
         )
 
+    @patch("acme2certifier.cahandlers.certifier_ca_handler.CAhandler._api_post")
+    @patch("acme2certifier.cahandlers.certifier_ca_handler.CAhandler._api_get_json")
+    @patch(
+        "acme2certifier.cahandlers.certifier_ca_handler.cert_raw_equal",
+        return_value=True,
+    )
+    @patch(
+        "acme2certifier.cahandlers.certifier_ca_handler.CAhandler._cert_get_properties"
+    )
+    def test_128_certificate_revoke_rejects_non_dict_response(
+        self, mock_getcert, mock_equal, mock_getjson, mock_post
+    ):
+        """_certificate_revoke fails when the status POST does not return a dict"""
+        self.cahandler.api_host = "https://ca.example.com"
+        mock_getcert.return_value = {
+            "certificates": [{"href": "https://ca.example.com/v1/certificates/1"}]
+        }
+        mock_getjson.return_value = (None, {"certificate": "held"})
+        mock_post.return_value = "Redirect refused"
+        with self.assertLogs("test_a2c", level="ERROR") as lcm:
+            self.assertEqual(
+                (
+                    500,
+                    "urn:ietf:params:acme:error:serverInternal",
+                    "CA revocation failed",
+                ),
+                self.cahandler._certificate_revoke(
+                    "123", {"href": "href"}, "unspecified", "rev_date", "cert"
+                ),
+            )
+        self.assertIn("CA revocation returned an unexpected response", lcm.output[0])
+
+    @patch("acme2certifier.cahandlers.certifier_ca_handler.CAhandler._api_post")
+    @patch("acme2certifier.cahandlers.certifier_ca_handler.CAhandler._api_get_json")
+    @patch(
+        "acme2certifier.cahandlers.certifier_ca_handler.cert_raw_equal",
+        return_value=True,
+    )
+    @patch(
+        "acme2certifier.cahandlers.certifier_ca_handler.CAhandler._cert_get_properties"
+    )
+    def test_129_certificate_revoke_rejects_empty_response(
+        self, mock_getcert, mock_equal, mock_getjson, mock_post
+    ):
+        """_certificate_revoke fails when the status POST returns no body"""
+        self.cahandler.api_host = "https://ca.example.com"
+        mock_getcert.return_value = {
+            "certificates": [{"href": "https://ca.example.com/v1/certificates/1"}]
+        }
+        mock_getjson.return_value = (None, {"certificate": "held"})
+        mock_post.return_value = None
+        self.assertEqual(
+            (500, "urn:ietf:params:acme:error:serverInternal", "CA revocation failed"),
+            self.cahandler._certificate_revoke(
+                "123", {"href": "href"}, "unspecified", "rev_date", "cert"
+            ),
+        )
+
 
 if __name__ == "__main__":
 

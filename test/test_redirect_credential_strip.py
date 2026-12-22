@@ -170,6 +170,114 @@ class TestRedirectCredentialStrip(unittest.TestCase):
         self.assertTrue(getattr(requests.Session, "_a2c_rebuild_auth_patched", False))
         self.network._install_session_rebuild_auth_patch()
 
+    def test_012_cross_origin_redirect_is_refused(self):
+        """A Session GET must not follow a redirect to another origin"""
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        hits = []
+
+        class Internal(BaseHTTPRequestHandler):
+            def do_GET(self):
+                hits.append(self.path)
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+            def log_message(self, *_args):
+                return
+
+        internal = HTTPServer(("127.0.0.1", 0), Internal)
+        threading.Thread(target=internal.serve_forever, daemon=True).start()
+
+        class CA(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(302)
+                self.send_header(
+                    "Location",
+                    f"http://127.0.0.1:{internal.server_port}/config.json",
+                )
+                self.end_headers()
+
+            def log_message(self, *_args):
+                return
+
+        ca = HTTPServer(("127.0.0.1", 0), CA)
+        threading.Thread(target=ca.serve_forever, daemon=True).start()
+        try:
+            session = requests.Session()
+            with self.assertRaises(self.network.CrossOriginRedirectRefused):
+                session.get(f"http://127.0.0.1:{ca.server_port}/login", timeout=5)
+            self.assertEqual(hits, [])
+        finally:
+            ca.shutdown()
+            internal.shutdown()
+
+    def test_013_same_origin_redirect_is_followed(self):
+        """A Session GET still follows a same-origin redirect"""
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        class CA(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/start":
+                    self.send_response(302)
+                    self.send_header("Location", "/final")
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"ok")
+
+            def log_message(self, *_args):
+                return
+
+        ca = HTTPServer(("127.0.0.1", 0), CA)
+        threading.Thread(target=ca.serve_forever, daemon=True).start()
+        try:
+            response = requests.Session().get(
+                f"http://127.0.0.1:{ca.server_port}/start", timeout=5
+            )
+            self.assertEqual(200, response.status_code)
+            self.assertEqual(b"ok", response.content)
+        finally:
+            ca.shutdown()
+
+    def test_014_install_session_resolve_redirects_patch_idempotent(self):
+        """_install_session_resolve_redirects_patch returns early when already patched"""
+        self.assertTrue(
+            getattr(requests.Session, "_a2c_resolve_redirects_patched", False)
+        )
+        self.network._install_session_resolve_redirects_patch()
+
+    def test_015_http01_style_redirect_peek_does_not_raise(self):
+        """allow_redirects=False still fills response.next for a cross-origin hop"""
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        class CA(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(302)
+                self.send_header("Location", "http://127.0.0.1:9/other")
+                self.end_headers()
+
+            def log_message(self, *_args):
+                return
+
+        ca = HTTPServer(("127.0.0.1", 0), CA)
+        threading.Thread(target=ca.serve_forever, daemon=True).start()
+        try:
+            response = requests.Session().get(
+                f"http://127.0.0.1:{ca.server_port}/challenge",
+                timeout=5,
+                allow_redirects=False,
+            )
+            self.assertEqual(302, response.status_code)
+            self.assertIsNotNone(response.next)
+            self.assertEqual("http://127.0.0.1:9/other", response.next.url)
+        finally:
+            ca.shutdown()
+
 
 if __name__ == "__main__":
     unittest.main()

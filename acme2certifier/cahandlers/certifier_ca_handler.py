@@ -314,6 +314,15 @@ class CAhandler(object):
                     "invalidityDate": rev_date,
                 }
                 cert_dic = self._api_post(status_url, data)
+                if not isinstance(cert_dic, dict):
+                    self.logger.error(
+                        "CA revocation returned an unexpected response"
+                    )
+                    return (
+                        500,
+                        err_dic["serverinternal"],
+                        "CA revocation failed",
+                    )
                 if "status" in cert_dic:
                     code = 400
                     message = err_dic["alreadyrevoked"]
