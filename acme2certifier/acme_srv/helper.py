@@ -200,10 +200,6 @@ from .helpers.config import (
 
 # Logging utilities
 from .helpers.logging_utils import (
-    _logger_nonce_modify,
-    _logger_certificate_modify,
-    _logger_token_modify,
-    _logger_challenges_modify,
     logger_keyauthorization_modify,
     apply_log_levels,
     config_debug_get,
