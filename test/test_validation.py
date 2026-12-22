@@ -592,3 +592,21 @@ def test_077_validate_ip_raw_keeps_zone_id(logger: logging.Logger) -> None:
     parsed = validate_ip(logger, "2001:db8::1%eth0", raw=True)
     assert str(parsed).startswith("2001:db8::1")
     assert parsed.scope_id == "eth0"
+
+
+def test_078_normalize_email_address_overlong(logger: logging.Logger) -> None:
+    """normalize_email_address rejects overlong input without parsing it"""
+    group = "g:" + "a," * 100000 + ";"
+    with patch("acme2certifier.acme_srv.helpers.validation.parseaddr") as mock_parse:
+        assert normalize_email_address(logger, group) is None
+        assert normalize_email_address(logger, "a" * 999 + "@example.com") is None
+    assert not mock_parse.called
+
+
+def test_079_normalize_email_address_max_len(logger: logging.Logger) -> None:
+    """normalize_email_address accepts input up to the length limit"""
+    display_name = "a " * 490
+    raw = f"{display_name}<User@Example.COM>"
+    assert len(raw) == 998
+    assert normalize_email_address(logger, raw) == "user@example.com"
+    assert normalize_email_address(logger, f"a {raw}") is None

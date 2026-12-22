@@ -8,6 +8,11 @@ from email.utils import parseaddr
 from typing import List, Dict, Tuple, Optional
 import idna
 
+# Only one mailbox is ever wanted from a From header or an email identifier, so
+# the input is capped at the RFC 5322 line length limit: parseaddr() visits each
+# member of an address list and is quadratic for a group ("g:a,a,a,...;").
+EMAIL_ADDRESS_HEADER_MAX_LEN = 998
+
 
 def dkeys_lower(tree: Dict[str, str]) -> Dict[str, str]:
     """lower characters in payload string"""
@@ -49,10 +54,16 @@ def normalize_email_address(logger: logging.Logger, raw: str) -> Optional[str]:
     """Parse and normalize an email address for identity comparison.
 
     Returns a canonical form with a lowercased local part and an A-label domain,
-    or None if the address cannot be parsed or the domain is not valid IDNA.
+    or None if the address is overlong, cannot be parsed or the domain is not
+    valid IDNA.
     """
     logger.debug("Helper.normalize_email_address()")
     if not raw or not isinstance(raw, str):
+        return None
+
+    if len(raw) > EMAIL_ADDRESS_HEADER_MAX_LEN:
+        # refuse here, before the costly parse is started
+        logger.debug("Helper.normalize_email_address(): input too long: %d", len(raw))
         return None
 
     _display, addr = parseaddr(raw.strip())
