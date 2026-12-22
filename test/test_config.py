@@ -20,6 +20,7 @@ from acme2certifier.acme_srv.helpers.config import (
     config_cahandler_allowed_domainlist_load,
     config_allowed_iplist_load,
     config_async_mode_load,
+    config_ca_bundle_load,
     config_check,
     config_dns_server_list_load,
     config_dryrun_load,
@@ -2077,3 +2078,49 @@ def test_247_config_cahandler_allowed_domainlist_load_invalid(
     assert error is not None
     assert "allowed_domainlist" in error
     assert "Failed to parse allowed_domainlist" in "".join(lcm.output)
+
+
+def test_248_config_ca_bundle_load_empty_ini_keeps_verification(
+    logger: logging.Logger,
+    capture_logs: Callable[..., AbstractContextManager[Any]],
+) -> None:
+    """Empty INI ca_bundle keeps TLS verification on."""
+    for cfg_text in ("ca_bundle:\n", "ca_bundle =\n"):
+        parser = configparser.ConfigParser(interpolation=None)
+        parser.read_string("[CAhandler]\n" + cfg_text)
+        assert parser.get("CAhandler", "ca_bundle") == ""
+        for current in (True, None, ""):
+            with capture_logs("test_a2c", level="WARNING") as lcm:
+                assert config_ca_bundle_load(logger, parser, current=current) is True
+            assert any("ca_bundle" in line for line in lcm.output)
+
+
+def test_249_config_ca_bundle_load_blank_dict_keeps_verification(
+    logger: logging.Logger,
+) -> None:
+    """Blank dict ca_bundle values load as system trust."""
+    for raw in ("", "  "):
+        assert (
+            config_ca_bundle_load(
+                logger,
+                {"EABhandler": {"ca_bundle": raw}},
+                current=True,
+                section="EABhandler",
+            )
+            is True
+        )
+
+
+def test_250_config_ca_bundle_load_explicit_values_unchanged(
+    logger: logging.Logger,
+) -> None:
+    """True, False, a path, and a missing option load as before."""
+    parser = configparser.ConfigParser(interpolation=None)
+    parser["CAhandler"] = {"ca_bundle": "False"}
+    assert config_ca_bundle_load(logger, parser, current=True) is False
+    parser["CAhandler"] = {"ca_bundle": "/etc/ssl/certs/ca.pem"}
+    assert (
+        config_ca_bundle_load(logger, parser, current=True) == "/etc/ssl/certs/ca.pem"
+    )
+    parser["CAhandler"] = {}
+    assert config_ca_bundle_load(logger, parser, current=None) is None
