@@ -215,6 +215,7 @@ or application."""
         callback: Optional[Callable] = None,
         folder: str = "INBOX",
         mark_as_read: bool = True,
+        subject: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """Receive emails via IMAP and return as dictionary"""
         self.logger.debug("EmailHandler.receive()")
@@ -227,7 +228,7 @@ or application."""
             mail.login(self.username, self.password)
             mail.select(folder)
 
-            emails = self._emails_fetch(mail, callback, mark_as_read)
+            emails = self._emails_fetch(mail, callback, mark_as_read, subject)
 
             mail.close()
             mail.logout()
@@ -263,17 +264,29 @@ or application."""
         self.logger.debug("EmailHandler._imap_connect() ended")
         return mail
 
-    def _emails_fetch(self, mail, callback, mark_as_read):
+    def _emails_fetch(
+        self,
+        mail,
+        callback,
+        mark_as_read: bool,
+        subject: Optional[str] = None,
+    ):
         """Fetch unread emails and process them."""
         self.logger.debug("EmailHandler._emails_fetch()")
         emails = []
-        status, messages = mail.search(None, "UNSEEN")
+        criteria = ["UNSEEN"]
+        if subject:
+            # Mailbox is shared; skip unread mail that cannot belong to this challenge.
+            quoted_subject = subject.replace("\\", "\\\\").replace('"', '\\"')
+            criteria.extend(["SUBJECT", f'"{quoted_subject}"'])
+        status, messages = mail.search(None, *criteria)
         if status != "OK":
             return emails
 
         email_ids = messages[0].split()
         for email_id in email_ids:
-            status, msg_data = mail.fetch(email_id, "(RFC822)")
+            # RFC 3501: BODY.PEEK[] reads the message without setting \Seen.
+            status, msg_data = mail.fetch(email_id, "(BODY.PEEK[])")
             if status != "OK":
                 continue
             email_body = msg_data[0][1]
@@ -287,9 +300,10 @@ or application."""
                     emails = (
                         result  # return this email only if callback returns a value
                     )
-                    break
                 else:
                     self.logger.debug("EmailHandler.receive(): email did not pass filter")
+                    # Leave rejected mail untouched; it may belong to another challenge.
+                    continue
             else:
                 emails.append(parsed_email)
 
@@ -298,6 +312,10 @@ or application."""
                 mail.store(email_id, "+FLAGS", "\\Seen")
             else:
                 mail.store(email_id, "-FLAGS", "\\Seen")
+
+            if callback:
+                # The filter accepted this email.
+                break
         self.logger.debug("EmailHandler._emails_fetch() ended")
         return emails
 
