@@ -415,6 +415,15 @@ class TestDomainUtils:
             logger, "csr", allowed_domainlist, dns_only=True
         )
 
+    def test_047_is_domain_whitelisted_domain_not_encodable(
+        self, logger: logging.Logger
+    ) -> None:
+        """A domain idna refuses to encode is not whitelisted and does not raise."""
+        list_ = ["example.com", "*.example.com"]
+        for entry in ("a_b.example.com", "ab--cd.example.com", "a..example.com"):
+            assert not is_domain_whitelisted(logger, entry, list_)
+        assert is_domain_whitelisted(logger, "ab-cd.example.com", list_)
+
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v", "--no-cov"]))

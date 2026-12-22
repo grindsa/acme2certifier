@@ -58,7 +58,10 @@ def pattern_check(logger, domain, pattern):
 
     result = False
     if encoded_pattern:
-        if pattern.startswith("*."):
+        if not encoded_domain:
+            # idna could not encode the domain - such a name is on no list
+            logger.debug("Helper.pattern_check(): domain cannot be encoded")
+        elif pattern.startswith("*."):
             result = wildcard_domain_check(
                 logger, domain, encoded_domain, encoded_pattern
             )
