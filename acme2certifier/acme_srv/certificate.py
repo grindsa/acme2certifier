@@ -31,6 +31,7 @@ from acme2certifier.acme_srv.helper import (
     csr_unbound_san_types,
     san_list_to_bound_names,
     date_to_uts_utc,
+    eab_profile_as_bool,
     enrollment_certificate_reset,
     enrollment_certificate_set,
     error_dic_get,
@@ -59,6 +60,7 @@ from acme2certifier.acme_srv.certificate_repository import DatabaseCertificateRe
 from acme2certifier.acme_srv.helpers.global_variables import (
     DRYRUN_ENROLLMENT_SKIPPED_DETAIL,
     ENROLLMENT_FAILED_DETAIL,
+    REVOCATION_FAILED_DETAIL,
     DB_ERROR_MSG,
 )
 from acme2certifier.acme_srv.helpers.resource_ownership import (
@@ -856,14 +858,18 @@ class Certificate(object):
             )
         return None
 
-    def _eab_cahandler_profile(self, csr: Optional[str]) -> dict:
+    def _eab_cahandler_profile(
+        self, csr: Optional[str], revocation: bool = False
+    ) -> dict:
         """Return the per-kid cahandler profile dict, if EAB profiling is on."""
         if not (self.eab_profiling and self.eab_handler_class is not None and csr):
             return {}
         try:
             with self.eab_handler_class(self.logger) as eab_handler:
                 if hasattr(eab_handler, "eab_profile_get"):
-                    return eab_handler.eab_profile_get(csr) or {}
+                    return (
+                        eab_handler.eab_profile_get(csr, revocation=revocation) or {}
+                    )
         except EabProfileLookupError:
             raise
         except Exception as err:
@@ -1541,6 +1547,31 @@ class Certificate(object):
         if self.config.ca_error_details_forward and raw_error:
             return self.err_msg_dic["serverinternal"], raw_error
         return self.err_msg_dic["serverinternal"], ENROLLMENT_FAILED_DETAIL
+
+    def _resolve_client_revocation_error(
+        self,
+        certificate: str,
+        message: Optional[str],
+        detail: Optional[str],
+    ) -> Tuple[Optional[str], Optional[str]]:
+        """Return ACME type and client-visible detail for a failed CA revocation."""
+        lookup_value = (
+            b64_url_recode(self.logger, certificate) if certificate else None
+        )
+        try:
+            eab_profile = self._eab_cahandler_profile(
+                lookup_value, revocation=True
+            )
+        except EabProfileLookupError:
+            eab_profile = {}
+        if eab_profile_as_bool(
+            eab_profile.get("ca_error_details_forward"),
+            default=bool(self.config.ca_error_details_forward),
+        ):
+            return message, detail
+        if message not in self.err_msg_dic.values():
+            message = self.err_msg_dic["serverinternal"]
+        return message, REVOCATION_FAILED_DETAIL
 
     def _handle_enrollment_error(
         self,
@@ -2744,6 +2775,9 @@ class Certificate(object):
                     message,
                     detail,
                     account_name,
+                )
+                message, detail = self._resolve_client_revocation_error(
+                    payload.get("certificate"), message, detail
                 )
 
             # Log revocation if configured

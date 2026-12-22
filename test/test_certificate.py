@@ -3515,7 +3515,7 @@ class TestCertificate(unittest.TestCase):
             mock_ca.revoke.return_value = (400, "alreadyRevoked", "gone")
             mock_cahandler.return_value.__enter__.return_value = mock_ca
             result = self.cert._process_certificate_revocation("acc", payload)
-            self.assertEqual(result, (400, "alreadyRevoked", "gone"))
+            self.assertEqual(result, (400, "serverinternal", "revocation failed"))
         self.assertIn(
             "ERROR:test_a2c:Certificate revoke failed: CA returned code=400 type=alreadyRevoked detail=gone account=acc",
             log.output,
@@ -5133,6 +5133,116 @@ class TestCertificate(unittest.TestCase):
         self.cert.dbstore.orders_cahandler_backfill.reset_mock()
         self.cert._backfill_order_cahandler()
         self.cert.dbstore.orders_cahandler_backfill.assert_not_called()
+
+    def test_310_process_certificate_revocation_ca_non_200_forward(self):
+        """CA revoke non-200 reaches the client if ca_error_details_forward is on."""
+        payload = {"certificate": "cert"}
+        self.cert.config.ca_error_details_forward = True
+        with (
+            patch.object(
+                self.cert,
+                "_validate_revocation_request",
+                return_value=(200, "unspecified"),
+            ),
+            patch.object(self.cert, "cahandler") as mock_cahandler,
+        ):
+            mock_ca = MagicMock()
+            mock_ca.revoke.return_value = (400, "alreadyRevoked", "gone")
+            mock_cahandler.return_value.__enter__.return_value = mock_ca
+            result = self.cert._process_certificate_revocation("acc", payload)
+            self.assertEqual(result, (400, "alreadyRevoked", "gone"))
+
+    def test_311_resolve_client_revocation_error_default(self):
+        """Known ACME error type survives, the CA's revocation detail does not."""
+        from acme2certifier.acme_srv.helpers.global_variables import (
+            REVOCATION_FAILED_DETAIL,
+        )
+
+        self.cert.err_msg_dic["alreadyrevoked"] = "alreadyrevoked"
+        self.assertEqual(
+            ("alreadyrevoked", REVOCATION_FAILED_DETAIL),
+            self.cert._resolve_client_revocation_error(
+                "cert",
+                "alreadyrevoked",
+                "HTTPConnectionPool(host='ca.internal')",
+            ),
+        )
+
+    def test_312_resolve_client_revocation_error_type(self):
+        """CA text in the error type is hidden from the client as well."""
+        from acme2certifier.acme_srv.helpers.global_variables import (
+            REVOCATION_FAILED_DETAIL,
+        )
+
+        serverinternal = self.cert.err_msg_dic["serverinternal"]
+        for message in ("ca said: no such serial", None):
+            self.assertEqual(
+                (serverinternal, REVOCATION_FAILED_DETAIL),
+                self.cert._resolve_client_revocation_error("cert", message, None),
+            )
+
+    def test_313_resolve_client_revocation_error_forward(self):
+        """Type and detail of the CA pass through untouched with forwarding on."""
+        self.cert.config.ca_error_details_forward = True
+        self.assertEqual(
+            ("ca type", "ca detail"),
+            self.cert._resolve_client_revocation_error("cert", "ca type", "ca detail"),
+        )
+
+    def test_314_resolve_client_revocation_error_eab_profile(self):
+        """Per-kid ca_error_details_forward from the eab profile beats the config."""
+        from acme2certifier.acme_srv.helpers.global_variables import (
+            REVOCATION_FAILED_DETAIL,
+        )
+
+        handler = MagicMock()
+        eab_cls = MagicMock()
+        eab_cls.return_value.__enter__.return_value = handler
+        self.cert.eab_profiling = True
+        self.cert.eab_handler_class = eab_cls
+        serverinternal = self.cert.err_msg_dic["serverinternal"]
+
+        handler.eab_profile_get.return_value = {"ca_error_details_forward": "True"}
+        self.cert.config.ca_error_details_forward = False
+        self.assertEqual(
+            (serverinternal, "ca detail"),
+            self.cert._resolve_client_revocation_error(
+                "ce-_t", serverinternal, "ca detail"
+            ),
+        )
+        handler.eab_profile_get.assert_called_with("ce+/t===", revocation=True)
+
+        handler.eab_profile_get.return_value = {"ca_error_details_forward": False}
+        self.cert.config.ca_error_details_forward = True
+        self.assertEqual(
+            (serverinternal, REVOCATION_FAILED_DETAIL),
+            self.cert._resolve_client_revocation_error(
+                "ce-_t", serverinternal, "ca detail"
+            ),
+        )
+
+    def test_315_resolve_client_revocation_error_eab_lookup_failed(self):
+        """A failed kid lookup hides CA revocation details."""
+        from acme2certifier.acme_srv.helpers.eab_profile import EabProfileLookupError
+        from acme2certifier.acme_srv.helpers.global_variables import (
+            REVOCATION_FAILED_DETAIL,
+        )
+
+        handler = MagicMock()
+        handler.eab_profile_get.side_effect = EabProfileLookupError(
+            "eab_kid lookup failed for csr"
+        )
+        eab_cls = MagicMock()
+        eab_cls.return_value.__enter__.return_value = handler
+        self.cert.eab_profiling = True
+        self.cert.eab_handler_class = eab_cls
+        self.cert.config.ca_error_details_forward = False
+        self.assertEqual(
+            (self.cert.err_msg_dic["serverinternal"], REVOCATION_FAILED_DETAIL),
+            self.cert._resolve_client_revocation_error(
+                "cert", "ca type", "ca detail"
+            ),
+        )
 
 
 if __name__ == "__main__":
