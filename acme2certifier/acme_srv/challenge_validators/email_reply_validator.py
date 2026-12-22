@@ -15,7 +15,9 @@ from acme2certifier.acme_srv.helper import (
     sha256_hash,
 )
 
-_MSG_ID_PATTERN = re.compile(r"<[^>]+>")
+# neither "<" nor whitespace occurs inside a msg-id; leaving both out of the class
+# makes every attempt end at the next "<", so findall() is linear on "<<<<..."
+_MSG_ID_PATTERN = re.compile(r"<[^<>\s]+>")
 
 
 class EmailReplyChallengeValidator(ChallengeValidator):
