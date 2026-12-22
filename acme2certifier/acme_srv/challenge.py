@@ -96,6 +96,7 @@ class ChallengeConfiguration:
     sectigo_sim: bool = False
     tnauthlist_support: bool = False
     email_identifier_support: bool = False
+    email_identifier_rewrite: bool = False
     email_address: Optional[str] = None
     http_01_support: bool = True
     dns_01_support: bool = True
@@ -1092,6 +1093,9 @@ class Challenge:
             )
             self.config.email_identifier_support = config_dic.getboolean(
                 "Order", "email_identifier_support", fallback=False
+            )
+            self.config.email_identifier_rewrite = config_dic.getboolean(
+                "Order", "email_identifier_rewrite", fallback=False
             )
             if self.config.email_identifier_support:
                 if "DEFAULT" in config_dic and "email_address" in config_dic["DEFAULT"]:

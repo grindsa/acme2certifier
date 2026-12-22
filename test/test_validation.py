@@ -577,3 +577,18 @@ def test_075_normalize_email_address_idna_error(logger: logging.Logger) -> None:
         side_effect=idna.IDNAError("bad domain"),
     ):
         assert normalize_email_address(logger, "user@example.com") is None
+
+
+def test_076_validate_ip_rejects_ipv6_zone_id(logger: logging.Logger) -> None:
+    """RFC 8738 IP identifiers must not carry an IPv6 zone id."""
+    assert not validate_ip(logger, "2001:db8::1%eth0")
+    assert not validate_ip(logger, "::1%<alice@corp.example>, <bob@partner.example>")
+    assert validate_ip(logger, "2001:db8::1")
+    assert validate_ip(logger, "::1")
+
+
+def test_077_validate_ip_raw_keeps_zone_id(logger: logging.Logger) -> None:
+    """raw=True still returns the parsed address, including a zone id."""
+    parsed = validate_ip(logger, "2001:db8::1%eth0", raw=True)
+    assert str(parsed).startswith("2001:db8::1")
+    assert parsed.scope_id == "eth0"

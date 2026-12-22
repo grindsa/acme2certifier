@@ -139,8 +139,13 @@ def validate_ip(logger: logging.Logger, ip: str, raw=False) -> ipaddress._BaseAd
         return ipaddress.ip_address(ip)
     result = False
     try:
-        ipaddress.ip_address(ip)
-        result = True
+        parsed = ipaddress.ip_address(ip)
+        # RFC 8738 identifiers never carry an IPv6 zone id; Python accepts
+        # almost any text after the first "%".
+        if getattr(parsed, "scope_id", None):
+            result = False
+        else:
+            result = True
     except ValueError:
         result = False
     logger.debug("Helper.validate_ip() ended with: %s", result)

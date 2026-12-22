@@ -662,7 +662,21 @@ class ChallengeService:
 
         challenge_list = []
 
-        if config.email_identifier_support and config.email_address and "@" in id_value:
+        # the identifier type decides on email-reply-00, not an "@" in the value:
+        # type email, or type dns while email_identifier_rewrite is enabled
+        id_type_lc = id_type.lower() if id_type else ""
+        if (
+            config.email_identifier_support
+            and config.email_address
+            and (
+                id_type_lc == "email"
+                or (
+                    id_type_lc == "dns"
+                    and getattr(config, "email_identifier_rewrite", False)
+                )
+            )
+            and "@" in id_value
+        ):
             # in case of an email identifier we return only one challenge
             self.logger.debug(
                 "ChallengeService._create_new_challenge_set(): Creating email-reply-00 challenge for email identifier"

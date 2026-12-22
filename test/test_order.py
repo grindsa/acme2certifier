@@ -4671,6 +4671,25 @@ class TestOrderClass(unittest.TestCase):
         )
         cert_mock.enroll_and_store.assert_not_called()
 
+    def test_268_ip_identifier_with_zone_id_is_rejected(self):
+        """IPv6 zone ids are not valid ACME IP identifiers."""
+        result = self.order.are_identifiers_allowed(
+            [
+                {
+                    "type": "ip",
+                    "value": "::1%<alice@corp.example>, <bob@partner.example>",
+                }
+            ]
+        )
+        self.assertEqual(
+            result,
+            (
+                self.order.error_msg_dic["rejectedidentifier"],
+                "identifier value ::1%<alice@corp.example>, "
+                "<bob@partner.example> not allowed",
+            ),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

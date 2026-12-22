@@ -3080,4 +3080,78 @@ class TestEmailIdentifierHostChallenges:
         assert result.success is False
         assert result.invalid is True
 
+    def test_006_ip_identifier_with_at_does_not_get_email_reply(self) -> None:
+        from acme2certifier.acme_srv.challenge_business_logic import (
+            ChallengeFactory,
+            ChallengeService,
+        )
+
+        logger = logging.getLogger("test_hardening_email_fallback")
+        repository = MagicMock()
+        repository.find_challenges_by_authorization.return_value = []
+        repository.create_challenge.return_value = "chal1"
+        factory = ChallengeFactory(
+            repository,
+            logger,
+            "http://srv",
+            "/acme/chall/",
+            email_address="ca@example.com",
+        )
+        factory.create_email_reply_challenge = MagicMock(
+            return_value={"type": "email-reply-00", "status": "pending"}
+        )
+        service = ChallengeService(repository, MagicMock(), factory, logger)
+        config = Mock(
+            email_identifier_support=True,
+            email_identifier_rewrite=False,
+            email_address="ca@example.com",
+            tnauthlist_support=True,
+            sectigo_sim=False,
+        )
+        offered = service.get_challenge_set_for_authorization(
+            "authz1",
+            "token",
+            "ip",
+            "::1%<alice@corp.example>",
+            config,
+        )
+        factory.create_email_reply_challenge.assert_not_called()
+        assert [challenge["type"] for challenge in offered] == []
+
+    def test_007_tnauthlist_with_at_gets_tkauth_not_email_reply(self) -> None:
+        from acme2certifier.acme_srv.challenge_business_logic import (
+            ChallengeFactory,
+            ChallengeService,
+        )
+
+        logger = logging.getLogger("test_hardening_email_fallback")
+        repository = MagicMock()
+        repository.find_challenges_by_authorization.return_value = []
+        repository.create_challenge.return_value = "chal1"
+        factory = ChallengeFactory(
+            repository,
+            logger,
+            "http://srv",
+            "/acme/chall/",
+            email_address="ca@example.com",
+        )
+        factory.create_email_reply_challenge = MagicMock()
+        service = ChallengeService(repository, MagicMock(), factory, logger)
+        config = Mock(
+            email_identifier_support=True,
+            email_identifier_rewrite=False,
+            email_address="ca@example.com",
+            tnauthlist_support=True,
+            sectigo_sim=False,
+        )
+        offered = service.get_challenge_set_for_authorization(
+            "authz1",
+            "token",
+            "TNAuthList",
+            "mallory@evil.test",
+            config,
+        )
+        factory.create_email_reply_challenge.assert_not_called()
+        assert [challenge["type"] for challenge in offered] == ["tkauth-01"]
+
 

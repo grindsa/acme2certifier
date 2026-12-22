@@ -1129,6 +1129,7 @@ class MockConfig:
 
     def __init__(self, **kwargs):
         self.email_identifier_support = kwargs.get("email_identifier_support", False)
+        self.email_identifier_rewrite = kwargs.get("email_identifier_rewrite", False)
         self.email_address = kwargs.get("email_address", None)
         self.tnauthlist_support = kwargs.get("tnauthlist_support", False)
         self.sectigo_sim = kwargs.get("sectigo_sim", False)
@@ -1954,6 +1955,77 @@ class TestChallengeService(unittest.TestCase):
                     config=config,
                 )
                 self.assertEqual(result, [])
+
+    def test_087_get_challenge_set_non_email_identifier_with_at(self):
+        """Only email identifiers get an email-reply-00 challenge."""
+        self.repository.find_challenges_by_authorization = Mock(return_value=[])
+        self.factory.create_email_reply_challenge = Mock()
+        self.factory.create_tkauth_challenge = Mock(
+            return_value={"type": "tkauth-01", "status": "pending"}
+        )
+        self.factory.create_standard_challenge_set = Mock(
+            return_value=[{"type": "http-01", "status": "pending"}]
+        )
+
+        config = MockConfig(
+            email_identifier_support=True,
+            email_address="admin@example.com",
+            tnauthlist_support=True,
+        )
+
+        for id_type, id_value, challenge_type in (
+            ("ip", "::1%<user@example.com>, <other@example.com>", "http-01"),
+            ("IP", "::1%<user@example.com>, <other@example.com>", "http-01"),
+            ("dns", "user@example.com", "http-01"),
+            ("TNAuthList", "<user@example.com>, <other@example.com>", "tkauth-01"),
+        ):
+            with self.subTest(id_type=id_type):
+                result = self.service.get_challenge_set_for_authorization(
+                    authorization_name="test-auth",
+                    token="test-token",
+                    id_type=id_type,
+                    id_value=id_value,
+                    config=config,
+                )
+                self.assertEqual(len(result), 1)
+                self.assertEqual(result[0]["type"], challenge_type)
+
+        self.factory.create_email_reply_challenge.assert_not_called()
+
+    def test_088_get_challenge_set_email_identifier_rewrite(self):
+        """dns identifier with @ gets email-reply-00 only when rewrite is on."""
+        self.repository.find_challenges_by_authorization = Mock(return_value=[])
+        self.factory.create_email_reply_challenge = Mock(
+            return_value={"type": "email-reply-00", "status": "pending"}
+        )
+        self.factory.create_standard_challenge_set = Mock(
+            return_value=[{"type": "http-01", "status": "pending"}]
+        )
+
+        config = MockConfig(
+            email_identifier_support=True,
+            email_identifier_rewrite=True,
+            email_address="admin@example.com",
+        )
+
+        for id_type, id_value, challenge_type in (
+            ("dns", "user@example.com", "email-reply-00"),
+            ("Email", "user@example.com", "email-reply-00"),
+            ("dns", "example.com", "http-01"),
+            ("ip", "::1%<user@example.com>, <other@example.com>", "http-01"),
+        ):
+            with self.subTest(id_type=id_type, id_value=id_value):
+                result = self.service.get_challenge_set_for_authorization(
+                    authorization_name="test-auth",
+                    token="test-token",
+                    id_type=id_type,
+                    id_value=id_value,
+                    config=config,
+                )
+                self.assertEqual(len(result), 1)
+                self.assertEqual(result[0]["type"], challenge_type)
+
+        self.assertEqual(self.factory.create_email_reply_challenge.call_count, 2)
 
 
 if __name__ == "__main__":
