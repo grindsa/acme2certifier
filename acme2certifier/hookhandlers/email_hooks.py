@@ -54,11 +54,13 @@ Parameters in the [Hooks] section take precedence over those in [DEFAULT].
 - password: SMTP authentication password (optional)
 - smtp_use_tls: Use implicit TLS (SMTP_SSL; typical for port 465). When unset, defaults by port: True on 465, False on 25/587
 - smtp_use_starttls: Use STARTTLS after EHLO (typical for port 587). When unset, defaults by port: True on 587, False on 25/465
+- email_ssl_verify: Verify certificate and hostname of the SMTP server for implicit TLS and STARTTLS (default: True; only an explicit False disables verification)
 - smtp_debug: Enable smtplib wire-level SMTP debug output (default: False; exposes AUTH on stderr/logs)
 
 """
 
 import smtplib
+import ssl
 import sys
 from typing import List
 
@@ -194,6 +196,13 @@ class Hooks:
             return True
         return starttls_negotiated
 
+    def _ssl_context(self) -> ssl.SSLContext:
+        """Build the SSL context for SMTP_SSL/STARTTLS as ``email_ssl_verify`` says."""
+        if self.email_ssl_verify:
+            return ssl.create_default_context()
+        # Reached only with email_ssl_verify=False (lab relay, untrusted certificate).
+        return ssl._create_unverified_context()  # NOSONAR
+
     def _smtp_client_create(self):
         """Create an SMTP or SMTP_SSL client for the configured security mode."""
         self.logger.debug("Hooks._smtp_client_create()")
@@ -202,7 +211,10 @@ class Hooks:
                 "Hooks._smtp_client_create() - Using SMTP_SSL for implicit TLS"
             )
             return smtplib.SMTP_SSL(
-                self.smtp_server, self.smtp_port, timeout=self.smtp_timeout
+                self.smtp_server,
+                self.smtp_port,
+                timeout=self.smtp_timeout,
+                context=self._ssl_context(),
             )
         self.logger.debug(
             "Hooks._smtp_client_create() - Using SMTP for plain or STARTTLS"
@@ -215,7 +227,7 @@ class Hooks:
         if not (self.smtp_use_starttls and not self.smtp_use_tls):
             return False
         self.logger.debug("Hooks._smtp_enable_starttls() - Enabling STARTTLS")
-        smtp.starttls()
+        smtp.starttls(context=self._ssl_context())
         smtp.ehlo()
         return True
 
@@ -375,6 +387,14 @@ class Hooks:
             self.smtp_use_starttls = False
         self._apply_smtp_port_security_defaults()
         self.smtp_debug = self._get_config_boolean("smtp_debug", False)
+        # Option shared with EmailHandler; anything but a false word keeps it on.
+        ssl_verify = str(self._get_config_value("email_ssl_verify", True)).strip()
+        self.email_ssl_verify = ssl_verify.lower() not in ("false", "0", "no", "off")
+        if not self.email_ssl_verify:
+            self.logger.warning(
+                "TLS certificate verification is disabled "
+                "(email_ssl_verify=False). SMTP traffic is vulnerable to MITM."
+            )
 
         self._setup_email_envelope()
         self.logger.debug("Hooks._load_configuration() ended")
