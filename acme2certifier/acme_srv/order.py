@@ -761,11 +761,11 @@ class Order(object):
         elif "identifiers" in payload:
             data_dic = {"status": 2, "expires": expires, "account": account_name}
             data_dic["name"] = order_name
-            data_dic["identifiers"] = json.dumps(
-                self._identifiers_for_persistence(payload["identifiers"])
-            )
+            # check the same type/value list that is stored
+            identifiers = self._identifiers_for_persistence(payload["identifiers"])
+            data_dic["identifiers"] = json.dumps(identifiers)
             error, detail = self._check_identifiers_validity(
-                payload["identifiers"],
+                identifiers,
                 account_name=account_name,
                 order_name=order_name,
             )
@@ -1376,14 +1376,14 @@ class Order(object):
         return result
 
     def _is_domain_allowed_for_identifier(self, identifier: dict) -> bool:
-        """Check allowlist for DNS identifiers with wildcard fallback handling."""
+        """Check allowlist for DNS identifiers against the identifier value alone."""
+        # Wildcard intent lives in the value itself: a leading "*." (RFC 8555).
+        # Any other member of the identifier is client input and must never widen policy.
         domain_value = identifier["value"]
-        wildcard_requested = bool(identifier.get("wildcard"))
 
         self.logger.debug(
-            "Order._check_single_identifier() - Evaluating allowed_domainlist for value='%s' (wildcard flag: %s)",
+            "Order._check_single_identifier() - Evaluating allowed_domainlist for value='%s'",
             domain_value,
-            wildcard_requested,
         )
 
         domain_allowed = is_domain_whitelisted(
@@ -1397,37 +1397,6 @@ class Order(object):
             domain_value,
             domain_allowed,
         )
-
-        if (
-            not domain_allowed
-            and wildcard_requested
-            and domain_value
-            and not domain_value.startswith("*.")
-        ):
-            wildcard_value = f"*.{domain_value}"
-            self.logger.debug(
-                "Order._check_single_identifier() - Reconstructed wildcard value for allowed_domainlist check: '%s' -> '%s'",
-                domain_value,
-                wildcard_value,
-            )
-            domain_allowed = is_domain_whitelisted(
-                self.logger,
-                wildcard_value,
-                self.config.allowed_domainlist,
-            )
-            self.logger.debug(
-                "Order._check_single_identifier() - allowed_domainlist check result for reconstructed wildcard value='%s': %s",
-                wildcard_value,
-                domain_allowed,
-            )
-        else:
-            self.logger.debug(
-                "Order._check_single_identifier() - Skipping reconstructed wildcard allowed_domainlist check (domain_allowed=%s, wildcard=%s, value_present=%s, value_has_wildcard_prefix=%s)",
-                domain_allowed,
-                wildcard_requested,
-                bool(domain_value),
-                bool(domain_value and domain_value.startswith("*.")),
-            )
 
         return domain_allowed
 

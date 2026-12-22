@@ -2699,39 +2699,9 @@ class TestOrderClass(unittest.TestCase):
     def test_162_check_single_identifier_wildcard_flag_reconstructs_for_domainlist(
         self,
     ):
-        # Covers wildcard-intent fallback for normalized identifiers against wildcard-only policy
+        # A client "wildcard" member must not stretch "*.zone" to the zone apex
         self.order.config.allowed_domainlist = ["*.bar.local"]
         identifier = {"type": "dns", "value": "bar.local", "wildcard": True}
-
-        with patch(
-            "acme2certifier.acme_srv.order.validate_identifier", return_value=True
-        ):
-            with self.assertLogs("test_a2c", level="DEBUG") as log_cm:
-                error, detail = self.order._check_single_identifier(
-                    identifier, ["dns", "ip"]
-                )
-
-        self.assertIsNone(error)
-        self.assertIsNone(detail)
-        self.assertIn(
-            "DEBUG:test_a2c:Order._check_single_identifier() - Evaluating allowed_domainlist for value='bar.local' (wildcard flag: True)",
-            log_cm.output,
-        )
-        self.assertIn(
-            "DEBUG:test_a2c:Order._check_single_identifier() - Reconstructed wildcard value for allowed_domainlist check: 'bar.local' -> '*.bar.local'",
-            log_cm.output,
-        )
-        self.assertIn(
-            "DEBUG:test_a2c:Order._check_single_identifier() - allowed_domainlist check result for reconstructed wildcard value='*.bar.local': True",
-            log_cm.output,
-        )
-
-    def test_163_check_single_identifier_non_wildcard_skips_reconstruct_and_rejects(
-        self,
-    ):
-        # Covers non-wildcard guard: wildcard reconstruction must not broaden policy
-        self.order.config.allowed_domainlist = ["*.bar.local"]
-        identifier = {"type": "dns", "value": "bar.local"}
 
         with patch(
             "acme2certifier.acme_srv.order.validate_identifier", return_value=True
@@ -2744,13 +2714,44 @@ class TestOrderClass(unittest.TestCase):
         self.assertEqual(error, self.order.error_msg_dic["rejectedidentifier"])
         self.assertEqual(detail, "FQDN/SAN bar.local not allowed by configuration")
         self.assertIn(
-            "DEBUG:test_a2c:Order._check_single_identifier() - Evaluating allowed_domainlist for value='bar.local' (wildcard flag: False)",
+            "DEBUG:test_a2c:Order._check_single_identifier() - Evaluating allowed_domainlist for value='bar.local'",
             log_cm.output,
         )
         self.assertIn(
-            "DEBUG:test_a2c:Order._check_single_identifier() - Skipping reconstructed wildcard allowed_domainlist check (domain_allowed=False, wildcard=False, value_present=True, value_has_wildcard_prefix=False)",
+            "DEBUG:test_a2c:Order._check_single_identifier() - allowed_domainlist check result for value='bar.local': False",
             log_cm.output,
         )
+
+    def test_163_check_single_identifier_non_wildcard_skips_reconstruct_and_rejects(
+        self,
+    ):
+        # The bare apex stays excluded; a "*." value still matches the same list
+        self.order.config.allowed_domainlist = ["*.bar.local"]
+
+        with patch(
+            "acme2certifier.acme_srv.order.validate_identifier", return_value=True
+        ):
+            with self.assertLogs("test_a2c", level="DEBUG") as log_cm:
+                error, detail = self.order._check_single_identifier(
+                    {"type": "dns", "value": "bar.local"}, ["dns", "ip"]
+                )
+
+            self.assertEqual(error, self.order.error_msg_dic["rejectedidentifier"])
+            self.assertEqual(detail, "FQDN/SAN bar.local not allowed by configuration")
+            self.assertIn(
+                "DEBUG:test_a2c:Order._check_single_identifier() - Evaluating allowed_domainlist for value='bar.local'",
+                log_cm.output,
+            )
+            self.assertIn(
+                "DEBUG:test_a2c:Order._check_single_identifier() - allowed_domainlist check result for value='bar.local': False",
+                log_cm.output,
+            )
+
+            error, detail = self.order._check_single_identifier(
+                {"type": "dns", "value": "*.bar.local"}, ["dns", "ip"]
+            )
+            self.assertIsNone(error)
+            self.assertIsNone(detail)
 
     def test_164_apply_eab_profile_disabled(self):
         # Covers: logger.critical branch in _apply_eab_profile (line 270)
@@ -3965,7 +3966,7 @@ class TestOrderClass(unittest.TestCase):
         )
 
     def test_237_create_order_persists_type_and_value_only(self):
-        """Stored order identifiers omit client keys; policy still sees them."""
+        """Stored order identifiers omit client keys; policy gets the same list."""
         payload = {
             "identifiers": [
                 {
@@ -4001,8 +4002,7 @@ class TestOrderClass(unittest.TestCase):
             [{"type": "dns", "value": "bar.local"}],
         )
         checked = mock_check.call_args.args[0]
-        self.assertTrue(checked[0]["wildcard"])
-        self.assertEqual(checked[0]["status_id"], 5)
+        self.assertEqual(checked, [{"type": "dns", "value": "bar.local"}])
 
     def test_238_identifier_for_persistence_non_dict(self):
         """Non-dict identifier entries are stored unchanged."""
@@ -4759,6 +4759,63 @@ class TestOrderClass(unittest.TestCase):
                 [{"type": "dns", "value": "mallory@corp.example"}]
             ),
             (None, None),
+        )
+
+    def test_272_create_order_wildcard_member_rejected_by_allowed_domainlist(self):
+        """A client "wildcard" member does not stretch '*.zone' to the zone apex."""
+        self.order.config.allowed_domainlist = ["*.bar.local"]
+        captured = {}
+
+        def _capture(data_dic, _auth_dic, _payload, error):
+            captured["status"] = data_dic["status"]
+            return error
+
+        for identifier in (
+            {"type": "dns", "value": "bar.local"},
+            {"type": "dns", "value": "bar.local", "wildcard": True},
+            {"type": "dns", "value": "bar.local", "wildcard": "x"},
+        ):
+            with patch.object(
+                self.order, "_add_order_and_authorizations", side_effect=_capture
+            ):
+                error, detail, _order_name, _auth_dic, _expires = (
+                    self.order.create_order({"identifiers": [identifier]}, "acct")
+                )
+            self.assertEqual(error, self.order.error_msg_dic["rejectedidentifier"])
+            self.assertEqual(detail, "FQDN/SAN bar.local not allowed by configuration")
+            self.assertEqual(captured["status"], 1)
+
+    def test_273_create_order_wildcard_value_still_allowed_by_domainlist(self):
+        """A genuine '*.zone' identifier still matches a wildcard-only allow-list."""
+        self.order.config.allowed_domainlist = ["*.bar.local"]
+        captured = {}
+
+        def _capture(data_dic, _auth_dic, _payload, error):
+            captured["status"] = data_dic["status"]
+            captured["identifiers"] = data_dic["identifiers"]
+            return error
+
+        with patch.object(
+            self.order, "_add_order_and_authorizations", side_effect=_capture
+        ):
+            error, detail, _order_name, _auth_dic, _expires = self.order.create_order(
+                {
+                    "identifiers": [
+                        {
+                            "type": "dns",
+                            "value": "*.bar.local",
+                            "wildcard": True,
+                        }
+                    ]
+                },
+                "acct",
+            )
+        self.assertIsNone(error)
+        self.assertIsNone(detail)
+        self.assertEqual(captured["status"], 2)
+        self.assertEqual(
+            json.loads(captured["identifiers"]),
+            [{"type": "dns", "value": "*.bar.local"}],
         )
 
 
