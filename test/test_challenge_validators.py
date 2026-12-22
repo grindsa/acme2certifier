@@ -7,6 +7,7 @@ import json
 import unittest
 import sys
 import logging
+import time
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, ".")
@@ -2407,6 +2408,25 @@ abc-DEF_123.xyz==
         logged = str(self.validator.logger.mock_calls)
         self.assertNotIn("token123", logged)
         self.assertNotIn("othertoken", logged)
+
+    def test_094_extract_message_ids_stops_at_angle_bracket(self):
+        """_extract_message_ids yields no id that spans a '<' or whitespace"""
+        self.assertEqual(
+            self.validator._extract_message_ids(
+                "<<challenge@example.com>", "<a@example.com>\r\n <b@example.com> <c d>"
+            ),
+            {"<challenge@example.com>", "<a@example.com>", "<b@example.com>"},
+        )
+
+    def test_095_extract_message_ids_unterminated_is_linear(self):
+        """_extract_message_ids stays linear on headers of '<' with no closing '>'"""
+        started = time.process_time()
+        self.assertEqual(self.validator._extract_message_ids("<" * 200000, ""), set())
+        self.assertEqual(
+            self.validator._extract_message_ids("", "\r\n ".join(["<" * 900] * 200)),
+            set(),
+        )
+        self.assertLess(time.process_time() - started, 2)
 
 
 class TestTkauthChallengeValidator(unittest.TestCase):
