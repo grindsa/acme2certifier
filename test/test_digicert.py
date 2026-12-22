@@ -1207,6 +1207,23 @@ class TestACMEHandler(unittest.TestCase):
         mock_put.assert_not_called()
         self.assertTrue(message)
 
+    @patch("acme2certifier.cahandlers.digicert_ca_handler.CAhandler._api_put")
+    @patch("acme2certifier.cahandlers.digicert_ca_handler.CAhandler._api_get")
+    @patch(
+        "acme2certifier.cahandlers.digicert_ca_handler.cert_raw_equal",
+        return_value=True,
+    )
+    @patch("acme2certifier.cahandlers.digicert_ca_handler.cert_serial_get")
+    def test_067_revoke_held_cert_from_dict(
+        self, mock_serial, mock_equal, mock_get, mock_put
+    ):
+        """revoke reads the held certificate from a DigiCert JSON payload."""
+        mock_serial.return_value = "serial"
+        mock_get.return_value = (200, {"pem": "held"})
+        mock_put.return_value = (204, "content")
+        self.assertEqual((200, None, "content"), self.cahandler.revoke("cert"))
+        mock_equal.assert_called_once_with(self.cahandler.logger, "cert", "held")
+
 
 if __name__ == "__main__":
 

@@ -623,6 +623,14 @@ class TestEABHashicorpVaultHandler(unittest.TestCase):
             )
         self.assertTrue(mock_req.call_args.kwargs["verify"])
 
+    def test_047_kid_secret_get_missing_config_non_strict(self):
+        """_kid_secret_get returns None when Vault is unconfigured and strict is off."""
+        with self.assertLogs("test_a2c", level="WARNING") as lcm:
+            self.assertIsNone(
+                self.eabhandler._kid_secret_get("keyid_00", strict=False)
+            )
+        self.assertTrue(any("MAC key retrieval failed" in line for line in lcm.output))
+
 
 if __name__ == "__main__":
     unittest.main()

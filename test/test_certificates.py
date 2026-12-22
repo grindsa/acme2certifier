@@ -24,6 +24,7 @@ from acme2certifier.acme_srv.helpers.certificates import (
     cert_issuer_get,
     cert_pem2der,
     cert_raw_equal,
+    _cert_der_bytes,
     cert_pubkey_get,
     cert_san_get,
     cert_serial_get,
@@ -1039,3 +1040,25 @@ def test_115_cert_raw_equal_different_certificate(logger: logging.Logger) -> Non
     _other_ca, _other_pem, other_b64, _other_leaf = _ca_and_leaf()
     assert cert_raw_equal(logger, leaf_b64, other_b64) is False
     assert cert_raw_equal(logger, leaf_b64, None) is False
+
+
+def test_116_cert_der_bytes_empty(logger: logging.Logger) -> None:
+    """_cert_der_bytes returns None for a missing certificate."""
+    assert _cert_der_bytes(logger, "") is None
+    assert _cert_der_bytes(logger, None) is None  # type: ignore[arg-type]
+
+
+def test_117_cert_der_bytes_pem2der_fallback(logger: logging.Logger) -> None:
+    """_cert_der_bytes falls back to cert_pem2der when cert_load fails."""
+    _ca_cert, _ca_pem, _leaf_b64, leaf_pem = _ca_and_leaf()
+    with patch(
+        "acme2certifier.acme_srv.helpers.certificates.cert_load",
+        side_effect=ValueError("load failed"),
+    ):
+        der = _cert_der_bytes(logger, leaf_pem)
+    assert der == cert_pem2der(leaf_pem)
+
+
+def test_118_cert_der_bytes_unreadable(logger: logging.Logger) -> None:
+    """_cert_der_bytes returns None when both loaders fail."""
+    assert _cert_der_bytes(logger, "not-a-certificate") is None

@@ -1406,6 +1406,37 @@ class TestACMEHandler(unittest.TestCase):
         self.cahandler._session_load()
         self.assertIsNone(self.cahandler.session)
 
+    @patch("acme2certifier.cahandlers.ejbca_ca_handler.eab_profile_header_info_check")
+    @patch("acme2certifier.cahandlers.ejbca_ca_handler.convert_byte_to_string")
+    @patch("acme2certifier.cahandlers.ejbca_ca_handler.cert_der2pem")
+    @patch("acme2certifier.cahandlers.ejbca_ca_handler.b64_decode")
+    @patch("acme2certifier.cahandlers.ejbca_ca_handler.CAhandler._sign")
+    @patch("acme2certifier.cahandlers.ejbca_ca_handler.CAhandler._status_get")
+    @patch("acme2certifier.cahandlers.ejbca_ca_handler.CAhandler._session_load")
+    def test_092_enroll_reloads_session_when_eab_profiling(
+        self,
+        mock_session,
+        mock_status,
+        mock_sign,
+        mock_decode,
+        mock_d2p,
+        mock_b2s,
+        mock_eab,
+    ):
+        """enroll reloads the session after EAB profiling may replace client certs."""
+        mock_status.return_value = {"status": "ok"}
+        mock_eab.return_value = None
+        mock_sign.return_value = {
+            "certificate": "certificate",
+            "certificate_chain": ["certificate_chain"],
+        }
+        mock_b2s.side_effect = ["foo1", "foo2"]
+        self.cahandler.eab_profiling = True
+        self.assertEqual(
+            (None, "foo1foo2", "certificate", None), self.cahandler.enroll("csr")
+        )
+        mock_session.assert_called_once()
+
 
 if __name__ == "__main__":
 

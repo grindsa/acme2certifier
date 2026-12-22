@@ -5244,6 +5244,76 @@ class TestCertificate(unittest.TestCase):
             ),
         )
 
+    def test_316_backfill_order_cahandler_unregistered_handler(self):
+        """Backfill stops when the former handler is not registered."""
+        registry = MagicMock()
+        registry.multi_handler = True
+        registry.former_name = "gone"
+        registry.default_name = "new"
+        registry.handlers = {"new": {}}
+        self.cert.cahandler_registry = registry
+        self.cert.dbstore.orders_cahandler_backfill.reset_mock()
+        with self.assertLogs("test_a2c", level="ERROR") as lcm:
+            self.cert._backfill_order_cahandler()
+        self.cert.dbstore.orders_cahandler_backfill.assert_not_called()
+        self.assertIn(
+            "ERROR:test_a2c:Cannot backfill orders.cahandler: handler 'gone' is not registered",
+            lcm.output,
+        )
+
+    def test_317_backfill_order_cahandler_db_error(self):
+        """Backfill logs a database error and returns."""
+        registry = MagicMock()
+        registry.multi_handler = True
+        registry.former_name = "old"
+        registry.default_name = "new"
+        registry.handlers = {"old": {}, "new": {}}
+        self.cert.cahandler_registry = registry
+        self.cert.dbstore.orders_cahandler_backfill.side_effect = RuntimeError(
+            "db down"
+        )
+        with self.assertLogs("test_a2c", level="ERROR") as lcm:
+            self.cert._backfill_order_cahandler()
+        self.assertIn(
+            "ERROR:test_a2c:Failed to backfill orders.cahandler: db down",
+            lcm.output,
+        )
+
+    def test_318_cert_bundle_rewrite_eab_lookup_failed(self):
+        """EAB profile lookup failure fails chain rewrite closed."""
+        from acme2certifier.acme_srv.helpers.cahandler_registry import BoundCAHandler
+        from acme2certifier.acme_srv.helpers.eab_profile import EabProfileLookupError
+
+        factory = BoundCAHandler(object, "CAhandler", "default")
+        factory.cert_chain_rewrite = MagicMock()
+        self.cert.eab_profiling = True
+        self.cert.eab_handler_class = MagicMock()
+        with patch.object(
+            self.cert,
+            "_eab_cahandler_profile",
+            side_effect=EabProfileLookupError("kid missing"),
+        ):
+            with self.assertLogs("test_a2c", level="ERROR") as lcm:
+                error, bundle, raw = self.cert._cert_bundle_rewrite(
+                    None, "bundle", "raw", factory, "csr"
+                )
+        self.assertEqual("EAB profile lookup failed", error)
+        self.assertIsNone(bundle)
+        self.assertIsNone(raw)
+        factory.cert_chain_rewrite.assert_not_called()
+        self.assertIn(
+            "ERROR:test_a2c:Certificate chain rewrite failed: kid missing",
+            lcm.output,
+        )
+
+    def test_319_validate_identifiers_against_tnauthlist_dns_only(self):
+        """A tnauthlist order with only DNS identifiers is rejected."""
+        identifier_dic = {"identifiers": '[{"type": "dns", "value": "example.com"}]'}
+        result = self.cert._validate_identifiers_against_tnauthlist(
+            identifier_dic, ["abc"]
+        )
+        self.assertEqual(result, [False])
+
 
 if __name__ == "__main__":
     unittest.main()

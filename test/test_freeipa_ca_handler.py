@@ -976,6 +976,44 @@ class TestCAhandler(unittest.TestCase):
                 self.assertEqual("Certificate revoked successfully", message)
                 self.assertIsNone(detail)
 
+    def test_068_profile_login_extracts_api_version_after_success(self):
+        """A credential change logs in again and refreshes the API version."""
+        session = MagicMock()
+        self.handler.session = session
+        with (
+            patch.object(self.handler, "_login", return_value=None) as mock_login,
+            patch.object(self.handler, "_extract_api_version") as mock_ver,
+        ):
+            error = self.handler._profile_login(
+                ("https://ipa.example.com", "admin", "old-secret")
+            )
+        self.assertIsNone(error)
+        mock_login.assert_called_once()
+        mock_ver.assert_called_once()
+        session.close.assert_called_once()
+
+    def test_069_revoke_returns_profile_login_error(self):
+        """revoke stops when the profile-driven FreeIPA login fails."""
+
+        def _apply_profile(_logger, cahandler, _cert):
+            cahandler.api_user = "tenant"
+            cahandler.api_password = "tenant-password"
+
+        self.handler.eab_profiling = True
+        with (
+            patch(
+                "acme2certifier.cahandlers.freeipa_ca_handler.eab_profile_revocation_check",
+                side_effect=_apply_profile,
+            ),
+            patch.object(
+                self.handler, "_login", return_value={"error": "login failed"}
+            ),
+        ):
+            code, message, detail = self.handler.revoke("cert")
+        self.assertEqual(500, code)
+        self.assertEqual("Login to FreeIPA failed", detail)
+        self.assertTrue(message)
+
 
 if __name__ == "__main__":
     unittest.main()

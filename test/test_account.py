@@ -760,6 +760,42 @@ class TestExternalAccountBinding(unittest.TestCase):
             (200, None, None), self._eab_check(self._eab_binding(mac_key, "HS256"))
         )
 
+    def test_043_check_rejects_non_dict_binding(self):
+        """a binding that is not a flattened JWS object is rejected"""
+        with self.assertLogs("test_a2c", level="WARNING") as log_cm:
+            code, message, detail = self._eab_check("not-a-jws")
+        self.assertEqual(code, 403)
+        self.assertEqual(message, "malformed")
+        self.assertEqual(detail, "Malformed request")
+        self.assertIn(
+            "WARNING:test_a2c:EAB malformed: binding is not a flattened JWS",
+            log_cm.output,
+        )
+        self.assertFalse(self.eabhandler.called)
+
+    def test_044_verify_dummy_verification_exception_is_ignored(self):
+        """dummy verification errors stay generic when the kid has no mac key"""
+        payload = {
+            "externalaccountbinding": {"protected": "eyJraWQiOiAidGVzdF9raWQifQ=="}
+        }
+        self.eabhandler.return_value.__enter__.return_value.mac_key_get.return_value = (
+            None
+        )
+        with patch.object(
+            self.eab, "verify_signature", side_effect=RuntimeError("dummy failed")
+        ):
+            with self.assertLogs("test_a2c", level="ERROR") as log_cm:
+                code, message, detail = self.eab.verify(
+                    payload, {"unauthorized": "unauthorized"}
+                )
+        self.assertEqual(code, 403)
+        self.assertEqual(message, "unauthorized")
+        self.assertEqual(detail, "invalid eab credentials")
+        self.assertIn(
+            "ERROR:test_a2c:EAB kid lookup failed kid=test_kid",
+            log_cm.output,
+        )
+
 
 class TestAccount(unittest.TestCase):
     """test class for Account"""

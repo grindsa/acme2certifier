@@ -4319,6 +4319,77 @@ class TestACMEHandler(unittest.TestCase):
         mock_check.assert_called_once()
         self.assertEqual(issuer, mock_check.call_args[0][1])
 
+    def test_277_serial_lookup_values_strips_leading_zeros(self):
+        """serial lookup also tries the value without leading zeros."""
+        self.assertEqual(
+            ["0ABC", "ABC"],
+            self.cahandler._serial_lookup_values("0abc"),
+        )
+
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._db_close")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._db_open")
+    def test_278_cert_row_get_fetchall_error(self, mock_open, mock_close):
+        """_cert_row_get logs a fetchall failure and returns no match."""
+        self.cahandler.cursor = Mock()
+        self.cahandler.cursor.fetchall.side_effect = Exception("fetch failed")
+        with self.assertLogs("test_a2c", level="ERROR") as lcm:
+            self.assertEqual({}, self.cahandler._cert_row_get("cert", "0ABC"))
+        self.assertIn(
+            "ERROR:test_a2c:Certificate search in database failed: fetch failed",
+            lcm.output,
+        )
+        self.assertTrue(mock_open.called)
+        self.assertTrue(mock_close.called)
+
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._db_close")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._db_open")
+    def test_279_cert_row_get_decode_error(self, mock_open, mock_close):
+        """_cert_row_get logs a decode failure and returns no match."""
+        self.cahandler.cursor = Mock()
+        self.cahandler.cursor.fetchall.return_value = []
+        with patch(
+            "acme2certifier.cahandlers.xca_ca_handler.b64_url_recode",
+            side_effect=Exception("decode failed"),
+        ):
+            with self.assertLogs("test_a2c", level="ERROR") as lcm:
+                self.assertEqual({}, self.cahandler._cert_row_get("cert", "ABC"))
+        self.assertIn(
+            "ERROR:test_a2c:Certificate issuer lookup in database failed: decode failed",
+            lcm.output,
+        )
+        self.assertTrue(mock_open.called)
+        self.assertTrue(mock_close.called)
+
+    def test_280_cert_issuer_get_from_stored_row(self):
+        """_cert_issuer_get returns the issuer of the matching stored certificate."""
+        self.cahandler.xdb_file = self.dir_path + "/ca/acme2certifier.xdb"
+        cert = self.cahandler._cert_search("name", "client")["cert"]
+        from acme2certifier.acme_srv.helper import cert_serial_get
+
+        serial = f"{cert_serial_get(self.cahandler.logger, cert):X}"
+        issuer = self.cahandler._cert_issuer_get(cert, serial)
+        self.assertTrue(issuer)
+        self.assertIsNone(self.cahandler._cert_issuer_get("not-a-cert", serial))
+
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._identifier_check")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.dict_from_row")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._db_close")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._db_open")
+    def test_281_revocation_search_filters_by_ca_id(
+        self, mock_open, mock_close, mock_dicfrow, mock_id_check
+    ):
+        """revocation search can restrict the query to one CA id."""
+        mock_id_check.return_value = True
+        mock_dicfrow.return_value = {"foo": "bar"}
+        self.cahandler.cursor = Mock()
+        self.assertEqual(
+            {"foo": "bar"},
+            self.cahandler._revocation_search("serial", "0ABC", 4),
+        )
+        self.assertEqual(["0ABC", 4], self.cahandler.cursor.execute.call_args[0][1])
+        self.assertTrue(mock_open.called)
+        self.assertTrue(mock_close.called)
+
 
 if __name__ == "__main__":
 

@@ -3405,4 +3405,37 @@ def test_278_request_operation_unfollowed_redirect_is_error(
         ca.shutdown()
 
 
+def test_279_session_redirect_restores_instance_send() -> None:
+    """A Session with an instance send keeps that send after a same-origin redirect."""
+    from http.server import BaseHTTPRequestHandler
+
+    class CA(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/start":
+                self.send_response(302)
+                self.send_header("Location", "/final")
+                self.end_headers()
+                return
+            body = b"ok"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args):
+            return
+
+    ca, ca_url = _serve(CA)
+    session = requests.Session()
+    original_send = session.send
+    session.send = original_send
+    try:
+        response = session.get(f"{ca_url}/start", verify=False, timeout=5)
+        assert response.status_code == 200
+        assert session.send is original_send
+    finally:
+        session.close()
+        ca.shutdown()
+
+
 

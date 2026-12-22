@@ -220,6 +220,26 @@ class TestACMEHandler(unittest.TestCase):
             "ERROR:test_a2c:Failed to load EAB key file: ex_mock_csv", lcm.output
         )
 
+    def test_020_key_file_load_strict_without_key_file(self):
+        """strict key_file_load raises when key_file is not configured."""
+        from acme2certifier.eabhandlers.base import EABStoreError
+
+        with self.assertRaises(EABStoreError):
+            self.eabhandler.key_file_load(strict=True)
+
+    def test_021_mac_key_get_rejects_non_dict_key_file(self):
+        """mac_key_get raises when the key file is not a kid -> mac mapping."""
+        from acme2certifier.eabhandlers.base import EABStoreError, KeyFileEABhandler
+
+        class _ListHandler(KeyFileEABhandler):
+            def key_file_load(self, strict: bool = False):
+                return ["not-a-mapping"]
+
+        handler = _ListHandler(self.logger)
+        handler.key_file = "file"
+        with self.assertRaises(EABStoreError):
+            handler.mac_key_get("kid")
+
 
 if __name__ == "__main__":
 

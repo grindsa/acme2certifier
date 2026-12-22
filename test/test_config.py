@@ -2124,3 +2124,8 @@ def test_250_config_ca_bundle_load_explicit_values_unchanged(
     )
     parser["CAhandler"] = {}
     assert config_ca_bundle_load(logger, parser, current=None) is None
+
+
+def test_251_profile_lookup_without_csr_or_cert(logger: logging.Logger) -> None:
+    """profile_lookup returns None when neither csr nor cert_raw is given."""
+    assert profile_lookup(logger) is None

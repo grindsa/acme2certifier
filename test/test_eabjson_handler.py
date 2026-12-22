@@ -164,6 +164,13 @@ class TestACMEHandler(unittest.TestCase):
             "ERROR:test_a2c:Failed to load EAB key file: ex_json_load", lcm.output
         )
 
+    def test_015_key_file_load_strict_without_key_file(self):
+        """strict key_file_load raises when key_file is not configured."""
+        from acme2certifier.eabhandlers.base import EABStoreError
+
+        with self.assertRaises(EABStoreError):
+            self.eabhandler.key_file_load(strict=True)
+
 
 if __name__ == "__main__":
 

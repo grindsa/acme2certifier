@@ -4631,6 +4631,46 @@ class TestOrderClass(unittest.TestCase):
         self.assertIsNone(error)
         self.assertEqual(updated_dic["profile"], "xca")
 
+    def test_266_config_multi_handler_from_dict(self):
+        """Dict config without getboolean still reads CAhandler.multi_handler."""
+        self.assertTrue(
+            self.order._config_multi_handler(
+                {"CAhandler": {"multi_handler": "true"}}
+            )
+        )
+        self.assertFalse(
+            self.order._config_multi_handler(
+                {"CAhandler": {"multi_handler": False}}
+            )
+        )
+        self.assertTrue(
+            self.order._config_multi_handler({"CAhandler": {"multi_handler": True}})
+        )
+
+        class _BrokenConfig(dict):
+            def __getitem__(self, key):
+                raise RuntimeError("broken")
+
+        self.assertFalse(self.order._config_multi_handler(_BrokenConfig(CAhandler={})))
+
+    def test_267_enroll_certificate_csr_failure_db_error_still_returns_badcsr(
+        self,
+    ) -> None:
+        """A database error while invalidating a refused CSR still returns badCSR."""
+        from acme2certifier.acme_srv.order import OrderDatabaseError
+
+        cert_mock = MagicMock()
+        cert_mock.store_csr.return_value = ""
+        self.order.repository.order_update.side_effect = OrderDatabaseError("fail")
+        with patch("acme2certifier.acme_srv.order.Certificate") as cert_class:
+            cert_class.return_value.__enter__.return_value = cert_mock
+            result = self.order._enroll_certificate_for_order("order1", "csr", None)
+        self.assertEqual(
+            result,
+            (400, self.order.error_msg_dic["badcsr"], "CSR validation failed"),
+        )
+        cert_mock.enroll_and_store.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

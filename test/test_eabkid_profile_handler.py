@@ -655,6 +655,28 @@ class TestACMEHandler(unittest.TestCase):
             with self.assertRaises(EABStoreError):
                 self.eabhandler.keyfile_content_load("{ [ : ", strict=True)
 
+    @patch("builtins.open", mock_open(read_data="{ [ : "), create=True)
+    def test_059_key_file_load_reraises_parse_error(self):
+        """strict key_file_load re-raises a parse error from keyfile_content_load."""
+        from acme2certifier.eabhandlers.base import EABStoreError
+
+        self.eabhandler.key_file = "file"
+        with self.assertLogs("test_a2c", level="INFO"):
+            with self.assertRaises(EABStoreError):
+                self.eabhandler.key_file_load(strict=True)
+
+    def test_060_key_file_load_strict_without_key_file(self):
+        """strict key_file_load raises when key_file is not configured."""
+        from acme2certifier.eabhandlers.base import EABStoreError
+
+        with self.assertLogs("test_a2c", level="ERROR") as lcm:
+            with self.assertRaises(EABStoreError):
+                self.eabhandler.key_file_load(strict=True)
+        self.assertIn(
+            "ERROR:test_a2c:No key_file specified for EAB profile loading.",
+            lcm.output,
+        )
+
 
 if __name__ == "__main__":
 

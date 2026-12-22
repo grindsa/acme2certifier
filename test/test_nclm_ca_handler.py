@@ -1662,6 +1662,108 @@ class TestACMEHandler(unittest.TestCase):
         mock_post.assert_not_called()
         self.assertTrue(message)
 
+    def test_111_tsg_name_aliases_container_name(self):
+        """tsg_name reads the container name."""
+        self.cahandler.container_name = "kid-container"
+        self.assertEqual("kid-container", self.cahandler.tsg_name)
+
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._login")
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.eab_profile_header_info_check")
+    def test_112_profile_relogin_login_failed(self, mock_eab, mock_login):
+        """_csr_check reports a failed NCLM login after a profile credential change."""
+
+        def _apply_profile(_logger, cahandler, _csr, _field):
+            cahandler.api_user = "tenant"
+            cahandler.api_password = "tenant-password"
+            return None
+
+        mock_eab.side_effect = _apply_profile
+        mock_login.return_value = None
+        self.cahandler.api_host = "https://nclm.example"
+        self.cahandler.credential_dic = {
+            "api_user": "admin",
+            "api_password": "admin-password",
+        }
+        self.cahandler.container_info_dic = {"name": "container", "id": "id"}
+        self.cahandler.headers = {"Authorization": "Bearer admin"}
+        self.assertEqual("Login to NCLM failed", self.cahandler._csr_check("csr"))
+
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._container_id_lookup")
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._login")
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.eab_profile_header_info_check")
+    def test_113_profile_relogin_container_lookup_failed(
+        self, mock_eab, mock_login, mock_container
+    ):
+        """_csr_check reports a missing container id after a successful relogin."""
+
+        def _apply_profile(_logger, cahandler, _csr, _field):
+            cahandler.api_user = "tenant"
+            cahandler.api_password = "tenant-password"
+            return None
+
+        def _login():
+            self.cahandler.headers = {"Authorization": "Bearer kid"}
+
+        mock_eab.side_effect = _apply_profile
+        mock_login.side_effect = _login
+        mock_container.return_value = None
+        self.cahandler.api_host = "https://nclm.example"
+        self.cahandler.credential_dic = {
+            "api_user": "admin",
+            "api_password": "admin-password",
+        }
+        self.cahandler.container_info_dic = {"name": "container", "id": "id"}
+        self.cahandler.headers = {"Authorization": "Bearer admin"}
+        self.assertEqual(
+            'ID lookup for container"container" failed.',
+            self.cahandler._csr_check("csr"),
+        )
+
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.eab_profile_header_info_check")
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.b64_url_recode")
+    def test_114_enroll_container_id_missing_after_csr_check(
+        self, mock_recode, mock_eab
+    ):
+        """enroll fails if the container id disappears during the CSR check."""
+
+        def _apply_profile(_logger, cahandler, _csr, _field):
+            cahandler.container_info_dic["id"] = None
+            return None
+
+        mock_recode.return_value = "csr"
+        mock_eab.side_effect = _apply_profile
+        self.cahandler.template_info_dic = {"name": "name", "id": "tid"}
+        self.cahandler.container_info_dic = {"name": "name", "id": "id"}
+        self.assertEqual(
+            (
+                'ID lookup for container"name" failed.',
+                None,
+                None,
+                None,
+            ),
+            self.cahandler.enroll("csr"),
+        )
+
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._profile_relogin")
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.eab_profile_revocation_check")
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.error_dic_get")
+    def test_115_revoke_profile_relogin_failed(self, mock_err, mock_eab, mock_relogin):
+        """revoke returns the profile relogin error."""
+        mock_err.return_value = {
+            "serverinternal": "urn:ietf:params:acme:error:serverInternal"
+        }
+        mock_relogin.return_value = "Login to NCLM failed"
+        self.cahandler.eab_profiling = True
+        self.assertEqual(
+            (
+                500,
+                "urn:ietf:params:acme:error:serverInternal",
+                "Login to NCLM failed",
+            ),
+            self.cahandler.revoke("cert_raw"),
+        )
+        mock_eab.assert_called_once()
+
 
 if __name__ == "__main__":
 

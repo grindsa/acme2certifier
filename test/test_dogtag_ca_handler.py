@@ -1621,6 +1621,36 @@ class TestCAhandler(unittest.TestCase):
         mock_revoke.assert_not_called()
         self.assertTrue(message)
 
+    def test_088_held_cert_matches_encoded_certificate(self):
+        """_held_cert_matches compares the submitted cert with Dogtag Encoded."""
+        with (
+            patch.object(
+                self.cahandler,
+                "_api_get",
+                return_value=(200, {"Encoded": "held"}),
+            ) as mock_get,
+            patch(
+                "acme2certifier.cahandlers.dogtag_ca_handler.cert_raw_equal",
+                return_value=True,
+            ) as mock_equal,
+        ):
+            self.assertTrue(self.cahandler._held_cert_matches("cert", "10"))
+        mock_get.assert_called_once()
+        self.assertTrue(mock_get.call_args[0][0].endswith("0x10"))
+        mock_equal.assert_called_once_with(self.cahandler.logger, "cert", "held")
+
+    def test_089_held_cert_matches_missing_encoded(self):
+        """_held_cert_matches fails closed when Dogtag returns no Encoded cert."""
+        with (
+            patch.object(self.cahandler, "_api_get", return_value=(404, {})),
+            patch(
+                "acme2certifier.cahandlers.dogtag_ca_handler.cert_raw_equal",
+                return_value=False,
+            ) as mock_equal,
+        ):
+            self.assertFalse(self.cahandler._held_cert_matches("cert", "0x10"))
+        mock_equal.assert_called_once_with(self.cahandler.logger, "cert", None)
+
 
 if __name__ == "__main__":
 

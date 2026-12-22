@@ -1917,6 +1917,23 @@ class TestMscepcesCaHandler(unittest.TestCase):
         mock_eab.assert_called_once()
         self.assertTrue(mock_prepare.called)
 
+    @patch(
+        "acme2certifier.cahandlers.mscepces_ca_handler.eab_profile_header_info_check",
+        return_value="EAB profile lookup failed",
+    )
+    def test_100_poll_eab_header_info_error(self, mock_eab):
+        """poll returns the EAB profile error before Kerberos."""
+        self._set_enroll_ready()
+        error, bundle, raw, poll_id, rejected = self.cahandler.poll(
+            "c", "1@@https://ces.example/CES", TEST_CSR_B64
+        )
+        self.assertEqual("EAB profile lookup failed", error)
+        self.assertIsNone(bundle)
+        self.assertIsNone(raw)
+        self.assertEqual("1@@https://ces.example/CES", poll_id)
+        self.assertFalse(rejected)
+        mock_eab.assert_called_once()
+
     def _set_enroll_ready(self):
         """Set minimal fields for enroll/poll gssapi/username paths."""
         self.cahandler.ces_url = "https://ces.example.com/CES"

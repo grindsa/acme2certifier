@@ -1549,6 +1549,38 @@ class TestACMEHandler(unittest.TestCase):
 
         self.assertIsNone(enrollment_certificate_get())
 
+    def test_076_cert_bundle_rewrite_eab_lookup_failed(self):
+        """EAB profile lookup failure fails trigger chain rewrite closed."""
+        from acme2certifier.acme_srv.helpers.cahandler_registry import BoundCAHandler
+        from acme2certifier.acme_srv.helpers.eab_profile import EabProfileLookupError
+
+        ca_handler_module = importlib.import_module(
+            "acme2certifier.share.skeletons.ca_handler.skeleton_ca_handler"
+        )
+        self.trigger.cahandler = BoundCAHandler(
+            ca_handler_module.CAhandler,
+            "CAhandler",
+            "default",
+        )
+        with (
+            patch.object(
+                self.trigger, "_eab_processing_csr", return_value=("csr", "certname")
+            ),
+            patch.object(
+                self.trigger,
+                "_eab_cahandler_profile",
+                side_effect=EabProfileLookupError("kid missing"),
+            ),
+            self.assertLogs("test_a2c", level="ERROR") as lcm,
+        ):
+            error, bundle = self.trigger._cert_bundle_rewrite("bundle", "pem")
+        self.assertEqual("EAB profile lookup failed", error)
+        self.assertIsNone(bundle)
+        self.assertIn(
+            "ERROR:test_a2c:Trigger chain rewrite failed: kid missing",
+            lcm.output,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

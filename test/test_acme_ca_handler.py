@@ -4092,6 +4092,21 @@ class TestACMEHandler(unittest.TestCase):
             "https://acme.example.com/directory", mock_send.call_args[0][0].url
         )
 
+    def test_196_new_order_supports_profile_parameter(self):
+        """new_order with an explicit profile argument is treated as supported."""
+        from acme2certifier.cahandlers.acme_ca_handler import (
+            _new_order_supports_profile,
+        )
+
+        def new_order(csr_pem, profile=None):
+            return csr_pem, profile
+
+        def new_order_kwonly(csr_pem, *, profile=None):
+            return csr_pem, profile
+
+        self.assertTrue(_new_order_supports_profile(new_order))
+        self.assertTrue(_new_order_supports_profile(new_order_kwonly))
+
 
 if __name__ == "__main__":
     unittest.main()

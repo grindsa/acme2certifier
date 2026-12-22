@@ -885,6 +885,29 @@ class TestGoogleCASHandler(unittest.TestCase):
         self.assertTrue(any("not issued by this CA" in line for line in lcm.output))
         self.assertEqual(mock_api.call_count, 1)
 
+    @patch("acme2certifier.cahandlers.google_cas_ca_handler.CAhandler._api_call")
+    @patch("acme2certifier.cahandlers.google_cas_ca_handler.cert_serial_get")
+    @patch(
+        "acme2certifier.cahandlers.google_cas_ca_handler.cert_raw_equal",
+        return_value=True,
+    )
+    def test_048_revoke_fetches_missing_pem(self, mock_equal, mock_serial, mock_api):
+        """revoke loads pemCertificate when the list entry omits it."""
+        self._ready()
+        mock_serial.return_value = "abcd"
+        name = "projects/demo/locations/europe-west1/caPools/demo-pool/certificates/c1"
+        mock_api.side_effect = [
+            {"certificates": [{"name": name}]},
+            {"pemCertificate": "held"},
+            {"name": name, "revocationDetails": {"revocationState": "REVOKED"}},
+        ]
+        code, message, detail = self.cahandler.revoke("certraw")
+        self.assertEqual(code, 200)
+        self.assertIsNone(message)
+        self.assertIsNone(detail)
+        mock_equal.assert_called_once_with(self.cahandler.logger, "certraw", "held")
+        self.assertEqual(mock_api.call_count, 3)
+
 
 class TestGoogleCASHandlerMockServer(unittest.TestCase):
     """smoke tests against the in-repo Private CAS REST mock"""
