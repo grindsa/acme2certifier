@@ -1081,6 +1081,48 @@ class TestChallengeFactory(unittest.TestCase):
         ]
         self.assertEqual(len(update_calls), 0)
 
+    def test_058_create_standard_challenge_set_email_identifier(self):
+        """A mailbox is never given standard host challenges."""
+        from acme2certifier.acme_srv.challenge_business_logic import ChallengeFactory
+
+        factory = ChallengeFactory(
+            repository=self.repository,
+            logger=self.logger,
+            server_name="https://example.com",
+            challenge_path="/acme/chall/",
+            dns_persist_01_support=True,
+            issuer_domain_names=["authority.example"],
+            account_path="/acme/acct/",
+        )
+
+        for id_type in ("email", "Email", "dns"):
+            for is_wildcard in (False, True):
+                with self.subTest(id_type=id_type, is_wildcard=is_wildcard):
+                    challenges = factory.create_standard_challenge_set(
+                        authorization_name="test-auth",
+                        token="test-token",
+                        id_type=id_type,
+                        value="user@mail.example.com",
+                        is_wildcard=is_wildcard,
+                    )
+                    self.assertEqual(challenges, [])
+
+        self.assertFalse(
+            [call for call in self.repository.call_log if call[0] == "create_challenge"]
+        )
+
+    def test_059_create_standard_challenge_set_unknown_identifier_type(self):
+        """Only dns and ip identifiers get standard challenges."""
+        for id_type in ("TNAuthList", "unknown", "", None):
+            with self.subTest(id_type=id_type):
+                challenges = self.factory.create_standard_challenge_set(
+                    authorization_name="test-auth",
+                    token="test-token",
+                    id_type=id_type,
+                    value="example.com",
+                )
+                self.assertEqual(challenges, [])
+
 
 class MockConfig:
     """Mock configuration object for testing"""
@@ -1879,6 +1921,39 @@ class TestChallengeService(unittest.TestCase):
 
             self.assertEqual(len(result), 1)
             self.assertEqual(result[0]["type"], "tkauth-01")
+
+    def test_086_email_identifier_without_address_gets_no_host_challenge(self):
+        """Unconfigured e-mail identifiers stay without host challenges."""
+        from acme2certifier.acme_srv.challenge_business_logic import (
+            ChallengeFactory,
+            ChallengeService,
+        )
+
+        repository = MockChallengeRepository()
+        factory = ChallengeFactory(
+            repository=repository,
+            logger=self.logger,
+            server_name="https://example.com",
+            challenge_path="/acme/chall/",
+        )
+        service = ChallengeService(
+            repository=repository,
+            state_manager=self.state_manager,
+            factory=factory,
+            logger=self.logger,
+        )
+        config = MockConfig(email_identifier_support=False, email_address=None)
+
+        for id_type in ("email", "dns"):
+            with self.subTest(id_type=id_type):
+                result = service.get_challenge_set_for_authorization(
+                    authorization_name="test-auth",
+                    token="test-token",
+                    id_type=id_type,
+                    id_value="user@example.com",
+                    config=config,
+                )
+                self.assertEqual(result, [])
 
 
 if __name__ == "__main__":

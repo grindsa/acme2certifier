@@ -3,6 +3,7 @@
 """Comprehensive unit tests for challenge_validators package"""
 
 # pylint: disable=C0302, C0415, R0904, R0913, R0914, R0915, W0212
+import json
 import unittest
 import sys
 import logging
@@ -1019,6 +1020,29 @@ class TestHttpChallengeValidator(unittest.TestCase):
             errors,
         )
 
+    @patch("acme2certifier.acme_srv.helper.fqdn_resolve")
+    def test_042_perform_validation_rejects_mailbox_dns_identifier(
+        self, mock_fqdn_resolve
+    ):
+        """Rewritten mailboxes stored as dns must not pass http-01."""
+        context = ChallengeContext(
+            challenge_name="test",
+            token="test_token",
+            jwk_thumbprint="test_thumb",
+            authorization_type="dns",
+            authorization_value="user@mail.example.com",
+        )
+
+        result = self.validator.perform_validation(context)
+
+        self.assertFalse(result.success)
+        self.assertTrue(result.invalid)
+        self.assertEqual(
+            result.error_message,
+            '{"status": 400, "type": "urn:ietf:params:acme:error:malformed", "detail": "HTTP-01 identifier is not a DNS name"}',
+        )
+        mock_fqdn_resolve.assert_not_called()
+
 
 class TestDnsChallengeValidator(unittest.TestCase):
     """Test cases for DnsChallengeValidator"""
@@ -1260,6 +1284,69 @@ class TestDnsChallengeValidator(unittest.TestCase):
         self.assertFalse(result.success)
         self.assertTrue(result.invalid)
         self.assertEqual(result.details["found_records"], [])
+
+    @patch("acme2certifier.acme_srv.helper.txt_get")
+    def test_051_perform_validation_unsupported_authorization_type(self, mock_txt_get):
+        """dns-01 rejects identifier types other than dns."""
+        mock_txt_get.return_value = ["expected_hash"]
+
+        for authorization_type, authorization_value in (
+            ("email", "user@mail.example.com"),
+            ("ip", "192.0.2.1"),
+            ("TNAuthList", "foo"),
+        ):
+            with self.subTest(authorization_type=authorization_type):
+                context = ChallengeContext(
+                    challenge_name="test",
+                    token="test_token",
+                    jwk_thumbprint="test_thumb",
+                    authorization_type=authorization_type,
+                    authorization_value=authorization_value,
+                )
+
+                result = self.validator.perform_validation(context)
+
+                self.assertFalse(result.success)
+                self.assertTrue(result.invalid)
+                self.assertEqual(
+                    json.loads(result.error_message),
+                    {
+                        "status": 400,
+                        "type": "urn:ietf:params:acme:error:unsupported",
+                        "detail": (
+                            f"Unsupported authorization type: {authorization_type}"
+                        ),
+                    },
+                )
+                self.assertEqual(result.details, {"type": authorization_type})
+
+        mock_txt_get.assert_not_called()
+
+    @patch("acme2certifier.acme_srv.helper.txt_get")
+    def test_052_perform_validation_rejects_mailbox_dns_identifier(self, mock_txt_get):
+        """dns-01 rejects a rewritten mailbox stored as type dns."""
+        mock_txt_get.return_value = ["expected_hash"]
+        context = ChallengeContext(
+            challenge_name="test",
+            token="test_token",
+            jwk_thumbprint="test_thumb",
+            authorization_type="dns",
+            authorization_value="user@mail.example.com",
+        )
+
+        result = self.validator.perform_validation(context)
+
+        self.assertFalse(result.success)
+        self.assertTrue(result.invalid)
+        self.assertEqual(
+            json.loads(result.error_message),
+            {
+                "status": 400,
+                "type": "urn:ietf:params:acme:error:malformed",
+                "detail": "DNS-01 identifier is not a DNS name",
+            },
+        )
+        mock_txt_get.assert_not_called()
 
 
 class TestTlsAlpnChallengeValidator(unittest.TestCase):
@@ -1778,6 +1865,33 @@ class TestTlsAlpnChallengeValidator(unittest.TestCase):
                 connect_host="192.168.1.1",
                 timeout=10,
             )
+
+    @patch("acme2certifier.acme_srv.helper.fqdn_resolve")
+    def test_068_perform_validation_rejects_mailbox_dns_identifier(
+        self, mock_fqdn_resolve
+    ):
+        """Rewritten mailboxes stored as dns must not pass tls-alpn-01."""
+        context = ChallengeContext(
+            challenge_name="test",
+            token="test_token",
+            jwk_thumbprint="test_thumb",
+            authorization_type="dns",
+            authorization_value="user@mail.example.com",
+        )
+
+        result = self.validator.perform_validation(context)
+
+        self.assertFalse(result.success)
+        self.assertTrue(result.invalid)
+        self.assertEqual(
+            json.loads(result.error_message),
+            {
+                "status": 400,
+                "type": "urn:ietf:params:acme:error:malformed",
+                "detail": "TLS-ALPN-01 identifier is not a DNS name",
+            },
+        )
+        mock_fqdn_resolve.assert_not_called()
 
 
 class TestEmailReplyChallengeValidator(unittest.TestCase):

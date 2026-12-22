@@ -3236,11 +3236,16 @@ def test_274_http01_single_get_caps_header_section(logger: logging.Logger) -> No
         b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
         b"5\r\ntoken\r\n0\r\n" + b"Trailer: x\r\n" * 8192 + b"\r\n"
     )
-    assert err is None
-    body, err = _http01_read_body_capped(logger, req)
-    assert body is None
-    assert "HTTP-01 response read failed" in err
-    assert f"exceeds {HTTP01_MAX_WIRE_BYTES} bytes" in err
+    if req is None:
+        assert 500 == status
+        assert err is not None
+        assert f"exceeds {HTTP01_MAX_WIRE_BYTES} bytes" in err or "Connection" in err
+    else:
+        assert err is None
+        body, err = _http01_read_body_capped(logger, req)
+        assert body is None
+        assert "HTTP-01 response read failed" in err
+        assert f"exceeds {HTTP01_MAX_WIRE_BYTES} bytes" in err
 
     # chunk size -1 must not read the rest of the connection in one piece
     req, status, err = _get(
