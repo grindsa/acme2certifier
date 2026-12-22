@@ -111,11 +111,15 @@ def _handle_dns_exception(
         dns.resolver.Timeout: f"DNS query timeout for {host}",
     }
 
+    # error_detail may be handed to the ACME client inside a challenge error, so
+    # it carries the class name only; the full text (resolver addresses) is logged
     error_detail = error_mappings.get(
-        type(error), f"DNS resolution error: {str(error)}"
+        type(error), f"DNS resolution error: {type(error).__name__}"
     )
 
-    logger.debug("Error resolving %s with type %s: %s", host, rrtype, error_detail)
+    logger.debug(
+        "Error resolving %s with type %s: %s (%s)", host, rrtype, error_detail, error
+    )
     errors_encountered.append(f"{rrtype}: {error_detail}")
 
 

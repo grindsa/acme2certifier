@@ -723,7 +723,7 @@ class TestHttpChallengeValidator(unittest.TestCase):
         self.assertFalse(result.invalid)
         self.assertEqual(
             result.error_message,
-            '{"status": 403, "type": "urn:ietf:params:acme:error:connection", "detail": "HTTP request failed: 500"}',
+            '{"status": 403, "type": "urn:ietf:params:acme:error:incorrectResponse", "detail": "Key authorization not found or incorrect"}',
         )
         self.assertIn("url", result.details)
         self.assertEqual(
@@ -775,7 +775,7 @@ class TestHttpChallengeValidator(unittest.TestCase):
         self.assertTrue(result.invalid)
         self.assertEqual(
             result.error_message,
-            '{"status": 403, "type": "urn:ietf:params:acme:error:incorrectResponse", "detail": "Keyauthorization mismatch"}',
+            '{"status": 403, "type": "urn:ietf:params:acme:error:incorrectResponse", "detail": "Key authorization not found or incorrect"}',
         )
         self.assertEqual(result.details["expected"], "test_token.test_thumb")
         self.assertEqual(result.details["received"], "wrong_response")
@@ -983,6 +983,41 @@ class TestHttpChallengeValidator(unittest.TestCase):
 
         self.assertTrue(result.success)
         self.assertEqual(5, mock_url_get_dns_pinned.call_args.kwargs["max_redirects"])
+
+    @patch("acme2certifier.acme_srv.helper.fqdn_resolve")
+    @patch("acme2certifier.acme_srv.helper.url_get_dns_pinned")
+    def test_041_perform_validation_error_hides_fetch_outcome(
+        self, mock_url_get_dns_pinned, mock_fqdn_resolve
+    ):
+        """Failed fetches share one client-facing error (no status oracle)"""
+        mock_fqdn_resolve.return_value = (["8.8.8.8"], False, None)
+        context = ChallengeContext(
+            challenge_name="test",
+            token="test_token",
+            jwk_thumbprint="test_thumb",
+            authorization_type="dns",
+            authorization_value="example.com",
+        )
+
+        errors = set()
+        for fetch_result in (
+            ("wrong_response", 200, None),
+            ("", 200, None),
+            ("Forbidden", 403, "http://10.0.0.1/admin Forbidden"),
+            ("Not Found", 404, "http://10.0.0.1/admin Not Found"),
+            (None, 500, "Could not fetch URL: http://10.0.0.1/ - Connection error."),
+        ):
+            mock_url_get_dns_pinned.return_value = fetch_result
+            result = self.validator.perform_validation(context)
+            self.assertFalse(result.success)
+            errors.add(result.error_message)
+
+        self.assertEqual(
+            {
+                '{"status": 403, "type": "urn:ietf:params:acme:error:incorrectResponse", "detail": "Key authorization not found or incorrect"}'
+            },
+            errors,
+        )
 
 
 class TestDnsChallengeValidator(unittest.TestCase):
