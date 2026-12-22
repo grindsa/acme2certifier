@@ -837,11 +837,23 @@ def config_ca_bundle_load(
     *,
     section: str = "CAhandler",
 ) -> Any:
-    """Load ``ca_bundle`` as a bool when possible, otherwise as a path string."""
+    """Load ``ca_bundle`` as a bool when possible, otherwise as a path string.
+
+    A blank value is no path and is loaded as ``True`` (system trust store);
+    TLS certificate verification is switched off by an explicit ``False`` only.
+    """
     logger.debug("Helper.config_ca_bundle_load()")
     value = _config_ca_bundle_as_bool_or_path(
         config_dic, section, _config_ca_bundle_raw(config_dic, section, current)
     )
+    if isinstance(value, str) and not value.strip():
+        # requests takes verify="" as falsy, i.e. exactly like verify=False
+        logger.warning(
+            "ca_bundle in [%s] is empty; using the system trust store, TLS "
+            "certificate verification stays enabled.",
+            section,
+        )
+        value = True
     logger.debug("Helper.config_ca_bundle_load() ended with: %s", value)
     return value
 

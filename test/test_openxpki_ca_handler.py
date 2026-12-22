@@ -246,7 +246,7 @@ class TestACMEHandler(unittest.TestCase):
         parser = configparser.ConfigParser()
         parser["CAhandler"] = {"ca_bundle": ""}
         self.cahandler._config_ca_load(parser)
-        self.assertFalse(self.cahandler.ca_bundle)
+        self.assertTrue(self.cahandler.ca_bundle)
         self.assertFalse(self.cahandler.cert_profile_name)
         self.assertEqual(0, self.cahandler.polling_timeout)
 

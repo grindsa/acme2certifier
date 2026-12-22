@@ -596,6 +596,33 @@ class TestEABHashicorpVaultHandler(unittest.TestCase):
             with self.assertRaises(EABStoreError):
                 self.eabhandler.mac_key_get("keyid_00")
 
+    @patch("acme2certifier.eabhandlers.hashicorp_vault_handler.config_proxy_load")
+    @patch("acme2certifier.eabhandlers.hashicorp_vault_handler.load_config")
+    def test_046_config_load_empty_ca_bundle_keeps_verification(
+        self, mock_load_config, mock_proxy
+    ):
+        """Empty EABhandler ca_bundle keeps TLS verification on."""
+        parser = configparser.ConfigParser(interpolation=None)
+        parser.read_string(
+            "[EABhandler]\n"
+            "vault_url: https://vault.example.com:8200\n"
+            "vault_token: token\n"
+            "ca_bundle:\n"
+        )
+        mock_load_config.return_value = parser
+        mock_proxy.return_value = {}
+        with self.assertLogs("test_a2c", level="WARNING"):
+            self.eabhandler._config_load()
+        self.assertTrue(self.eabhandler.ca_bundle)
+        with patch(
+            "acme2certifier.eabhandlers.hashicorp_vault_handler.ca_api_request",
+            return_value=(404, {}),
+        ) as mock_req:
+            self.eabhandler._api_get(
+                "https://vault.example.com:8200/v1/secret/data/kid"
+            )
+        self.assertTrue(mock_req.call_args.kwargs["verify"])
+
 
 if __name__ == "__main__":
     unittest.main()
