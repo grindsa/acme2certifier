@@ -8,7 +8,9 @@ import inspect
 import json
 import os
 from typing import Any, Dict, Optional, Tuple
+from urllib.parse import urlparse
 import requests
+from requests.adapters import HTTPAdapter
 import josepy
 import subprocess
 import time
@@ -41,7 +43,6 @@ from acme2certifier.acme_srv.helper import (
     enrollment_config_log,
     load_config,
     parse_url,
-    url_get,
     sha256_hash,
     txt_get,
     uts_now,
@@ -53,10 +54,54 @@ from acme2certifier.acme_srv.helpers.security_gate import (
     eab_profile_path_under_base,
     eab_profile_warn_if_denied,
 )
-from acme2certifier.acme_srv.helpers.global_variables import CONFIGURATION_ERROR_DETAIL
+from acme2certifier.acme_srv.helpers.global_variables import (
+    CONFIGURATION_ERROR_DETAIL,
+    USER_AGENT,
+)
 
 _ZEROSSL_EAB_URL = "https://api.zerossl.com/acme/eab-credentials-email"
 _ACME_ERR_SERVER_INTERNAL = "urn:ietf:params:acme:error:serverInternal"
+
+
+class AcmeServerAdapter(HTTPAdapter):
+    """Pin a session to the scheme, host, and port of acme_url.
+
+    Directory entries, authorizations, challenges, finalize, certificate, and
+    redirects are chosen by the ACME server. Every request of a bound session,
+    including redirect hops, is refused when it leaves that origin.
+    """
+
+    def __init__(self, acme_url: Optional[str], **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        try:
+            acme_url = requests.Request("GET", acme_url).prepare().url
+        except Exception:
+            acme_url = None
+        self.acme_server = self._server(acme_url)
+
+    @staticmethod
+    def _server(url: Optional[str]) -> Optional[Tuple[str, str, int]]:
+        """Return scheme, host, and port a request to url connects to."""
+        try:
+            url_obj = urlparse(url)
+            scheme = url_obj.scheme.lower()
+            port = url_obj.port or {"http": 80, "https": 443}.get(scheme)
+        except (AttributeError, TypeError, ValueError):
+            return None
+        if not url_obj.hostname or port is None:
+            return None
+        return (scheme, url_obj.hostname, port)
+
+    def send(self, request: Any, *args: Any, **kwargs: Any) -> Any:
+        """Send the request only when it is addressed to the configured ACME server."""
+        server = self._server(request.url)
+        if not server or server != self.acme_server:
+            raise requests.exceptions.RequestException(
+                "Refusing request to "
+                f"{request.url}: not on the ACME server configured in acme_url",
+                request=request,
+            )
+        return super().send(request, *args, **kwargs)
 
 
 def _new_order_supports_profile(new_order: Any) -> bool:
@@ -293,6 +338,57 @@ class CAhandler(object):
         ) = config_enroll_config_log_load(self.logger, config_dic)
 
         self._config_dns_update_script_load(config_dic)
+
+    def _acme_server_bind(
+        self, session: requests.Session, acme_url: Optional[str]
+    ) -> requests.Session:
+        """Limit session to scheme, host, and port of acme_url."""
+        self.logger.debug("CAhandler._acme_server_bind()")
+        adapter = AcmeServerAdapter(acme_url)
+        session.mount("http://", adapter)
+        session.mount("https://", adapter)
+        return session
+
+    def _client_network(
+        self, user_key: josepy.jwk.JWKRSA, **kwargs: Any
+    ) -> client.ClientNetwork:
+        """ClientNetwork which stays on the ACME server for links and redirects."""
+        self.logger.debug("CAhandler._client_network()")
+        net = client.ClientNetwork(user_key, **kwargs)
+        self._acme_server_bind(net.session, self.acme_url)
+        return net
+
+    def _acme_server_get(
+        self, acme_url: str, url: str, timeout: int = 10
+    ) -> Tuple[Optional[str], int, Optional[str]]:
+        """HTTP GET which stays on the ACME server when redirected."""
+        self.logger.debug("CAhandler._acme_server_get(%s)", url)
+        try:
+            with self._acme_server_bind(requests.Session(), acme_url) as session:
+                req = session.get(
+                    url,
+                    timeout=timeout,
+                    headers={
+                        "Connection": "close",
+                        "Accept-Encoding": "gzip",
+                        "User-Agent": USER_AGENT,
+                    },
+                )
+            result = req.text
+            status_code = req.status_code
+            error_msg = None if status_code == 200 else f"{url} {req.reason}"
+        except Exception as err:
+            self.logger.error("Could not fetch URL: %s", err)
+            result = None
+            status_code = 500
+            error_msg = f"Could not fetch URL: {url}"
+
+        self.logger.debug(
+            "CAhandler._acme_server_get() ended with status: %s, error: %s",
+            status_code,
+            error_msg,
+        )
+        return result, status_code, error_msg
 
     def _challenge_filter(
         self, authzr: messages.AuthorizationResource, chall_type: str = "http-01"
@@ -1232,7 +1328,7 @@ class CAhandler(object):
 
             try:
                 user_key = self._user_key_load()
-                net = client.ClientNetwork(user_key, verify_ssl=self.ssl_verify)
+                net = self._client_network(user_key, verify_ssl=self.ssl_verify)
 
                 directory = messages.Directory.from_json(
                     net.get(f'{self.acme_url}{self.path_dic["directory_path"]}').json()
@@ -1276,8 +1372,8 @@ class CAhandler(object):
         """synchronize profiles with CA"""
         self.logger.debug("CAhandler.synchronize_profiles()")
 
-        result, code, error = url_get(
-            self.logger, acme_url + self.path_dic["directory_path"], timeout=5
+        result, code, error = self._acme_server_get(
+            acme_url, acme_url + self.path_dic["directory_path"], timeout=5
         )
         if code == 200:
             json_data = json.loads(result)
@@ -1341,8 +1437,8 @@ class CAhandler(object):
         renewalinfo_enpoint_url = f"{acme_url}/renewal-info"  # default fallback
 
         try:
-            response = url_get(
-                self.logger, f"{acme_url}{self.path_dic['directory_path']}", timeout=10
+            response = self._acme_server_get(
+                acme_url, f"{acme_url}{self.path_dic['directory_path']}", timeout=10
             )
             if (
                 isinstance(response, (list, tuple))
@@ -1390,7 +1486,7 @@ class CAhandler(object):
         renewalinfo_dic = {}
 
         try:
-            ca_renewal_string = url_get(self.logger, url, timeout=10)
+            ca_renewal_string = self._acme_server_get(acme_url, url, timeout=10)
             if (
                 isinstance(ca_renewal_string, (list, tuple))
                 and len(ca_renewal_string) >= 2
@@ -1404,7 +1500,7 @@ class CAhandler(object):
                     rcode = 500
             else:
                 self.logger.error(
-                    "Unexpected response from url_get: %s", ca_renewal_string
+                    "Unexpected response from _acme_server_get: %s", ca_renewal_string
                 )
         except Exception as err:
             self.logger.error("Error during renewalinfo lookup: %s", err)
@@ -1459,7 +1555,7 @@ class CAhandler(object):
         self, user_key: josepy.jwk.JWKRSA, cert: str
     ) -> Tuple[int, Optional[str], Optional[str]]:
         """Revoke *cert* with an already loaded upstream account key."""
-        net = client.ClientNetwork(user_key)
+        net = self._client_network(user_key)
         directory = messages.Directory.from_json(
             net.get(f"{self.acme_url}{self.path_dic['directory_path']}").json()
         )

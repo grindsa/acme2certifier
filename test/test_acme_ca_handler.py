@@ -3362,7 +3362,7 @@ class TestACMEHandler(unittest.TestCase):
         self.assertFalse(result)
         self.assertIn("authorization in unexpected state: foobar", " ".join(lcm.output))
 
-    @patch("acme2certifier.cahandlers.acme_ca_handler.url_get")
+    @patch("acme2certifier.cahandlers.acme_ca_handler.CAhandler._acme_server_get")
     def test_151__synchronize_profiles_success(self, mock_url_get):
         """CAhandler._synchronize_profiles() - success path"""
         from acme2certifier.cahandlers.acme_ca_handler import CAhandler
@@ -3380,7 +3380,7 @@ class TestACMEHandler(unittest.TestCase):
         self.assertIn("profiles", args["value"])
         self.assertIn("synchronized_at", args["value"])
 
-    @patch("acme2certifier.cahandlers.acme_ca_handler.url_get")
+    @patch("acme2certifier.cahandlers.acme_ca_handler.CAhandler._acme_server_get")
     def test_152__synchronize_profiles_error(self, mock_url_get):
         """CAhandler._synchronize_profiles() - error path"""
         from acme2certifier.cahandlers.acme_ca_handler import CAhandler
@@ -3437,7 +3437,7 @@ class TestACMEHandler(unittest.TestCase):
         self.assertEqual(profiles, {"foo": "bar"})
         self.assertFalse(mock_thread.return_value.start.called)
 
-    @patch("acme2certifier.cahandlers.acme_ca_handler.url_get")
+    @patch("acme2certifier.cahandlers.acme_ca_handler.CAhandler._acme_server_get")
     def test_156__get_renewalinfo_endpoint_url_success(self, mock_url_get):
         """CAhandler._get_renewalinfo_endpoint_url() - directory has renewalInfo"""
         cah = self.cahandler
@@ -3446,7 +3446,7 @@ class TestACMEHandler(unittest.TestCase):
         url = cah._get_renewalinfo_endpoint_url("http://acme")
         self.assertEqual(url, "http://acme/renewal-info")
 
-    @patch("acme2certifier.cahandlers.acme_ca_handler.url_get")
+    @patch("acme2certifier.cahandlers.acme_ca_handler.CAhandler._acme_server_get")
     def test_157__get_renewalinfo_endpoint_url_no_renewalinfo(self, mock_url_get):
         """CAhandler._get_renewalinfo_endpoint_url() - directory missing renewalInfo"""
         cah = self.cahandler
@@ -3455,7 +3455,7 @@ class TestACMEHandler(unittest.TestCase):
         url = cah._get_renewalinfo_endpoint_url("http://acme")
         self.assertEqual(url, "http://acme/renewal-info")
 
-    @patch("acme2certifier.cahandlers.acme_ca_handler.url_get")
+    @patch("acme2certifier.cahandlers.acme_ca_handler.CAhandler._acme_server_get")
     def test_158__get_renewalinfo_endpoint_url_json_error(self, mock_url_get):
         """CAhandler._get_renewalinfo_endpoint_url() - JSON decode error"""
         cah = self.cahandler
@@ -3463,7 +3463,7 @@ class TestACMEHandler(unittest.TestCase):
         url = cah._get_renewalinfo_endpoint_url("http://acme")
         self.assertEqual(url, "http://acme/renewal-info")
 
-    @patch("acme2certifier.cahandlers.acme_ca_handler.url_get")
+    @patch("acme2certifier.cahandlers.acme_ca_handler.CAhandler._acme_server_get")
     def test_159__get_renewalinfo_endpoint_url_fetch_error(self, mock_url_get):
         """CAhandler._get_renewalinfo_endpoint_url() - fetch error"""
         cah = self.cahandler
@@ -3472,7 +3472,7 @@ class TestACMEHandler(unittest.TestCase):
         self.assertEqual(url, "http://acme/renewal-info")
 
     @patch(
-        "acme2certifier.cahandlers.acme_ca_handler.url_get",
+        "acme2certifier.cahandlers.acme_ca_handler.CAhandler._acme_server_get",
         side_effect=Exception("fail"),
     )
     def test_160__get_renewalinfo_endpoint_url_exception(self, mock_url_get):
@@ -3481,7 +3481,7 @@ class TestACMEHandler(unittest.TestCase):
         url = cah._get_renewalinfo_endpoint_url("http://acme")
         self.assertEqual(url, "http://acme/renewal-info")
 
-    @patch("acme2certifier.cahandlers.acme_ca_handler.url_get")
+    @patch("acme2certifier.cahandlers.acme_ca_handler.CAhandler._acme_server_get")
     def test_161_lookup_renewalinfo_success(self, mock_url_get):
         """CAhandler.lookup_renewalinfo() - success"""
         cah = self.cahandler
@@ -3491,7 +3491,7 @@ class TestACMEHandler(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(dic, {"cert": "foo", "csr": "bar"})
 
-    @patch("acme2certifier.cahandlers.acme_ca_handler.url_get")
+    @patch("acme2certifier.cahandlers.acme_ca_handler.CAhandler._acme_server_get")
     def test_162_lookup_renewalinfo_json_error(self, mock_url_get):
         """CAhandler.lookup_renewalinfo() - JSON decode error"""
         cah = self.cahandler
@@ -3500,7 +3500,7 @@ class TestACMEHandler(unittest.TestCase):
         self.assertEqual(code, 500)
         self.assertEqual(dic, {})
 
-    @patch("acme2certifier.cahandlers.acme_ca_handler.url_get")
+    @patch("acme2certifier.cahandlers.acme_ca_handler.CAhandler._acme_server_get")
     def test_163_lookup_renewalinfo_unexpected_response(self, mock_url_get):
         """CAhandler.lookup_renewalinfo() - unexpected response"""
         cah = self.cahandler
@@ -3510,7 +3510,7 @@ class TestACMEHandler(unittest.TestCase):
         self.assertEqual(dic, {})
 
     @patch(
-        "acme2certifier.cahandlers.acme_ca_handler.url_get",
+        "acme2certifier.cahandlers.acme_ca_handler.CAhandler._acme_server_get",
         side_effect=Exception("fail"),
     )
     def test_164_lookup_renewalinfo_exception(self, mock_url_get):
@@ -3845,6 +3845,252 @@ class TestACMEHandler(unittest.TestCase):
             self.cahandler._order_new(acmeclient, "csr_pem")
         self.assertEqual("mock_new", str(err.exception))
         acmeclient.new_order.assert_called_once_with(csr_pem="csr_pem")
+
+    def test_186_client_network(self):
+        """_client_network() ClientNetwork is bound to the acme server"""
+        from acme2certifier.cahandlers.acme_ca_handler import AcmeServerAdapter
+
+        self.cahandler.acme_url = "https://acme.example.com"
+        net = self.cahandler._client_network("key", verify_ssl=False)
+        self.assertEqual("key", net.key)
+        self.assertFalse(net.verify_ssl)
+        for prefix in ("http://", "https://"):
+            self.assertIsInstance(net.session.adapters[prefix], AcmeServerAdapter)
+            self.assertEqual(
+                ("https", "acme.example.com", 443),
+                net.session.adapters[prefix].acme_server,
+            )
+
+    def test_187_acme_server_adapter(self):
+        """AcmeServerAdapter._server() returns scheme, host and port of an url"""
+        from acme2certifier.cahandlers.acme_ca_handler import AcmeServerAdapter
+
+        for url, result in (
+            ("https://acme.example.com/cert/1", ("https", "acme.example.com", 443)),
+            ("https://ACME.example.com:443", ("https", "acme.example.com", 443)),
+            ("HTTP://acme.example.com", ("http", "acme.example.com", 80)),
+            ("https://acme.example.com:8443/", ("https", "acme.example.com", 8443)),
+            ("https://acme.example.com@internal/", ("https", "internal", 443)),
+            ("http://[::1]:9000/directory", ("http", "::1", 9000)),
+            ("https://acme.example.com:port/", None),
+            ("/acme/cert/1", None),
+            ("", None),
+            (None, None),
+        ):
+            self.assertEqual(result, AcmeServerAdapter._server(url), url)
+
+    def test_188_acme_server_adapter_acme_url(self):
+        """AcmeServerAdapter() normalizes acme_url the way requests does for urls"""
+        from acme2certifier.cahandlers.acme_ca_handler import AcmeServerAdapter
+
+        for acme_url, result in (
+            ("https://acme.example.com/v2/DV90", ("https", "acme.example.com", 443)),
+            ("HTTP://ACME.example.com:9000", ("http", "acme.example.com", 9000)),
+            ("https://bücher.example", ("https", "xn--bcher-kva.example", 443)),
+            ("acme.example.com", None),
+            ("", None),
+            (None, None),
+        ):
+            self.assertEqual(result, AcmeServerAdapter(acme_url).acme_server, acme_url)
+
+    @patch("requests.adapters.HTTPAdapter.send")
+    def test_189_client_network_link(self, mock_send):
+        """links of the acme server pointing to another host are refused"""
+        import requests
+
+        response = requests.Response()
+        response.status_code = 200
+        response._content = b"{}"
+        mock_send.return_value = response
+        self.cahandler.acme_url = "https://acme.example.com"
+        net = self.cahandler._client_network("key")
+        net.session.get("https://acme.example.com/directory")
+        self.assertEqual(1, mock_send.call_count)
+        with self.assertRaises(requests.exceptions.RequestException) as err:
+            net.session.post("http://127.0.0.1:9100/admin/reload", data="data")
+        self.assertIn(
+            "Refusing request to http://127.0.0.1:9100/admin/reload",
+            str(err.exception),
+        )
+        self.assertEqual(1, mock_send.call_count)
+        for url in (
+            "http://acme.example.com/directory",
+            "https://acme.example.com:8443/directory",
+            "https://acme.example.com@127.0.0.1/directory",
+            "https://acme.example.com.evil.example/directory",
+        ):
+            with self.assertRaises(requests.exceptions.RequestException):
+                net.session.get(url)
+        self.assertEqual(1, mock_send.call_count)
+        net.session.get("https://ACME.example.com:443/directory")
+        self.assertEqual(2, mock_send.call_count)
+        self.cahandler.acme_url = None
+        net = self.cahandler._client_network("key")
+        with self.assertRaises(requests.exceptions.RequestException):
+            net.session.get("https://acme.example.com/directory")
+        self.assertEqual(2, mock_send.call_count)
+
+    def _acme_server_redirect(self, request, **_kwargs):
+        """answer of an acme server which redirects to self.redirect_target"""
+        import requests
+
+        response = requests.Response()
+        response.status_code = 303
+        response.url = request.url
+        response.request = request
+        response._content = b""
+        response.headers["Location"] = self.redirect_target
+        if request.url.endswith("/acme/cert/2"):
+            response.status_code = 200
+            response._content = b'{"foo": "bar"}'
+        return response
+
+    @patch("requests.adapters.HTTPAdapter.send")
+    def test_190_client_network_redirect(self, mock_send):
+        """redirects of the acme server pointing to another host are refused"""
+        import requests
+
+        mock_send.side_effect = self._acme_server_redirect
+        self.cahandler.acme_url = "https://acme.example.com"
+        net = self.cahandler._client_network("key")
+        self.redirect_target = "http://127.0.0.1:9100/admin/export?format=csv"
+        with self.assertRaises(requests.exceptions.RequestException) as err:
+            net.session.post("https://acme.example.com/acme/cert/1", data="data")
+        self.assertIn(
+            "http://127.0.0.1:9100/admin/export?format=csv",
+            str(err.exception),
+        )
+        self.assertEqual(1, mock_send.call_count)
+        self.redirect_target = "/acme/cert/2"
+        response = net.session.post("https://acme.example.com/acme/cert/1", data="data")
+        self.assertEqual(200, response.status_code)
+        self.assertEqual("https://acme.example.com/acme/cert/2", response.url)
+        self.assertEqual(3, mock_send.call_count)
+
+    @patch("acme2certifier.cahandlers.acme_ca_handler.CAhandler._user_key_load")
+    @patch("acme2certifier.cahandlers.acme_ca_handler.CAhandler._client_network")
+    def test_191_enroll_client_network(self, mock_net, mock_key):
+        """enroll() uses _client_network() to reach the acme server"""
+        mock_key.return_value = "key"
+        self.cahandler.acme_url = "https://acme.example.com"
+        self.cahandler.ssl_verify = False
+        mock_net.return_value.get.side_effect = Exception("directory")
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            self.assertEqual(
+                ("directory", None, None, None), self.cahandler.enroll("csr")
+            )
+        self.assertIn("ERROR:test_a2c:Enrollment error: directory", lcm.output)
+        mock_net.assert_called_with("key", verify_ssl=False)
+        mock_net.return_value.get.assert_called_with(
+            "https://acme.example.com/directory"
+        )
+
+    @patch("acme.client.ClientV2")
+    @patch("acme2certifier.cahandlers.acme_ca_handler.CAhandler._client_network")
+    def test_192_revoke_for_account_client_network(self, mock_net, mock_client):
+        """_revoke_for_account() uses _client_network() to reach the acme server"""
+        self.cahandler.acme_url = "https://acme.example.com"
+        mock_net.return_value.get.side_effect = Exception("directory")
+        with self.assertRaises(Exception) as err:
+            self.cahandler._revoke_for_account("key", "cert")
+        self.assertEqual("directory", str(err.exception))
+        mock_net.assert_called_with("key")
+        mock_net.return_value.get.assert_called_with(
+            "https://acme.example.com/directory"
+        )
+        self.assertFalse(mock_client.called)
+
+    @patch("requests.adapters.HTTPAdapter.send")
+    def test_193__acme_server_get(self, mock_send):
+        """_acme_server_get() returns content, status code and error"""
+        import requests
+
+        response = requests.Response()
+        response.status_code = 200
+        response._content = b'{"foo": "bar"}'
+        mock_send.return_value = response
+        self.assertEqual(
+            ('{"foo": "bar"}', 200, None),
+            self.cahandler._acme_server_get(
+                "https://acme.example.com", "https://acme.example.com/directory"
+            ),
+        )
+        request = mock_send.call_args[0][0]
+        self.assertEqual("https://acme.example.com/directory", request.url)
+        self.assertEqual("acme2certifier", request.headers["User-Agent"])
+        self.assertEqual(10, mock_send.call_args[1]["timeout"])
+        response.status_code = 404
+        response.reason = "Not Found"
+        self.assertEqual(
+            ('{"foo": "bar"}', 404, "https://acme.example.com/directory Not Found"),
+            self.cahandler._acme_server_get(
+                "https://acme.example.com", "https://acme.example.com/directory", 5
+            ),
+        )
+        self.assertEqual(5, mock_send.call_args[1]["timeout"])
+
+    @patch("requests.adapters.HTTPAdapter.send")
+    def test_194__acme_server_get_other_host(self, mock_send):
+        """_acme_server_get() refuses links and redirects to another host"""
+        mock_send.side_effect = self._acme_server_redirect
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            self.assertEqual(
+                (None, 500, "Could not fetch URL: http://127.0.0.1:9100/admin/export"),
+                self.cahandler._acme_server_get(
+                    "https://acme.example.com", "http://127.0.0.1:9100/admin/export"
+                ),
+            )
+        self.assertIn(
+            "ERROR:test_a2c:Could not fetch URL: Refusing request to http://127.0.0.1:9100/admin/export: not on the ACME server configured in acme_url",
+            lcm.output,
+        )
+        self.assertFalse(mock_send.called)
+        self.redirect_target = "http://127.0.0.1:9100/admin/export?format=csv"
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            self.assertEqual(
+                (None, 500, "Could not fetch URL: https://acme.example.com/directory"),
+                self.cahandler._acme_server_get(
+                    "https://acme.example.com", "https://acme.example.com/directory"
+                ),
+            )
+        self.assertTrue(
+            any(
+                "http://127.0.0.1:9100/admin/export?format=csv" in line
+                for line in lcm.output
+            )
+        )
+        self.assertEqual(1, mock_send.call_count)
+        self.redirect_target = "/acme/cert/2"
+        self.assertEqual(
+            ('{"foo": "bar"}', 200, None),
+            self.cahandler._acme_server_get(
+                "https://acme.example.com", "https://acme.example.com/directory"
+            ),
+        )
+        self.assertEqual(3, mock_send.call_count)
+
+    @patch("requests.adapters.HTTPAdapter.send")
+    def test_195_lookup_renewalinfo_other_host(self, mock_send):
+        """lookup_renewalinfo() refuses a renewalInfo link to another host"""
+        import requests
+
+        response = requests.Response()
+        response.status_code = 200
+        response._content = b'{"renewalInfo": "http://127.0.0.1:9100/admin/export?x="}'
+        mock_send.return_value = response
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            self.assertEqual(
+                (500, {}),
+                self.cahandler.lookup_renewalinfo("https://acme.example.com", "certid"),
+            )
+        self.assertIn(
+            "ERROR:test_a2c:Could not fetch URL: Refusing request to http://127.0.0.1:9100/admin/export?x=/certid: not on the ACME server configured in acme_url",
+            lcm.output,
+        )
+        self.assertEqual(1, mock_send.call_count)
+        self.assertEqual(
+            "https://acme.example.com/directory", mock_send.call_args[0][0].url
+        )
 
 
 if __name__ == "__main__":
