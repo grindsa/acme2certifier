@@ -256,6 +256,7 @@ def allowed_domainlist_check(
     allowed_domain_list: List[str],
     allow_shortname_from_fqdn: bool = False,
     shortname_denylist: Optional[List[str]] = None,
+    dns_only: bool = False,
 ) -> Optional[str]:
     """check if domain is in allowed domain list"""
     logger.debug(
@@ -266,7 +267,7 @@ def allowed_domainlist_check(
     if not allowed_domain_list:
         return None
 
-    san_list, check_list = sancheck_lists_create(logger, csr)
+    san_list, check_list = sancheck_lists_create(logger, csr, dns_only=dns_only)
     san_list = _san_email_domains_normalize(san_list)
     denylist = shortname_denylist or []
     invalid_domains = [
@@ -295,7 +296,7 @@ def allowed_domainlist_check(
 
 
 def sancheck_lists_create(
-    logger, csr: str, include_cn: bool = True
+    logger, csr: str, include_cn: bool = True, dns_only: bool = False
 ) -> Tuple[List[str], List[str]]:
     """create lists for san check"""
     logger.debug("Helper.sancheck_lists_create()")
@@ -310,7 +311,12 @@ def sancheck_lists_create(
         for san in _san_list:
             try:
                 # SAN list must be modified/filtered)
-                _san_type, san_value = san.lower().split(":")
+                if dns_only:
+                    san_type, san_value = san.lower().split(":", 1)
+                    if san_type == "ip":
+                        continue
+                else:
+                    _san_type, san_value = san.lower().split(":")
                 san_list.append(san_value)
             except Exception:
                 # force check to fail as something went wrong during parsing
@@ -326,7 +332,9 @@ def sancheck_lists_create(
 
         if cn:
             cn = cn.lower()
-            if cn not in san_list:
+            if dns_only and validate_ip(logger, cn):
+                cn = None
+            if cn and cn not in san_list:
                 # append cn to san_list
                 logger.debug("Helper.sancheck_lists_create()): append cn to san_list")
                 san_list.append(cn)

@@ -17,6 +17,7 @@ import pytest
 from acme2certifier.acme_srv.helpers.config import (
     client_parameter_validate,
     config_allowed_domainlist_load,
+    config_cahandler_allowed_domainlist_load,
     config_allowed_iplist_load,
     config_async_mode_load,
     config_check,
@@ -2037,3 +2038,42 @@ def test_244_profile_lookup_cert_raw_recodes(
     search.assert_called_once()
     assert search.call_args[0][0] == "cert_raw"
     assert search.call_args[0][1] == "abc+def/ghi="
+
+
+def test_245_config_cahandler_allowed_domainlist_load_named_section(
+    logger: logging.Logger,
+) -> None:
+    """Named CAhandler section allowed_domainlist is loaded as a JSON list."""
+    config_dic = {"CAhandler:corp-est": {"allowed_domainlist": '["*.corp.example"]'}}
+    assert (None, ["*.corp.example"]) == config_cahandler_allowed_domainlist_load(
+        logger, config_dic, "CAhandler:corp-est"
+    )
+
+
+def test_246_config_cahandler_allowed_domainlist_load_missing(
+    logger: logging.Logger,
+) -> None:
+    """Missing named-section allowed_domainlist yields an empty list."""
+    config_dic = {"CAhandler:corp-est": {}}
+    assert (None, []) == config_cahandler_allowed_domainlist_load(
+        logger, config_dic, "CAhandler:corp-est"
+    )
+    assert (None, []) == config_cahandler_allowed_domainlist_load(
+        logger, {}, "CAhandler:corp-est"
+    )
+
+
+def test_247_config_cahandler_allowed_domainlist_load_invalid(
+    logger: logging.Logger,
+    capture_logs: Callable[..., AbstractContextManager[Any]],
+) -> None:
+    """Unparsable named-section allowed_domainlist fails closed."""
+    config_dic = {"CAhandler:corp-est": {"allowed_domainlist": "not-json"}}
+    with capture_logs("test_a2c", level="ERROR") as lcm:
+        error, values = config_cahandler_allowed_domainlist_load(
+            logger, config_dic, "CAhandler:corp-est"
+        )
+    assert values is None
+    assert error is not None
+    assert "allowed_domainlist" in error
+    assert "Failed to parse allowed_domainlist" in "".join(lcm.output)

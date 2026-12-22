@@ -169,6 +169,7 @@ from .helpers.config import (
     config_allowed_header_values_load,
     config_allowed_templates_load,
     config_allowed_domainlist_load,
+    config_cahandler_allowed_domainlist_load,
     config_allowed_iplist_load,
     config_shortname_denylist_load,
     warn_shortname_without_domainlist,

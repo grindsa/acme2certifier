@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import base64
 import configparser
+import ipaddress
 import json
 import logging
 import os
@@ -2710,4 +2711,261 @@ class TestStoredCahandlerLookup:
             assert cahandler_lookup(logger, cert_raw=cert_raw) == "lab"
             assert cahandler_lookup(logger, csr="csr1") == "lab"
             assert cahandler_lookup(logger, csr="CSR_") is None
+
+
+class _NamedListHandler:
+    """CA handler without its own allowed_domainlist."""
+
+    last_enroll_csr = None
+
+    def __init__(self, debug: bool, logger: logging.Logger) -> None:
+        self.debug = debug
+        self.logger = logger
+
+    def __enter__(self) -> "_NamedListHandler":
+        return self
+
+    def __exit__(self, *args: object) -> bool:
+        return False
+
+    def enroll(self, csr: str):
+        type(self).last_enroll_csr = csr
+        return (None, "cert", "raw", None)
+
+
+class _OwnListHandler(_NamedListHandler):
+    """Handler that already applies allowed_domainlist itself."""
+
+    def __init__(self, debug: bool, logger: logging.Logger) -> None:
+        super().__init__(debug, logger)
+        self.allowed_domainlist = []
+
+
+class TestNamedCahandlerAllowedDomainlist:
+    """Named [CAhandler:<name>] allowed_domainlist is enforced at enrollment."""
+
+    SECTION = "CAhandler:corp-est"
+    ALLOWED = '["*.corp.example"]'
+
+    @pytest.fixture
+    def certificate(self):
+        logging.basicConfig(level=logging.CRITICAL)
+        logger = logging.getLogger("test_hardening_named_domainlist")
+        from acme2certifier.acme_srv.certificate import Certificate
+
+        models_mock = MagicMock()
+        with patch.dict(
+            "sys.modules", {"acme2certifier.acme_srv.db_handler": models_mock}
+        ):
+            cert = Certificate(debug=True, srv_name="http://srv", logger=logger)
+        def _passthrough_rewrite(
+            error, certificate, certificate_raw, handler_factory=None, csr=None
+        ):
+            return error, certificate, certificate_raw
+
+        cert._cert_bundle_rewrite = _passthrough_rewrite
+        _NamedListHandler.last_enroll_csr = None
+        yield cert
+
+    def _config(
+        self,
+        allowed_domainlist: Optional[str] = ALLOWED,
+        section: str = SECTION,
+        extra: Optional[dict] = None,
+    ) -> configparser.ConfigParser:
+        parser = configparser.ConfigParser()
+        if allowed_domainlist is not None:
+            parser[section] = {"allowed_domainlist": allowed_domainlist}
+        else:
+            parser[section] = {}
+        if extra:
+            for name, values in extra.items():
+                parser[name] = values
+        return parser
+
+    def _enroll(self, certificate, csr: str, handler_cls, section: str, name: str):
+        from acme2certifier.acme_srv.helpers.cahandler_registry import BoundCAHandler
+
+        factory = BoundCAHandler(handler_cls, section, name)
+        return certificate._enroll_via_cahandler(factory, name, csr, "order1")
+
+    def test_001_name_outside_list_is_refused(self, certificate) -> None:
+        certificate.config_dic = self._config()
+        csr = _build_csr_b64(
+            cn="www.attacker.example", dns_sans=["www.attacker.example"]
+        )
+        error, cert, raw, poll = self._enroll(
+            certificate, csr, _NamedListHandler, self.SECTION, "corp-est"
+        )
+        assert error == "Either CN or SANs are not allowed by configuration"
+        assert (cert, raw, poll) == (None, None, None)
+        assert _NamedListHandler.last_enroll_csr is None
+
+    def test_002_extra_san_outside_list_is_refused(self, certificate) -> None:
+        certificate.config_dic = self._config()
+        csr = _build_csr_b64(
+            cn="host.corp.example",
+            dns_sans=["host.corp.example", "www.attacker.example"],
+        )
+        error, cert, raw, poll = self._enroll(
+            certificate, csr, _NamedListHandler, self.SECTION, "corp-est"
+        )
+        assert error == "Either CN or SANs are not allowed by configuration"
+        assert (cert, raw, poll) == (None, None, None)
+        assert _NamedListHandler.last_enroll_csr is None
+
+    def test_003_allowed_name_is_enrolled(self, certificate) -> None:
+        certificate.config_dic = self._config()
+        csr = _build_csr_b64(cn="host.corp.example", dns_sans=["host.corp.example"])
+        error, cert, raw, poll = self._enroll(
+            certificate, csr, _NamedListHandler, self.SECTION, "corp-est"
+        )
+        assert (error, cert, raw, poll) == (None, "cert", "raw", None)
+        assert _NamedListHandler.last_enroll_csr == csr
+
+    def test_004_unparsable_list_fails_closed(self, certificate) -> None:
+        certificate.config_dic = self._config(allowed_domainlist="not-json")
+        csr = _build_csr_b64(cn="host.corp.example", dns_sans=["host.corp.example"])
+        error, cert, raw, poll = self._enroll(
+            certificate, csr, _NamedListHandler, self.SECTION, "corp-est"
+        )
+        assert error is not None
+        assert "allowed_domainlist" in error
+        assert (cert, raw, poll) == (None, None, None)
+        assert _NamedListHandler.last_enroll_csr is None
+
+    def test_005_section_without_list_is_enrolled(self, certificate) -> None:
+        certificate.config_dic = self._config(allowed_domainlist=None)
+        csr = _build_csr_b64(
+            cn="www.attacker.example", dns_sans=["www.attacker.example"]
+        )
+        error, cert, raw, poll = self._enroll(
+            certificate, csr, _NamedListHandler, self.SECTION, "corp-est"
+        )
+        assert (error, cert, raw, poll) == (None, "cert", "raw", None)
+        assert _NamedListHandler.last_enroll_csr == csr
+
+    def test_006_handler_owning_list_is_not_checked_twice(self, certificate) -> None:
+        certificate.config_dic = self._config()
+        csr = _build_csr_b64(
+            cn="www.attacker.example", dns_sans=["www.attacker.example"]
+        )
+        error, cert, raw, poll = self._enroll(
+            certificate, csr, _OwnListHandler, self.SECTION, "corp-est"
+        )
+        assert (error, cert, raw, poll) == (None, "cert", "raw", None)
+        assert _OwnListHandler.last_enroll_csr == csr
+
+    def test_007_classical_section_is_left_to_order(self, certificate) -> None:
+        certificate.config_dic = self._config(section="CAhandler")
+        csr = _build_csr_b64(
+            cn="www.attacker.example", dns_sans=["www.attacker.example"]
+        )
+        error, cert, raw, poll = self._enroll(
+            certificate, csr, _NamedListHandler, "CAhandler", "default"
+        )
+        assert (error, cert, raw, poll) == (None, "cert", "raw", None)
+        assert _NamedListHandler.last_enroll_csr == csr
+
+    def test_008_shortname_from_fqdn_is_honored(self, certificate) -> None:
+        certificate.config_dic = self._config(
+            extra={"Order": {"allow_shortname_from_fqdn": "True"}}
+        )
+        csr = _build_csr_b64(cn="host", dns_sans=["host", "host.corp.example"])
+        error, cert, raw, poll = self._enroll(
+            certificate, csr, _NamedListHandler, self.SECTION, "corp-est"
+        )
+        assert (error, cert, raw, poll) == (None, "cert", "raw", None)
+        assert _NamedListHandler.last_enroll_csr == csr
+
+    def test_009_ipv6_san_with_allowed_dns_is_enrolled(self, certificate) -> None:
+        certificate.config_dic = self._config()
+        csr = _build_csr_b64(
+            cn="host.corp.example",
+            dns_sans=["host.corp.example"],
+            extra_sans=[x509.IPAddress(ipaddress.IPv6Address("2001:db8::1"))],
+        )
+        error, cert, raw, poll = self._enroll(
+            certificate, csr, _NamedListHandler, self.SECTION, "corp-est"
+        )
+        assert (error, cert, raw, poll) == (None, "cert", "raw", None)
+        assert _NamedListHandler.last_enroll_csr == csr
+
+    def test_010_ipv4_san_with_allowed_dns_is_enrolled(self, certificate) -> None:
+        certificate.config_dic = self._config()
+        csr = _build_csr_b64(
+            cn="host.corp.example",
+            dns_sans=["host.corp.example"],
+            extra_sans=[x509.IPAddress(ipaddress.IPv4Address("192.0.2.10"))],
+        )
+        error, cert, raw, poll = self._enroll(
+            certificate, csr, _NamedListHandler, self.SECTION, "corp-est"
+        )
+        assert (error, cert, raw, poll) == (None, "cert", "raw", None)
+        assert _NamedListHandler.last_enroll_csr == csr
+
+    def test_011_mock_factory_still_enrolls(self, certificate) -> None:
+        certificate.config_dic = self._config()
+        handler_factory = MagicMock()
+        handler_factory.return_value.__enter__.return_value.enroll.return_value = (
+            None,
+            "cert",
+            "raw",
+            None,
+        )
+        handler_factory.return_value.__exit__.return_value = False
+        csr = _build_csr_b64(
+            cn="www.attacker.example", dns_sans=["www.attacker.example"]
+        )
+        error, cert, raw, poll = certificate._enroll_via_cahandler(
+            handler_factory, "testhandler", csr, "order1"
+        )
+        assert (error, cert, raw, poll) == (None, "cert", "raw", None)
+        enroll = handler_factory.return_value.__enter__.return_value.enroll
+        enroll.assert_called_once_with(csr)
+
+    def test_012_missing_config_dic_loads_config(self, certificate) -> None:
+        certificate.config_dic = None
+        csr = _build_csr_b64(
+            cn="www.attacker.example", dns_sans=["www.attacker.example"]
+        )
+        with patch(
+            "acme2certifier.acme_srv.certificate.load_config",
+            return_value=self._config(),
+        ):
+            error, cert, raw, poll = self._enroll(
+                certificate, csr, _NamedListHandler, self.SECTION, "corp-est"
+            )
+        assert error == "Either CN or SANs are not allowed by configuration"
+        assert (cert, raw, poll) == (None, None, None)
+        assert _NamedListHandler.last_enroll_csr is None
+
+    def test_013_shortname_denylist_parse_error_is_ignored(self, certificate) -> None:
+        certificate.config_dic = self._config(
+            extra={
+                "Order": {
+                    "allow_shortname_from_fqdn": "True",
+                    "shortname_denylist": "not-json",
+                }
+            }
+        )
+        csr = _build_csr_b64(cn="host", dns_sans=["host", "host.corp.example"])
+        error, cert, raw, poll = self._enroll(
+            certificate, csr, _NamedListHandler, self.SECTION, "corp-est"
+        )
+        assert (error, cert, raw, poll) == (None, "cert", "raw", None)
+        assert _NamedListHandler.last_enroll_csr == csr
+
+    def test_014_ip_cn_is_left_to_allowed_iplist(self, certificate) -> None:
+        certificate.config_dic = self._config()
+        csr = _build_csr_b64(
+            cn="192.0.2.10",
+            dns_sans=["host.corp.example"],
+            extra_sans=[x509.IPAddress(ipaddress.IPv4Address("192.0.2.10"))],
+        )
+        error, cert, raw, poll = self._enroll(
+            certificate, csr, _NamedListHandler, self.SECTION, "corp-est"
+        )
+        assert (error, cert, raw, poll) == (None, "cert", "raw", None)
+        assert _NamedListHandler.last_enroll_csr == csr
 

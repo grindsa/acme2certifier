@@ -930,6 +930,20 @@ def config_allowed_domainlist_load(logger: logging.Logger, config_dic: Any):
     return allowed_domainlist
 
 
+def config_cahandler_allowed_domainlist_load(
+    logger: logging.Logger,
+    config_dic: Any,
+    section: str,
+) -> Tuple[Optional[str], Optional[List[str]]]:
+    """Load ``allowed_domainlist`` from one ``[CAhandler:<name>]`` section.
+
+    Returns ``(error, allowed_domainlist)``. A missing option gives ``(None, [])``.
+    A value which is not a JSON list of strings gives an error and ``None``.
+    """
+    logger.debug("Helper.config_cahandler_allowed_domainlist_load(%s)", section)
+    return _config_str_list_load(logger, config_dic, section, "allowed_domainlist")
+
+
 def config_allowed_iplist_load(logger: logging.Logger, config_dic: Any):
     """load parameters"""
     logger.debug("Helper.config_allowed_iplist_load()")

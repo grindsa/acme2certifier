@@ -8,6 +8,7 @@ import time
 from typing import List, Tuple, Dict, Union, Optional, Any, Set
 from dataclasses import dataclass
 from acme2certifier.acme_srv.helper import (
+    allowed_domainlist_check,
     b64_url_recode,
     ca_handler_load,
     cert_aki_get,
@@ -18,7 +19,9 @@ from acme2certifier.acme_srv.helper import (
     cert_bound_names_get,
     cert_serial_get,
     certid_asn1_get,
+    config_cahandler_allowed_domainlist_load,
     config_eab_profile_load,
+    config_shortname_denylist_load,
     cahandler_lookup,
     csr_san_get,
     csr_bound_names_get,
@@ -1368,12 +1371,22 @@ class Certificate(object):
         with span(SPAN_CA_HANDLER_CALL, attributes=ca_attrs) as ca_span:
             try:
                 with handler_factory(self.debug, self.logger) as ca_handler:
-                    (
-                        error,
-                        certificate,
-                        certificate_raw,
-                        poll_identifier,
-                    ) = ca_handler.enroll(csr)
+                    error = self._cahandler_allowed_domainlist_check(
+                        handler_factory, ca_handler, csr
+                    )
+                    if error:
+                        certificate, certificate_raw, poll_identifier = (
+                            None,
+                            None,
+                            None,
+                        )
+                    else:
+                        (
+                            error,
+                            certificate,
+                            certificate_raw,
+                            poll_identifier,
+                        ) = ca_handler.enroll(csr)
                     error, certificate, certificate_raw = self._cert_bundle_rewrite(
                         error, certificate, certificate_raw, handler_factory, csr
                     )
@@ -1402,6 +1415,58 @@ class Certificate(object):
                 },
             )
         return error, certificate, certificate_raw, poll_identifier
+
+    def _cahandler_allowed_domainlist_check(
+        self, handler_factory: BoundCAHandler, ca_handler: Any, csr: str
+    ) -> Optional[str]:
+        """Check the CSR against allowed_domainlist of the bound named CAhandler."""
+        self.logger.debug("Certificate._cahandler_allowed_domainlist_check()")
+        section = getattr(handler_factory, "section", None)
+        # the plain [CAhandler] section is already covered when the order is
+        # created, and a handler instance carrying its own allowed_domainlist
+        # (openssl, entrust) applies the list itself with its own matching rules
+        if (
+            not isinstance(handler_factory, BoundCAHandler)
+            or section == "CAhandler"
+            or hasattr(ca_handler, "allowed_domainlist")
+        ):
+            self.logger.debug(
+                "Certificate._cahandler_allowed_domainlist_check() skipped"
+            )
+            return None
+
+        config_dic = (
+            self.config_dic if self.config_dic is not None else load_config(self.logger)
+        )
+        error, allowed_domainlist = config_cahandler_allowed_domainlist_load(
+            self.logger, config_dic, section
+        )
+        if not error and allowed_domainlist:
+            allow_shortname_from_fqdn = False
+            if config_dic and "Order" in config_dic:
+                allow_shortname_from_fqdn = config_dic.getboolean(
+                    "Order", "allow_shortname_from_fqdn", fallback=False
+                )
+            shortname_denylist = config_shortname_denylist_load(self.logger, config_dic)
+            if not isinstance(shortname_denylist, list):
+                shortname_denylist = []
+            error = allowed_domainlist_check(
+                self.logger,
+                csr,
+                allowed_domainlist,
+                allow_shortname_from_fqdn=allow_shortname_from_fqdn,
+                shortname_denylist=shortname_denylist,
+                dns_only=True,
+            )
+        if error:
+            self.logger.error(
+                "allowed_domainlist check for [%s] failed: %s", section, error
+            )
+
+        self.logger.debug(
+            "Certificate._cahandler_allowed_domainlist_check() ended with %s", error
+        )
+        return error
 
     def _cert_bundle_rewrite(
         self,
