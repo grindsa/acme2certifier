@@ -39,6 +39,7 @@ class TestChallengeConfiguration(unittest.TestCase):
         self.assertFalse(config.sectigo_sim)
         self.assertFalse(config.tnauthlist_support)
         self.assertFalse(config.email_identifier_support)
+        self.assertFalse(config.email_identifier_rewrite)
         self.assertIsNone(config.email_address)
         self.assertFalse(config.forward_address_check)
         self.assertFalse(config.reverse_address_check)
@@ -1626,6 +1627,7 @@ class TestChallenge(unittest.TestCase):
         config_obj = ConfigParser()
         config_obj.add_section("Order")
         config_obj.set("Order", "email_identifier_support", "True")
+        config_obj.set("Order", "email_identifier_rewrite", "True")
         config_obj["DEFAULT"][
             "email_address"
         ] = "test@example.com"  # Use dict-style access for DEFAULT
@@ -1646,6 +1648,7 @@ class TestChallenge(unittest.TestCase):
 
             self.challenge._load_configuration()
             self.assertTrue(self.challenge.config.email_identifier_support)
+            self.assertTrue(self.challenge.config.email_identifier_rewrite)
             self.assertEqual(self.challenge.config.email_address, "test@example.com")
 
     # Test for remaining uncovered lines

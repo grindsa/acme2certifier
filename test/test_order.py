@@ -4338,6 +4338,25 @@ class TestOrderClass(unittest.TestCase):
         self.assertIsNone(error)
         self.assertEqual(updated_dic["profile"], "xca")
 
+    def test_268_ip_identifier_with_zone_id_is_rejected(self):
+        """IPv6 zone ids are not valid ACME IP identifiers."""
+        result = self.order.are_identifiers_allowed(
+            [
+                {
+                    "type": "ip",
+                    "value": "::1%<alice@corp.example>, <bob@partner.example>",
+                }
+            ]
+        )
+        self.assertEqual(
+            result,
+            (
+                self.order.error_msg_dic["rejectedidentifier"],
+                "identifier value ::1%<alice@corp.example>, "
+                "<bob@partner.example> not allowed",
+            ),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
