@@ -8,6 +8,7 @@ import ssl
 import time
 import sys
 import configparser
+import email
 from email.mime.base import MIMEBase
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
@@ -1185,6 +1186,85 @@ class TestEmailHandler(unittest.TestCase):
         )
         self.assertEqual(emails["body"], "bob")
         self.assertEqual(seen, {b"1", b"2"})
+
+    def test_062_email_parse_headers_8bit(self):
+        """_email_parse_headers hands out str values for raw 8-bit headers"""
+        msg = email.message_from_bytes(
+            b"Subject: caf\xe9\r\nFrom: caf\xe9 <sender@example.com>\r\n"
+            b"In-Reply-To: <\xe9@example.com>\r\n\r\nbody\r\n"
+        )
+        parsed = self.email_handler._email_parse_headers(msg)
+        for field in (
+            "subject",
+            "from",
+            "to",
+            "date",
+            "message_id",
+            "in_reply_to",
+            "references",
+        ):
+            self.assertIsInstance(parsed[field], str)
+        self.assertEqual(parsed["subject"], "caf\ufffd")
+        self.assertEqual(parsed["from"], "caf\ufffd <sender@example.com>")
+
+    def test_063_emails_fetch_8bit_subject_does_not_abort_scan(self):
+        """_emails_fetch reaches the email behind one with a raw 8-bit subject"""
+        mail = MagicMock()
+        mail.search.return_value = ("OK", [b"1 2"])
+        raw = {
+            b"1": b"Subject: caf\xe9\r\nFrom: outsider@example.com\r\n\r\nhello\r\n",
+            b"2": b"Subject: ACME: token\r\nFrom: sender@example.com\r\n\r\nreply\r\n",
+        }
+        mail.fetch.side_effect = lambda email_id, _: ("OK", [(None, raw[email_id])])
+
+        def callback(email_data):
+            return email_data if "ACME: token" in email_data["subject"] else None
+
+        emails = self.email_handler._emails_fetch(
+            mail, callback=callback, mark_as_read=True
+        )
+        self.assertEqual(emails["subject"], "ACME: token")
+        self.assertEqual(emails["body"], "reply\r\n")
+        mail.store.assert_called_once_with(b"2", "+FLAGS", "\\Seen")
+
+    def test_064_emails_fetch_continues_after_failing_callback(self):
+        """_emails_fetch skips only the email whose callback raises"""
+        mail = self._mock_mail()
+        self.email_handler._email_parse = Mock(
+            side_effect=[
+                {"subject": "Test 1", "body": "Body"},
+                {"subject": "Test 2", "body": "Body"},
+            ]
+        )
+
+        def callback(email_data):
+            if email_data["subject"] == "Test 1":
+                raise TypeError("callback error")
+            return email_data
+
+        with self.assertLogs(self.logger, level="ERROR") as log:
+            emails = self.email_handler._emails_fetch(
+                mail, callback=callback, mark_as_read=True
+            )
+        self.assertEqual(emails["subject"], "Test 2")
+        self.assertIn(
+            "ERROR:test_a2c:Failed to process email b'1': callback error", log.output
+        )
+
+    def test_065_emails_fetch_continues_after_parse_error(self):
+        """_emails_fetch skips only the email which fails to parse"""
+        mail = self._mock_mail()
+        self.email_handler._email_parse = Mock(
+            side_effect=[ValueError("parse error"), {"subject": "Test", "body": "Body"}]
+        )
+        with self.assertLogs(self.logger, level="ERROR") as log:
+            emails = self.email_handler._emails_fetch(
+                mail, callback=None, mark_as_read=True
+            )
+        self.assertEqual(emails, [{"subject": "Test", "body": "Body"}])
+        self.assertIn(
+            "ERROR:test_a2c:Failed to process email b'1': parse error", log.output
+        )
 
 
 if __name__ == "__main__":

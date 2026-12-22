@@ -290,11 +290,16 @@ or application."""
             if status != "OK":
                 continue
             email_body = msg_data[0][1]
-            email_message = email.message_from_bytes(email_body)
-            parsed_email = self._email_parse(email_message)
+            try:
+                email_message = email.message_from_bytes(email_body)
+                parsed_email = self._email_parse(email_message)
+                result = callback(parsed_email) if callback else None
+            except Exception as err:
+                # one broken or hostile email must not end the scan of the mailbox
+                self.logger.error("Failed to process email %s: %s", email_id, err)
+                continue
 
             if callback:
-                result = callback(parsed_email)
                 if result:
                     self.logger.info("Email passed filter")
                     emails = (
@@ -386,14 +391,15 @@ or application."""
     def _email_parse_headers(self, email_message) -> Dict[str, Any]:
         """Extract standard headers and detect mailing-list headers."""
         self.logger.debug("EmailHandler._email_parse_headers()")
+        # str() is needed: raw 8-bit header values come back as email.header.Header
         parsed = {
-            "subject": email_message.get("Subject", ""),
-            "from": email_message.get("From", ""),
-            "to": email_message.get("To", ""),
-            "date": email_message.get("Date", ""),
-            "message_id": email_message.get("Message-ID", ""),
-            "in_reply_to": email_message.get("In-Reply-To", ""),
-            "references": email_message.get("References", ""),
+            "subject": str(email_message.get("Subject", "")),
+            "from": str(email_message.get("From", "")),
+            "to": str(email_message.get("To", "")),
+            "date": str(email_message.get("Date", "")),
+            "message_id": str(email_message.get("Message-ID", "")),
+            "in_reply_to": str(email_message.get("In-Reply-To", "")),
+            "references": str(email_message.get("References", "")),
             "has_list_headers": False,
             "body": "",
             "html_body": "",
