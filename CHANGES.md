@@ -11,13 +11,23 @@ This is a high-level summary of the most important changes. For a full list of c
 - EAB kid profiles can override `[Renewalinfo]` `renewal_force`, `renewalthreshold_pctg`, `renewal_window_duration`, and `retry_after_timeout` for certificates issued to that account. See [`docs/ari.md`](docs/ari.md).
 - `[Renewalinfo] renewal_force_file` forces ARI renewal when a certificate serial or CN/DNS SAN matches the file. A match overrides an EAB `renewal_force: false`. The file is reread when it changes. See [`docs/ari.md`](docs/ari.md).
 - ML-DSA (FIPS 204 / RFC 9964) account keys (`ML-DSA-44` / `ML-DSA-65` / `ML-DSA-87`, JWK `kty: AKP`) for newAccount and subsequent kid-signed requests when the stack provides them. Pip installs require `jwcrypto>=1.5.9` and `cryptography>=49` ([`pyproject.toml`](pyproject.toml)). Ubuntu 26.04 companion `.deb`s (cryptography 49 + openssl 26.4 + jwcrypto 1.5.9) live in [grindsa/sbom `deb-repo/DEBs/ub26.04/`](https://github.com/grindsa/sbom/tree/main/deb-repo/DEBs/ub26.04) and are installed into a2c container images; EL RPMs are not backported. If the crypto stack lacks AKP/ML-DSA, registration fails with `badPublicKey`. See [`docs/ml-dsa.md`](docs/ml-dsa.md).
+- Optional `[CAhandler] former_handler` in multi-handler mode. Empty `orders.cahandler` values from before multi-handler was enabled are filled with this name. If omitted, `default_handler` is used. Set it when `default_handler` is a different CA from the one that issued the existing certificates. See [`docs/multi_cahandler.md`](docs/multi_cahandler.md).
 
 **Bug Fixes and Improvements**:
 
-- `[Account] ecc_only` now rejects new account keys and key rollovers onto a non-ECC JWK (`kty` other than `EC`) with `badPublicKey`. `newAccount` still returns an existing account. Covered by `quality-error` account checks. See [`docs/acme_srv.md`](docs/acme_srv.md).
-- Legacy stacks without jwcrypto AKP support reject ML-DSA account JWKs with `urn:ietf:params:acme:error:badPublicKey` and a clear detail instead of forwarding the raw jwcrypto `Unknown type "AKP"` error.
 - Account keyChange now updates the stored `alg` together with `jwk`, so rollovers across algorithms (RSA↔EC↔ML-DSA) keep verifying. See [`docs/ml-dsa.md`](docs/ml-dsa.md).
 - Security: the OpenSSL handler's `/trigger` path keeps only the first certificate from the payload. Further PEM certificates in the request are not added to the bundle. Reported by Ahmed Mohamed Sabri ([Amsamms](https://github.com/Amsamms)) in [#432](https://github.com/grindsa/acme2certifier/pull/432).
+- Security: an empty `ca_bundle` now loads as system trust (`True`). TLS verification is switched off only by an explicit `False`.
+- Security: the email hook verifies the SMTP certificate and hostname. The existing `[DEFAULT] email_ssl_verify: False` opts out, same as email-reply-00.
+- Security: ACME JWS POST routes require `Content-Type: application/jose+json` and answer `415` otherwise. `/trigger` and `/housekeeping` stay `application/json`.
+- Security: with `legacy_acme_get` enabled, an unauthenticated GET on a challenge or authorization is read-only. Signed `newOrder` creates the authorizations.
+- Security: finalize rejects CSR extensions and attributes the order did not authorize, including CA / OCSP signing extensions. With `csr_binding_strict: False`, the subject CN must also be an order identifier. Mixed TNAuthList orders bind the remaining dns / ip / email names.
+- Security: CA handler HTTP redirects, and `acme_ca_handler` links, must stay on the requested origin / `acme_url`.
+- `acme_ca_handler` refuses a configured ACME profile when the installed `acme` library cannot send `profile` (stock EL8 / EL9 packages).
+- Security: revocation fails closed when the stored CA handler cannot be read or the configured issuer did not sign the certificate. CA error details stay hidden unless `ca_error_details_forward` is on.
+- XCA refuses enrollment when the requested template cannot be loaded.
+- MS-ICPR refuses named-pipe login when the CA selects SMB1.
+- mscepces polls a pending request only on the CES origin that returned it.
 
 ## Changes in 0.47.3
 
