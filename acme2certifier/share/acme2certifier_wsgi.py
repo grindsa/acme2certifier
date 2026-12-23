@@ -8,6 +8,7 @@ import io
 import re
 import json
 import sys
+from functools import wraps
 from wsgiref.simple_server import make_server, WSGIRequestHandler
 from acme2certifier.acme_srv.account import Account
 from acme2certifier.acme_srv.acmechallenge import Acmechallenge
@@ -28,7 +29,9 @@ from acme2certifier.acme_srv.helper import (
 )
 from acme2certifier.acme_srv.helpers.acme_http_boot import (
     CONTENT_TYPE_JSON,
+    acme_request_content_type_check,
     acme_response_content_type,
+    acme_unsupported_media_type_problem,
     boot_acme_http_stack,
 )
 from acme2certifier.acme_srv.helpers.otel import (
@@ -52,6 +55,7 @@ HTTP_CODE_DIC = {
     405: "Method Not Allowed",
     409: "Conflict",
     413: "Content Too Large",
+    415: "Unsupported Media Type",
     429: "Too Many Requests",
     500: "Internal Server Error",
 }
@@ -94,6 +98,9 @@ WRT_ERROR_MSG = json.dumps(
 ACME_GET_ERROR_MSG = json.dumps(acme_get_method_not_allowed_problem(), indent=2).encode(
     "utf-8"
 )
+UNSUPPORTED_MEDIA_TYPE_MSG = json.dumps(
+    acme_unsupported_media_type_problem(), indent=2
+).encode("utf-8")
 REQUEST_TOO_LARGE_MSG = json.dumps(
     {
         "type": "urn:ietf:params:acme:error:malformed",
@@ -129,6 +136,33 @@ def err_acme_get_not_allowed(start_response):
         http_status_line(405),
         [("Content-Type", CONTENT_TYPE_JSON), ("Allow", "POST")],
     )
+
+
+def err_unsupported_media_type(start_response):
+    """RFC 8555: JWS requests have to use the application/jose+json media type"""
+    start_response(
+        http_status_line(415), [("Content-Type", acme_response_content_type(415))]
+    )
+
+
+def require_jose_json(handler):
+    """reject a POST whose media type is not application/jose+json with 415
+
+    RFC 8555 section 6.2 requires that type for JWS requests. A form on a
+    third-party web page can submit any other type from the browser of whoever
+    opens it, and when address checks stand in for challenge validation the
+    address of that browser would count as proof of control.
+    """
+
+    @wraps(handler)
+    def wrapper(environ, start_response):
+        if environ.get("REQUEST_METHOD") == "POST":
+            if not acme_request_content_type_check(environ.get("CONTENT_TYPE")):
+                err_unsupported_media_type(start_response)
+                return [UNSUPPORTED_MEDIA_TYPE_MSG]
+        return handler(environ, start_response)
+
+    return wrapper
 
 
 def handle_exception(exc_type, exc_value, exc_traceback):
@@ -191,6 +225,7 @@ def _bind_message_request_url(handler, environ) -> None:
     handler.message.request_url = get_url(environ, include_path=True)
 
 
+@require_jose_json
 def acct(environ, start_response):
     """account handling"""
     with Account(DEBUG, get_url(environ), LOGGER, config_dic=CONFIG) as account:
@@ -221,6 +256,7 @@ def acmechallenge_serve(environ, start_response):
         return [key_authorization.encode("utf-8")]
 
 
+@require_jose_json
 def authz(environ, start_response):
     """authorization handling"""
     if "REQUEST_METHOD" in environ and environ["REQUEST_METHOD"] == "POST":
@@ -260,6 +296,7 @@ def authz(environ, start_response):
         return [WRT_ERROR_MSG]
 
 
+@require_jose_json
 def newaccount(environ, start_response):
     """create new account"""
     if environ["REQUEST_METHOD"] == "POST":
@@ -310,6 +347,7 @@ def directory(environ, start_response):
             return [json.dumps(response_dic, indent=2).encode("utf-8")]
 
 
+@require_jose_json
 def cert(environ, start_response):
     """create new account"""
     with Certificate(DEBUG, get_url(environ), LOGGER, config_dic=CONFIG) as certificate:
@@ -352,6 +390,7 @@ def cert(environ, start_response):
             return [WRT_ERROR_MSG]
 
 
+@require_jose_json
 def chall(environ, start_response):
     """create new account"""
     with Challenge(
@@ -428,6 +467,7 @@ def newnonce(environ, start_response):
         ]
 
 
+@require_jose_json
 def neworders(environ, start_response):
     """generate a new order"""
     if environ["REQUEST_METHOD"] == "POST":
@@ -451,6 +491,7 @@ def neworders(environ, start_response):
         return [WRT_ERROR_MSG]
 
 
+@require_jose_json
 def order(environ, start_response):
     """order_handler"""
     if environ["REQUEST_METHOD"] == "POST":
@@ -474,6 +515,7 @@ def order(environ, start_response):
         return [WRT_ERROR_MSG]
 
 
+@require_jose_json
 def renewalinfo(environ, start_response):
     """renewalinfo handler"""
     with Renewalinfo(
@@ -519,6 +561,7 @@ def renewalinfo(environ, start_response):
             return [WRT_ERROR_MSG]
 
 
+@require_jose_json
 def revokecert(environ, start_response):
     """revocation_handler"""
     if environ["REQUEST_METHOD"] == "POST":

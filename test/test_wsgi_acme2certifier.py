@@ -303,6 +303,7 @@ class TestACMEHandler(unittest.TestCase):
         """authz post no content length"""
         environ = {
             "REQUEST_METHOD": "POST",
+            "CONTENT_TYPE": "application/jose+json",
             "REMOTE_ADDR": "REMOTE_ADDR",
             "PATH_INFO": "PATH_INFO",
             "wsgi.input": StringIO("""foo"""),
@@ -321,6 +322,7 @@ class TestACMEHandler(unittest.TestCase):
         environ = {
             "CONTENT_LENGTH": 2,
             "REQUEST_METHOD": "POST",
+            "CONTENT_TYPE": "application/jose+json",
             "REMOTE_ADDR": "REMOTE_ADDR",
             "PATH_INFO": "PATH_INFO",
             "wsgi.input": StringIO("""foo"""),
@@ -339,6 +341,7 @@ class TestACMEHandler(unittest.TestCase):
         environ = {
             "CONTENT_LENGTH": "A",
             "REQUEST_METHOD": "POST",
+            "CONTENT_TYPE": "application/jose+json",
             "REMOTE_ADDR": "REMOTE_ADDR",
             "PATH_INFO": "PATH_INFO",
             "wsgi.input": StringIO("""foo"""),
@@ -505,6 +508,7 @@ class TestACMEHandler(unittest.TestCase):
         """new account - post"""
         environ = {
             "REQUEST_METHOD": "POST",
+            "CONTENT_TYPE": "application/jose+json",
             "REMOTE_ADDR": "REMOTE_ADDR",
             "PATH_INFO": "PATH_INFO",
         }
@@ -654,6 +658,7 @@ class TestACMEHandler(unittest.TestCase):
         """cert POST request"""
         environ = {
             "REQUEST_METHOD": "POST",
+            "CONTENT_TYPE": "application/jose+json",
             "REMOTE_ADDR": "REMOTE_ADDR",
             "PATH_INFO": "PATH_INFO",
         }
@@ -753,6 +758,7 @@ class TestACMEHandler(unittest.TestCase):
         """chall POST request"""
         environ = {
             "REQUEST_METHOD": "POST",
+            "CONTENT_TYPE": "application/jose+json",
             "REMOTE_ADDR": "REMOTE_ADDR",
             "PATH_INFO": "PATH_INFO",
         }
@@ -773,6 +779,7 @@ class TestACMEHandler(unittest.TestCase):
         """order POST request"""
         environ = {
             "REQUEST_METHOD": "POST",
+            "CONTENT_TYPE": "application/jose+json",
             "REMOTE_ADDR": "REMOTE_ADDR",
             "PATH_INFO": "PATH_INFO",
         }
@@ -862,6 +869,7 @@ class TestACMEHandler(unittest.TestCase):
         """order POST request"""
         environ = {
             "REQUEST_METHOD": "POST",
+            "CONTENT_TYPE": "application/jose+json",
             "REMOTE_ADDR": "REMOTE_ADDR",
             "PATH_INFO": "PATH_INFO",
         }
@@ -905,6 +913,7 @@ class TestACMEHandler(unittest.TestCase):
         """order POST request"""
         environ = {
             "REQUEST_METHOD": "POST",
+            "CONTENT_TYPE": "application/jose+json",
             "REMOTE_ADDR": "REMOTE_ADDR",
             "PATH_INFO": "PATH_INFO",
         }
@@ -924,6 +933,7 @@ class TestACMEHandler(unittest.TestCase):
         """order POST request"""
         environ = {
             "REQUEST_METHOD": "POST",
+            "CONTENT_TYPE": "application/jose+json",
             "REMOTE_ADDR": "REMOTE_ADDR",
             "PATH_INFO": "PATH_INFO",
         }
@@ -1314,6 +1324,7 @@ class TestACMEHandler(unittest.TestCase):
         """renewalinfo POST request"""
         environ = {
             "REQUEST_METHOD": "POST",
+            "CONTENT_TYPE": "application/jose+json",
             "REMOTE_ADDR": "REMOTE_ADDR",
             "PATH_INFO": "PATH_INFO",
         }
@@ -1609,6 +1620,7 @@ class TestACMEHandler(unittest.TestCase):
         """renewalinfo POST with ACME problem returns JSON body"""
         environ = {
             "REQUEST_METHOD": "POST",
+            "CONTENT_TYPE": "application/jose+json",
             "REMOTE_ADDR": "REMOTE_ADDR",
             "PATH_INFO": "PATH_INFO",
         }
@@ -1824,6 +1836,7 @@ class TestACMEHandler(unittest.TestCase):
         environ = {
             "CONTENT_LENGTH": str(wsgi_mod.MAX_REQUEST_BODY_SIZE + 1),
             "REQUEST_METHOD": "POST",
+            "CONTENT_TYPE": "application/jose+json",
             "REMOTE_ADDR": "REMOTE_ADDR",
             "PATH_INFO": "PATH_INFO",
             "wsgi.input": wsgi_input,
@@ -1854,6 +1867,87 @@ class TestACMEHandler(unittest.TestCase):
         result = self.acct(environ, Mock())
         self.assertEqual({"key": data}, json.loads(result[0]))
         self.assertLess(len(result[0]), 5000)
+
+    @patch("acme2certifier.share.acme2certifier_wsgi.get_request_body")
+    @patch("acme2certifier.share.acme2certifier_wsgi.get_url")
+    def test_096_jws_post_content_type(self, mock_url, mock_body):
+        """JWS POST with a media type other than application/jose+json gets a 415"""
+        for handler in (
+            self.acct,
+            self.authz,
+            self.newaccount,
+            self.cert,
+            self.chall,
+            self.neworders,
+            self.order,
+            self.renewalinfo,
+            self.revokecert,
+        ):
+            for content_type in (
+                None,
+                "",
+                "text/plain",
+                "application/json",
+                "application/x-www-form-urlencoded",
+                "multipart/form-data; boundary=application/jose+json",
+                "text/plain; charset=application/jose+json",
+            ):
+                with self.subTest(handler=handler.__name__, content_type=content_type):
+                    environ = {
+                        "REQUEST_METHOD": "POST",
+                        "REMOTE_ADDR": "REMOTE_ADDR",
+                        "PATH_INFO": "PATH_INFO",
+                    }
+                    if content_type is not None:
+                        environ["CONTENT_TYPE"] = content_type
+                    start_response = Mock()
+                    result = handler(environ, start_response)
+                    self.assertEqual(415, json.loads(result[0])["status"])
+                    start_response.assert_called_once_with(
+                        "415 Unsupported Media Type",
+                        [("Content-Type", "application/problem+json")],
+                    )
+        self.assertFalse(mock_url.called)
+        self.assertFalse(mock_body.called)
+
+    @patch("acme2certifier.share.acme2certifier_wsgi.get_request_body")
+    @patch("acme2certifier.share.acme2certifier_wsgi.get_url")
+    @patch("acme2certifier.acme_srv.challenge.Challenge.parse")
+    def test_097_jws_post_content_type(self, mock_post, mock_url, mock_body):
+        """JWS POST passes when application/jose+json has parameters or other case"""
+        mock_post.return_value = {"code": 200, "data": "data"}
+        for content_type in (
+            "application/jose+json; charset=utf-8",
+            "Application/JOSE+JSON",
+        ):
+            with self.subTest(content_type=content_type):
+                environ = {
+                    "REQUEST_METHOD": "POST",
+                    "CONTENT_TYPE": content_type,
+                    "REMOTE_ADDR": "REMOTE_ADDR",
+                    "PATH_INFO": "PATH_INFO",
+                }
+                self.assertEqual([b'"data"'], self.chall(environ, Mock()))
+        self.assertEqual(2, mock_post.call_count)
+
+    @patch("acme2certifier.share.acme2certifier_wsgi.get_request_body")
+    @patch("acme2certifier.share.acme2certifier_wsgi.create_header")
+    @patch("acme2certifier.share.acme2certifier_wsgi.get_url")
+    @patch("acme2certifier.acme_srv.trigger.Trigger.parse")
+    def test_098_trigger_content_type(self, mock_post, mock_url, mock_header, mock_body):
+        """trigger POST carries no JWS, so application/json is still accepted"""
+        import acme2certifier.share.acme2certifier_wsgi as wsgi_mod
+
+        wsgi_mod.TRIGGER_ENDPOINT_ENABLED = True
+        environ = {
+            "REQUEST_METHOD": "POST",
+            "CONTENT_TYPE": "application/json",
+            "REMOTE_ADDR": "REMOTE_ADDR",
+            "PATH_INFO": "PATH_INFO",
+        }
+        mock_post.return_value = {"code": 200, "data": "data"}
+        self.assertEqual([b'"data"'], self.trigger(environ, Mock()))
+        self.assertTrue(mock_post.called)
 
 
 if __name__ == "__main__":

@@ -501,6 +501,26 @@ class TestAcmeSrvCoverageEdges(unittest.TestCase):
             _config_ca_bundle_as_bool_or_path(cfg_bool, "CAhandler", "false")
         )
 
+    def test_025_acme_request_content_type_check(self) -> None:
+        """RFC 8555 JWS media type is accepted with parameters and other case"""
+        from acme2certifier.acme_srv.helpers.acme_http_boot import (
+            acme_request_content_type_check,
+            acme_unsupported_media_type_problem,
+        )
+
+        self.assertTrue(acme_request_content_type_check("application/jose+json"))
+        self.assertTrue(
+            acme_request_content_type_check("application/jose+json; charset=utf-8")
+        )
+        self.assertTrue(acme_request_content_type_check("Application/JOSE+JSON"))
+        self.assertFalse(acme_request_content_type_check(None))
+        self.assertFalse(acme_request_content_type_check(""))
+        self.assertFalse(acme_request_content_type_check("text/plain"))
+        self.assertFalse(acme_request_content_type_check("application/json"))
+        problem = acme_unsupported_media_type_problem()
+        self.assertEqual(415, problem["status"])
+        self.assertEqual("urn:ietf:params:acme:error:malformed", problem["type"])
+
 
 if __name__ == "__main__":
     unittest.main()

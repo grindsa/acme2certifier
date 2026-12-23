@@ -2,7 +2,7 @@
 """Shared ACME HTTP adapter bootstrap for Django views and the WSGI app."""
 
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any, Dict, Optional
 
 from acme2certifier.acme_srv import helper as helper_mod
 from acme2certifier.acme_srv import housekeeping as housekeeping_mod
@@ -12,6 +12,7 @@ from acme2certifier.acme_srv.version import __dbversion__, __version__
 
 CONTENT_TYPE_JSON = "application/json"
 CONTENT_TYPE_PROBLEM_JSON = "application/problem+json"
+CONTENT_TYPE_JOSE_JSON = "application/jose+json"
 
 
 def acme_response_content_type(status_code: Optional[Any] = None) -> str:
@@ -23,6 +24,26 @@ def acme_response_content_type(status_code: Optional[Any] = None) -> str:
         except (TypeError, ValueError):
             pass
     return CONTENT_TYPE_JSON
+
+
+def acme_request_content_type_check(content_type: Optional[Any] = None) -> bool:
+    """True if a request carries the media type RFC 8555 section 6.2 demands.
+
+    JWS requests have to arrive as application/jose+json. A browser will not
+    send that type cross-origin without a CORS preflight, whereas every other
+    type, or no type at all, is within reach of an ordinary HTML form.
+    """
+    media_type = str(content_type or "").split(";", 1)[0].strip().lower()
+    return media_type == CONTENT_TYPE_JOSE_JSON
+
+
+def acme_unsupported_media_type_problem() -> Dict[str, Any]:
+    """Problem document returned when a JWS request has the wrong Content-Type."""
+    return {
+        "type": "urn:ietf:params:acme:error:malformed",
+        "detail": f"Unsupported media type. Use {CONTENT_TYPE_JOSE_JSON}.",
+        "status": 415,
+    }
 
 
 @dataclass
