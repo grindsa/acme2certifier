@@ -409,11 +409,16 @@ class DBstore(object):
         # get order instance for DB insert
         if "order" in data_dic:
             data_dic["order"] = self._order_getinstance(data_dic["order"], "name")
+
         # add certificate/CSR
-        obj, _created = Certificate.objects.update_or_create(
-            name=data_dic["name"], defaults=data_dic
-        )
-        obj.save()
+        def _add_certificate():
+            obj, _created = Certificate.objects.update_or_create(
+                name=data_dic["name"], defaults=data_dic
+            )
+            obj.save()
+            return obj
+
+        obj = self._sqlite_immediate_write(_add_certificate)
         self.logger.debug("DBStore.certificate_add() ended with :%s", obj.id)
         return obj.id
 
