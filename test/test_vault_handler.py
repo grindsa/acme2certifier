@@ -798,6 +798,63 @@ class TestCAhandler(unittest.TestCase):
         self.cahandler._api_post.assert_not_called()
         self.assertTrue(message)
 
+    @patch("acme2certifier.cahandlers.vault_ca_handler.eab_profile_header_info_check")
+    def test_037_csr_check_role_name(self, mock_hic):
+        """test _csr_check() with plain vault role names"""
+        mock_hic.return_value = None
+        for role in ("web", "a", "web-server_01", "example.com"):
+            self.cahandler.vault_role = role
+            self.assertFalse(self.cahandler._csr_check("dummy-csr"))
+
+    @patch("acme2certifier.cahandlers.vault_ca_handler.eab_profile_header_info_check")
+    def test_038_csr_check_role_not_a_name(self, mock_hic):
+        """test _csr_check() rejects a vault role which is not a plain name"""
+        mock_hic.return_value = None
+        for role in (
+            "../root/sign-intermediate",
+            "../sign-verbatim/web",
+            "web/../../root/sign-intermediate",
+            "..",
+            ".",
+            "web/",
+            "web?foo=bar",
+            "web#foo",
+            "%2e%2e%2froot%2fsign-intermediate",
+            "web\n",
+            "",
+            None,
+            ["web"],
+        ):
+            self.cahandler.vault_role = role
+            with self.assertLogs("test_a2c", level="INFO") as lcm:
+                self.assertEqual(
+                    "Invalid vault_role", self.cahandler._csr_check("dummy-csr")
+                )
+            self.assertIn(f"ERROR:test_a2c:Invalid vault_role: {role!r}", lcm.output)
+
+    @patch("acme2certifier.cahandlers.vault_ca_handler.CAhandler._api_post")
+    @patch("acme2certifier.cahandlers.vault_ca_handler.eab_profile_header_info_check")
+    def test_039_enroll_role_from_profile_not_a_name(self, mock_hic, mock_api_post):
+        """test enroll() sends nothing to vault if the profile sets a path as role"""
+
+        def _profile_apply(_logger, cahandler, _csr, handler_hifield):
+            setattr(cahandler, handler_hifield, "../root/sign-intermediate")
+
+        mock_hic.side_effect = _profile_apply
+        self.cahandler.vault_url = "url"
+        self.cahandler.vault_path = "path"
+        self.cahandler.vault_role = "role"
+        self.cahandler.vault_token = "token"
+        with self.assertLogs("test_a2c", level="INFO"):
+            error, cert_bundle, cert_raw, poll_identifier = self.cahandler.enroll(
+                "dummy-csr"
+            )
+        self.assertEqual("Invalid vault_role", error)
+        self.assertIsNone(cert_bundle)
+        self.assertIsNone(cert_raw)
+        self.assertIsNone(poll_identifier)
+        self.assertFalse(mock_api_post.called)
+
 
 if __name__ == "__main__":
     unittest.main()

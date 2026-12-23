@@ -6,6 +6,7 @@ from typing import Tuple, Dict, List
 import datetime
 import os
 import json
+import re
 
 # pylint: disable=e0401
 from acme2certifier.acme_srv.helper import (
@@ -34,6 +35,11 @@ from acme2certifier.acme_srv.helper import (
 )
 
 CONTENT_TYPE = "application/json"
+# Grammar of a Vault role name (framework.GenericNameRegex). A client can pick
+# vault_role (ACME profile, header info) and it is put into the request path,
+# so it has to be exactly one path segment: never "/", "?", "#", "%", nor a
+# bare "." or "..", which would lead to a different endpoint of the mount.
+VAULT_ROLE_RE = re.compile(r"\w(?:[\w.-]*\w)?", re.ASCII)
 
 
 class CAhandler(object):
@@ -206,9 +212,20 @@ class CAhandler(object):
         error = eab_profile_header_info_check(
             self.logger, self, csr, self.profile_mapping_field
         )
+        if not error and not self._vault_role_is_safe():
+            self.logger.error(
+                "Invalid %s: %r", self.profile_mapping_field, self.vault_role
+            )
+            error = f"Invalid {self.profile_mapping_field}"
 
         self.logger.debug("CAhandler._csr_check() ended with: %s", error)
         return error
+
+    def _vault_role_is_safe(self) -> bool:
+        """True if vault_role is a plain role name, False if it could be a path."""
+        return isinstance(self.vault_role, str) and bool(
+            VAULT_ROLE_RE.fullmatch(self.vault_role)
+        )
 
     def _enrollment_request_prepare(self, csr: str) -> Tuple[str, str, str]:
         """prepare enrollment request"""

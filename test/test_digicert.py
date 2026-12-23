@@ -1224,6 +1224,61 @@ class TestACMEHandler(unittest.TestCase):
         self.assertEqual((200, None, "content"), self.cahandler.revoke("cert"))
         mock_equal.assert_called_once_with(self.cahandler.logger, "cert", "held")
 
+    @patch(
+        "acme2certifier.cahandlers.digicert_ca_handler.eab_profile_header_info_check"
+    )
+    def test_068_csr_check_cert_type(self, mock_ehichk):
+        """test _csr_check() with product identifiers as cert_type"""
+        mock_ehichk.return_value = None
+        for cert_type in ("ssl_basic", "ssl_securesite_pro", "private_ssl_plus"):
+            self.cahandler.cert_type = cert_type
+            self.assertFalse(self.cahandler._csr_check("csr"))
+
+    @patch(
+        "acme2certifier.cahandlers.digicert_ca_handler.eab_profile_header_info_check"
+    )
+    def test_069_csr_check_cert_type_not_an_identifier(self, mock_ehichk):
+        """test _csr_check() rejects a cert_type which is not a product identifier"""
+        mock_ehichk.return_value = None
+        for cert_type in (
+            "../../user",
+            "ssl_basic/../../../user",
+            "..",
+            "ssl_basic/",
+            "ssl_basic?foo=bar",
+            "%2e%2e%2f%2e%2e%2fuser",
+            "ssl_basic\n",
+            "",
+            None,
+        ):
+            self.cahandler.cert_type = cert_type
+            with self.assertLogs("test_a2c", level="INFO") as lcm:
+                self.assertEqual("Invalid cert_type", self.cahandler._csr_check("csr"))
+            self.assertIn(
+                f"ERROR:test_a2c:Invalid cert_type: {cert_type!r}", lcm.output
+            )
+
+    @patch("acme2certifier.cahandlers.digicert_ca_handler.CAhandler._order_send")
+    @patch(
+        "acme2certifier.cahandlers.digicert_ca_handler.eab_profile_header_info_check"
+    )
+    @patch("acme2certifier.cahandlers.digicert_ca_handler.CAhandler._config_check")
+    def test_070_enroll_cert_type_from_profile_not_an_identifier(
+        self, mock_cfgchk, mock_ehichk, mock_send
+    ):
+        """test enroll() sends nothing to the api if the profile sets a path"""
+
+        def _profile_apply(_logger, cahandler, _csr, handler_hifield):
+            setattr(cahandler, handler_hifield, "../../user")
+
+        mock_cfgchk.return_value = None
+        mock_ehichk.side_effect = _profile_apply
+        with self.assertLogs("test_a2c", level="INFO"):
+            self.assertEqual(
+                ("Invalid cert_type", None, None, None), self.cahandler.enroll("csr")
+            )
+        self.assertFalse(mock_send.called)
+
 
 if __name__ == "__main__":
 
