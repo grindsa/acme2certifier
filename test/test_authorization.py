@@ -348,16 +348,21 @@ class TestAuthorizationRepository(unittest.TestCase):
 
     def test_023_mark_order_as_ready_success(self):
         """Test successful marking of order as ready"""
+        self.mock_dbstore.order_update_if_status.return_value = 1
         self.repository.mark_order_as_ready("test_order")
-        expected_update = {"name": "test_order", "status": "ready"}
-        self.mock_dbstore.order_update.assert_called_once_with(expected_update)
+        self.mock_dbstore.order_update_if_status.assert_called_once_with(
+            "test_order", "ready", "pending"
+        )
+        self.mock_dbstore.order_update.assert_not_called()
         self.mock_logger.debug.assert_called_with(
             "AuthorizationRepository.mark_order_as_ready(%s)", "test_order"
         )
 
     def test_024_mark_order_as_ready_database_error(self):
         """Test marking order as ready with database error"""
-        self.mock_dbstore.order_update.side_effect = Exception("Order ready failed")
+        self.mock_dbstore.order_update_if_status.side_effect = Exception(
+            "Order ready failed"
+        )
         with self.assertRaises(AuthorizationError) as context:
             self.repository.mark_order_as_ready("test_order")
             self.assertIn(
@@ -367,6 +372,18 @@ class TestAuthorizationRepository(unittest.TestCase):
             self.mock_logger.critical.assert_called()
             log_args = self.mock_logger.critical.call_args[0]
             self.assertIn("Database error: failed to mark order", log_args[0])
+
+    def test_025_mark_order_as_ready_skips_non_pending(self):
+        """A finished order is left unchanged"""
+        self.mock_dbstore.order_update_if_status.return_value = 0
+        self.repository.mark_order_as_ready("test_order")
+        self.mock_dbstore.order_update_if_status.assert_called_once_with(
+            "test_order", "ready", "pending"
+        )
+        self.mock_logger.debug.assert_any_call(
+            "AuthorizationRepository.mark_order_as_ready(%s): order is not pending",
+            "test_order",
+        )
 
 
 class TestAuthorizationBusinessLogic(unittest.TestCase):
@@ -737,6 +754,7 @@ class TestChallengeSetManager(unittest.TestCase):
             "example.com",
             False,
             eab_kid=None,
+            read_only=False,
         )
 
     @patch("acme2certifier.acme_srv.authorization.Challenge")
@@ -768,6 +786,40 @@ class TestChallengeSetManager(unittest.TestCase):
             None,
             False,
             eab_kid=None,
+            read_only=False,
+        )
+
+    @patch("acme2certifier.acme_srv.authorization.Challenge")
+    def test_050_get_challenge_set_for_authorization_read_only(
+        self, mock_challenge_class
+    ):
+        """Test challenge set retrieval passes read_only on"""
+        mock_challenge_instance = Mock()
+        mock_challenge_instance.challengeset_get.return_value = []
+        mock_challenge_class.return_value.__enter__.return_value = (
+            mock_challenge_instance
+        )
+
+        result = self.manager.get_challenge_set_for_authorization(
+            authz_name="test_authz",
+            status="pending",
+            token="test_token",
+            is_tnauth=False,
+            expires=1234567890,
+            read_only=True,
+        )
+
+        self.assertEqual(result, [])
+        mock_challenge_instance.challengeset_get.assert_called_once_with(
+            "test_authz",
+            "pending",
+            "test_token",
+            False,
+            None,
+            None,
+            False,
+            eab_kid=None,
+            read_only=True,
         )
 
 
@@ -1091,6 +1143,7 @@ class TestAuthorization(unittest.TestCase):
             None,
             False,
             eab_kid=None,
+            read_only=False,
         )
 
     @patch("acme2certifier.acme_srv.authorization.uts_to_date_utc")
@@ -1658,6 +1711,9 @@ class TestAuthorization(unittest.TestCase):
 
         expected = {"code": 200, "header": {}, "data": auth_data}
         self.assertEqual(result, expected)
+        mock_get_details.assert_called_once_with(
+            "http://example.com/authz/test", read_only=True
+        )
 
     def test_076_handle_get_request_not_found(self):
         """Test GET request handling when authorization not found"""
@@ -3513,6 +3569,111 @@ class TestAuthorization(unittest.TestCase):
             self.authorization.config.prevalidated_emaillist, ["foo@example.com"]
         )
 
+    def test_146_get_authorization_details_read_only_without_token(self):
+        """Read-only fetch of an uninitialized authorization writes nothing"""
+        mock_repository = Mock()
+        mock_business_logic = Mock()
+        mock_repository.find_authorization_by_name.return_value = {
+            "name": "test_authz",
+            "token": None,
+            "expires": None,
+        }
+        mock_business_logic.extract_authorization_name_from_url.return_value = (
+            "test_authz"
+        )
+        mock_business_logic.resolve_authorization_token_and_expiry.return_value = (
+            "generated",
+            1234567890,
+            True,
+        )
+        self.authorization.repository = mock_repository
+        self.authorization.business_logic = mock_business_logic
+        self.authorization.challenge_manager = Mock()
+
+        result = self.authorization.get_authorization_details(
+            "http://example.com/authz/test_authz", read_only=True
+        )
+
+        self.assertEqual(result, {})
+        mock_repository.update_authorization_expiry.assert_not_called()
+        self.authorization.challenge_manager.get_challenge_set_for_authorization.assert_not_called()
+
+    @patch("acme2certifier.acme_srv.authorization.uts_to_date_utc")
+    def test_147_get_authorization_details_read_only_skips_writes(
+        self, mock_uts_to_date
+    ):
+        """Read-only fetch reports stored state without JIT or prevalidation"""
+        mock_uts_to_date.return_value = "2021-01-01T00:00:00Z"
+        mock_repository = Mock()
+        mock_business_logic = Mock()
+        mock_challenge_manager = Mock()
+        mock_repository.find_authorization_by_name.side_effect = [
+            {
+                "name": "test_authz",
+                "token": "existing_token",
+                "expires": 1234567890,
+            },
+            {
+                "status__name": "pending",
+                "type": "dns",
+                "value": "intranet.example.com",
+                "order__name": "order_1",
+            },
+        ]
+        mock_business_logic.extract_authorization_name_from_url.return_value = (
+            "test_authz"
+        )
+        mock_business_logic.resolve_authorization_token_and_expiry.return_value = (
+            "existing_token",
+            1234567890,
+            False,
+        )
+        mock_business_logic.enrich_authorization_with_identifier_info.return_value = (
+            {
+                "status": "pending",
+                "identifier": {"type": "dns", "value": "intranet.example.com"},
+            },
+            False,
+        )
+        mock_business_logic.extract_identifier_info_for_challenge.return_value = (
+            "dns",
+            "intranet.example.com",
+            False,
+        )
+        mock_challenge_manager.get_challenge_set_for_authorization.return_value = []
+        self.authorization.repository = mock_repository
+        self.authorization.business_logic = mock_business_logic
+        self.authorization.challenge_manager = mock_challenge_manager
+        self.authorization.config.dns_persist_01_support = True
+        self.authorization.config.dns_persist_jit_validation = True
+        self.authorization.config.prevalidated_domainlist = ["intranet.example.com"]
+
+        with patch.object(
+            self.authorization, "_run_jit_dns_validation"
+        ) as mock_jit, patch.object(
+            self.authorization, "_apply_eab_and_prevalidation_whitelist"
+        ) as mock_prevalidate:
+            result = self.authorization.get_authorization_details(
+                "http://example.com/authz/test_authz", read_only=True
+            )
+
+        self.assertEqual(result["status"], "pending")
+        mock_jit.assert_not_called()
+        mock_prevalidate.assert_not_called()
+        mock_repository.update_authorization_expiry.assert_not_called()
+        mock_challenge_manager.get_challenge_set_for_authorization.assert_called_once_with(
+            "test_authz",
+            "pending",
+            "existing_token",
+            False,
+            1234567890,
+            "dns",
+            "intranet.example.com",
+            False,
+            eab_kid=None,
+            read_only=True,
+        )
+
 
 class TestAuthorizationExceptions(unittest.TestCase):
     # Test custom exception classes
@@ -3599,7 +3760,7 @@ class TestAuthorizationRepositoryLogging(unittest.TestCase):
         self.assertIn("Database error: failed to update authorization", args[0])
 
     def test_148_order_as_ready_logs_critical(self):
-        self.mock_dbstore.order_update.side_effect = Exception("fail")
+        self.mock_dbstore.order_update_if_status.side_effect = Exception("fail")
         with self.assertRaises(Exception):
             self.repo.mark_order_as_ready("order1")
         self.mock_logger.critical.assert_called()

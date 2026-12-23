@@ -4818,6 +4818,93 @@ class TestOrderClass(unittest.TestCase):
             [{"type": "dns", "value": "*.bar.local"}],
         )
 
+    def test_274_load_order_config_legacy_acme_get(self):
+        """legacy_acme_get is read from the DEFAULT section and defaults to False."""
+        config_dic = configparser.ConfigParser()
+        self.order._load_order_config(config_dic)
+        self.assertFalse(self.order.config.legacy_acme_get)
+        config_dic["DEFAULT"] = {"legacy_acme_get": "True"}
+        self.order._load_order_config(config_dic)
+        self.assertTrue(self.order.config.legacy_acme_get)
+
+    def _create_from_content_legacy_acme_get(self, legacy_acme_get):
+        """Run a successful create_from_content and hand back the setup mock."""
+        self.order.config.legacy_acme_get = legacy_acme_get
+        with (
+            patch.object(
+                self.order.message,
+                "check",
+                return_value=(
+                    200,
+                    None,
+                    None,
+                    None,
+                    {"identifiers": [{"type": "dns", "value": "a"}]},
+                    "account",
+                ),
+            ),
+            patch.object(
+                self.order,
+                "create_order",
+                return_value=(
+                    None,
+                    "detail",
+                    "order",
+                    {"auth1": {"type": "dns", "value": "a"}},
+                    "2026-01-01T00:00:00Z",
+                ),
+            ),
+            patch.object(
+                self.order.message,
+                "prepare_response",
+                side_effect=lambda resp, stat, **_kwargs: resp,
+            ),
+            patch.object(self.order, "_initialize_authorizations") as mock_init,
+        ):
+            result = self.order.create_from_content("content")
+        self.assertEqual(["test/acme/authz/auth1"], result["data"]["authorizations"])
+        return mock_init
+
+    def test_275_create_from_content_legacy_acme_get(self):
+        """with legacy_acme_get the signed newOrder prepares the authorizations."""
+        mock_init = self._create_from_content_legacy_acme_get(True)
+        mock_init.assert_called_once_with(["test/acme/authz/auth1"])
+
+    def test_276_create_from_content_legacy_acme_get_disabled(self):
+        """without legacy_acme_get newOrder leaves the setup to the first fetch."""
+        mock_init = self._create_from_content_legacy_acme_get(False)
+        mock_init.assert_not_called()
+
+    @patch("acme2certifier.acme_srv.authorization.Authorization")
+    def test_277_initialize_authorizations(self, mock_authorization_class):
+        """_initialize_authorizations fetches every authorization of the order."""
+        mock_authorization = MagicMock()
+        mock_authorization_class.return_value.__enter__.return_value = (
+            mock_authorization
+        )
+        self.order._initialize_authorizations(["url1", "url2"])
+        mock_authorization_class.assert_called_once_with(
+            True, "test", self.logger, config_dic=None
+        )
+        self.assertEqual(
+            [call("url1"), call("url2")],
+            mock_authorization.get_authorization_details.call_args_list,
+        )
+
+    @patch("acme2certifier.acme_srv.authorization.Authorization")
+    def test_278_initialize_authorizations_error(self, mock_authorization_class):
+        """a failed authorization setup is logged and newOrder carries on."""
+        mock_authorization = MagicMock()
+        mock_authorization.get_authorization_details.side_effect = Exception("fail")
+        mock_authorization_class.return_value.__enter__.return_value = (
+            mock_authorization
+        )
+        with self.assertLogs("test_a2c", level="ERROR") as log_cm:
+            self.order._initialize_authorizations(["url1"])
+        self.assertIn(
+            "ERROR:test_a2c:Failed to initialize authorizations: fail", log_cm.output
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

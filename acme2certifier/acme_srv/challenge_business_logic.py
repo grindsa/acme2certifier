@@ -559,6 +559,7 @@ class ChallengeService:
         config: Dict[str, Any],
         is_wildcard: bool = False,
         url: str = "",
+        read_only: bool = False,
     ) -> List[Dict[str, Any]]:
         """Get challenge set for an authorization."""
         self.logger.debug(
@@ -578,6 +579,14 @@ class ChallengeService:
             return self._format_existing_challenges(
                 challenges=existing_challenges, url=url, config=config
             )
+
+        if read_only:
+            self.logger.debug(
+                "ChallengeService.get_challenge_set_for_authorization(%s): "
+                "read-only, no challenge set created",
+                authorization_name,
+            )
+            return []
 
         # Create new challenge set
         self.logger.debug(

@@ -244,11 +244,19 @@ class AuthorizationRepository:
             ) from err
 
     def mark_order_as_ready(self, order_name: str) -> None:
-        """Mark order as ready"""
+        """Mark order as ready only while it is still pending."""
         self.logger.debug("AuthorizationRepository.mark_order_as_ready(%s)", order_name)
 
         try:
-            self.dbstore.order_update({"name": order_name, "status": "ready"})
+            updated = self.dbstore.order_update_if_status(
+                order_name, "ready", "pending"
+            )
+            if not updated:
+                self.logger.debug(
+                    "AuthorizationRepository.mark_order_as_ready(%s): "
+                    "order is not pending",
+                    order_name,
+                )
         except Exception as err:
             self.logger.critical(
                 f"{DB_ERROR_MSG}: failed to update order '%s' as valid: %s",
@@ -423,6 +431,7 @@ class ChallengeSetManager:
         id_value: str = None,
         is_wildcard: bool = False,
         eab_kid: Optional[str] = None,
+        read_only: bool = False,
     ) -> List[Dict[str, str]]:
         """Get challenge set for authorization"""
         self.logger.debug(
@@ -445,6 +454,7 @@ class ChallengeSetManager:
                 id_value,
                 is_wildcard,
                 eab_kid=eab_kid,
+                read_only=read_only,
             )
 
 
@@ -775,8 +785,16 @@ class Authorization(object):
         authz_info["challenges"] = []
         self.logger.info("JIT dns-persist-01 validation succeeded for %s", authz_name)
 
-    def get_authorization_details(self, url: str) -> Optional[Dict[str, str]]:
-        """Get detailed authorization information"""
+    def get_authorization_details(
+        self, url: str, read_only: bool = False
+    ) -> Optional[Dict[str, str]]:
+        """Get detailed authorization information
+
+        read_only must be set by every caller that has not authenticated the
+        requester as the account owning the authorization (legacy GET). The
+        authorization is then reported exactly as stored: no token, expiry or
+        challenge is created and neither JIT validation nor prevalidation runs.
+        """
         self.logger.debug("Authorization.get_authorization_details()")
 
         # Extract authorization name from URL
@@ -797,6 +815,13 @@ class Authorization(object):
             self.business_logic.resolve_authorization_token_and_expiry(authz)
         )
         if persist_token:
+            if read_only:
+                # the owner has not set it up yet, so there is nothing to show
+                self.logger.debug(
+                    "Authorization without stored token, read-only request skipped: %s",
+                    authz_name,
+                )
+                return {}
             self.repository.update_authorization_expiry(authz_name, token, expires)
 
         # Create base authorization info
@@ -836,7 +861,8 @@ class Authorization(object):
         # JIT dns-persist-01 validation if enabled and applicable
         jit_valid = False
         if (
-            id_type == "dns"
+            not read_only
+            and id_type == "dns"
             and getattr(self.config, "dns_persist_01_support", False)
             and getattr(self.config, "dns_persist_jit_validation", False)
         ):
@@ -847,7 +873,7 @@ class Authorization(object):
         if jit_valid:
             self._apply_jit_validation_success(authz_name, auth_details, authz_info)
         else:
-            if auth_details:
+            if auth_details and not read_only:
                 # Apply EAB profile and prevalidation whitelist logic
                 self._apply_eab_and_prevalidation_whitelist(
                     authz_name, auth_details, id_type, id_value, authz_info
@@ -870,6 +896,7 @@ class Authorization(object):
                         id_value,
                         is_wildcard,
                         eab_kid=eab_kid,
+                        read_only=read_only,
                     )
                 )
             except Exception as err:
@@ -1215,7 +1242,8 @@ class Authorization(object):
         self.logger.debug("Authorization.handle_get_request()")
 
         try:
-            authorization_data = self.get_authorization_details(url)
+            # nobody is authenticated here, so no stored state may change
+            authorization_data = self.get_authorization_details(url, read_only=True)
             if authorization_data:
                 return {"code": 200, "header": {}, "data": authorization_data}
             else:

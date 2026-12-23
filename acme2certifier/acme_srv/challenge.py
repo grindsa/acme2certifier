@@ -1853,6 +1853,7 @@ class Challenge:
         id_value: str = None,
         is_wildcard: bool = False,
         eab_kid: Optional[str] = None,
+        read_only: bool = False,
     ) -> List[Dict[str, str]]:
         """Retrieve existing or create new challenge set (replaces challengeset_get)."""
         self.logger.debug(
@@ -1872,6 +1873,7 @@ class Challenge:
                 is_wildcard=is_wildcard,
                 config=self.config,
                 url=f"{self.server_name}{self.path_dic['chall_path']}",
+                read_only=read_only,
             )
         except Exception as err:
             error_detail = self.error_handler.handle_error(err)

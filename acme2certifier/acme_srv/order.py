@@ -225,6 +225,7 @@ class OrderConfiguration:
     wildcard_certificate_disable: bool = False
     ca_error_details_forward: bool = False
     p256_account_key_deny: bool = False
+    legacy_acme_get: bool = False
 
 
 class Order(object):
@@ -849,6 +850,9 @@ class Order(object):
     def _load_order_config(self, config_dic: Any):
         """Load order-related configuration from file."""
         self.logger.debug("Order._load_order_config()")
+        self.config.legacy_acme_get = config_dic.getboolean(
+            "DEFAULT", "legacy_acme_get", fallback=False
+        )
         if "Challenge" in config_dic:
             self.config.sectigo_sim = config_dic.getboolean(
                 "Challenge", "sectigo_sim", fallback=False
@@ -2131,6 +2135,28 @@ class Order(object):
             response_dic["data"]["identifiers"].append(value)
         return response_dic
 
+    def _initialize_authorizations(self, authz_url_list: List[str]) -> None:
+        """Create token, expiry and challenges for the authorizations of a new order.
+
+        Used with legacy_acme_get only: the unauthenticated authorization GET
+        never writes, so the account that signed the newOrder request gets its
+        authorizations prepared right here instead.
+        """
+        self.logger.debug("Order._initialize_authorizations()")
+        from acme2certifier.acme_srv.authorization import (  # pylint: disable=C0415
+            Authorization,
+        )
+
+        try:
+            with Authorization(
+                self.debug, self.server_name, self.logger, config_dic=self.config_dic
+            ) as authorization:
+                for authz_url in authz_url_list:
+                    authorization.get_authorization_details(authz_url)
+        except Exception as err_:
+            self.logger.error("Failed to initialize authorizations: %s", err_)
+        self.logger.debug("Order._initialize_authorizations() ended")
+
     def _map_create_order_error(
         self, error: str, detail: Optional[str]
     ) -> Tuple[int, str, str]:
@@ -2175,6 +2201,10 @@ class Order(object):
                 response_dic = self._new_order_success_response(
                     order_name, auth_dic, expires
                 )
+                if self.config.legacy_acme_get:
+                    self._initialize_authorizations(
+                        response_dic["data"]["authorizations"]
+                    )
             else:
                 code, message, detail = self._map_create_order_error(error, detail)
 

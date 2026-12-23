@@ -2507,6 +2507,10 @@ class TestChallenge(unittest.TestCase):
         )
 
         self.challenge._apply_eab_challenge_profile.assert_called_once_with("kid-01")
+        _args, kwargs = (
+            self.challenge.service.get_challenge_set_for_authorization.call_args
+        )
+        self.assertFalse(kwargs["read_only"])
 
     def test_130_check_challenge_validation_eabprofile_disabled(self):
         """Test _check_challenge_validation_eabprofile when EAB profiling is disabled"""
@@ -4096,6 +4100,22 @@ class TestChallenge(unittest.TestCase):
 
         self.challenge._handle_validation_disabled.assert_not_called()
         self.challenge._execute_challenge_validation.assert_called_once_with("c1")
+
+    def test_194_retrieve_challenge_set_read_only(self):
+        """Test retrieve_challenge_set hands read_only on to the service."""
+        self.challenge._ensure_components_initialized = Mock()
+        self.challenge.service = Mock()
+        self.challenge.service.get_challenge_set_for_authorization.return_value = []
+
+        result = self.challenge.retrieve_challenge_set(
+            "authz", "pending", "tok", False, read_only=True
+        )
+
+        self.assertEqual(result, [])
+        _args, kwargs = (
+            self.challenge.service.get_challenge_set_for_authorization.call_args
+        )
+        self.assertTrue(kwargs["read_only"])
 
 
 if __name__ == "__main__":
