@@ -725,27 +725,31 @@ class CAhandler(object):
         if entry and entry.startswith("*."):
             zone = entry[2:]
             for pattern in list_:
-                if pattern.startswith("*."):
-                    continue
-                hostname_entry = _HOSTNAME_ENTRY_REGEX.fullmatch(pattern)
-                if not hostname_entry:
-                    self.logger.warning(
-                        "Wildcard %s refused: blocklist entry %s cannot be checked against wildcards",
-                        entry,
-                        pattern,
-                    )
+                if self._wildcard_pattern_blocked(entry, zone, pattern):
                     check_result = True
                     break
-                label = hostname_entry.group(1).replace("\\", "").split(".", 1)[0]
-                if label and "*" not in label:
-                    regex_compiled = re.compile(pattern)
-                    if bool(regex_compiled.search(f"{label.lower()}.{zone}")):
-                        check_result = True
-                        break
         self.logger.debug(
             "CAhandler._wildcard_blocked_check() ended with: %s", check_result
         )
         return check_result
+
+    def _wildcard_pattern_blocked(self, entry: str, zone: str, pattern: str) -> bool:
+        """Return True if a blocklist pattern covers ``*.zone`` or cannot be listed."""
+        if pattern.startswith("*."):
+            return False
+        hostname_entry = _HOSTNAME_ENTRY_REGEX.fullmatch(pattern)
+        if not hostname_entry:
+            self.logger.warning(
+                "Wildcard %s refused: blocklist entry %s cannot be checked against wildcards",
+                entry,
+                pattern,
+            )
+            return True
+        label = hostname_entry.group(1).replace("\\", "").split(".", 1)[0]
+        if not label or "*" in label:
+            return False
+        regex_compiled = re.compile(pattern)
+        return bool(regex_compiled.search(f"{label.lower()}.{zone}"))
 
     def _pemcertchain_generate(self, ee_cert: str, issuer_cert: str) -> str:
         """build pem chain"""

@@ -48,6 +48,7 @@ class CAhandler(KerberosAuthMixin):
     KINIT_TIMEOUT_SECONDS = 30
     CERT_FETCH_ERROR = "Could not get certificate from CA server"
     KRB5_CONFIG_MISSING_LOG = "Configured krb5_config does not exist: %s"
+    ENROLL_ENDED_LOG = "Certificate.enroll() ended"
     _KRB5_CACHE_EXTRA_ATTR = "_gssapi_creds"
     _KRB5_KINIT_REQUIRE_CONFIG_FILE = True
 
@@ -721,7 +722,7 @@ class CAhandler(KerberosAuthMixin):
         if not self._enrollment_prerequisites_met():
             self.logger.error("%s", CONFIGURATION_ERROR_DETAIL)
             error = CONFIGURATION_ERROR_DETAIL
-            self.logger.debug("Certificate.enroll() ended")
+            self.logger.debug(self.ENROLL_ENDED_LOG)
             return (error, cert_bundle, cert_raw, None)
 
         https_error = self._enrollment_url_https_check()
@@ -736,7 +737,7 @@ class CAhandler(KerberosAuthMixin):
         if error:
             self.logger.error("EAB profile check failed: %s", error)
             self._kerberos_cleanup_temporary_ccache()
-            self.logger.debug("Certificate.enroll() ended")
+            self.logger.debug(self.ENROLL_ENDED_LOG)
             return (error, cert_bundle, cert_raw, None)
 
         self._eab_kerberos_profile_apply(kerberos_before)
@@ -744,14 +745,14 @@ class CAhandler(KerberosAuthMixin):
         https_error = self._enrollment_url_https_check()
         if https_error:
             self._kerberos_cleanup_temporary_ccache()
-            self.logger.debug("Certificate.enroll() ended")
+            self.logger.debug(self.ENROLL_ENDED_LOG)
             return (https_error, cert_bundle, cert_raw, None)
 
         error = self._allowed_templates_check()
         if error:
             self.logger.error("Template allowlist check failed: %s", error)
             self._kerberos_cleanup_temporary_ccache()
-            self.logger.debug("Certificate.enroll() ended")
+            self.logger.debug(self.ENROLL_ENDED_LOG)
             return (error, cert_bundle, cert_raw, None)
 
         kerberos_error = self._kerberos_prepare_gssapi_backend()
@@ -774,7 +775,7 @@ class CAhandler(KerberosAuthMixin):
             error, cert_bundle, cert_raw = self._enroll(csr)
 
         self._kerberos_cleanup_temporary_ccache()
-        self.logger.debug("Certificate.enroll() ended")
+        self.logger.debug(self.ENROLL_ENDED_LOG)
         return (error, cert_bundle, cert_raw, None)
 
     def handler_check(self):

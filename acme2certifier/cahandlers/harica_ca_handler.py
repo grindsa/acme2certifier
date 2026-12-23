@@ -409,26 +409,49 @@ class CAhandler(object):
         )
         return self._parse_api_response(response)
 
+    @staticmethod
+    def _wildcard_bases(domains: List[str]) -> set:
+        """Return apex names covered by a requested wildcard."""
+        bases = set()
+        for dom in domains:
+            if "*" in dom:
+                bases.add(dom.replace("*.", ""))
+        return bases
+
+    @staticmethod
+    def _www_parent(dom: str) -> Optional[str]:
+        """Return the parent name when ``dom`` starts with ``www.``."""
+        if not dom.startswith("www."):
+            return None
+        return dom[4:]
+
+    def _domain_folded(
+        self,
+        dom: str,
+        domains: List[str],
+        processed_domains: set,
+        wildcard_bases: set,
+    ) -> bool:
+        """True when ``dom`` is already covered by another requested name."""
+        if dom in processed_domains:
+            return True
+        # names go out exactly as ordered: "www.<name>" gets no entry of its
+        # own only if <name> (includeWWW) or "*.<name>" is in the request too
+        parent = self._www_parent(dom)
+        if parent and (
+            parent in wildcard_bases
+            or (parent in domains and not parent.startswith("www."))
+        ):
+            return True
+        return "*" not in dom and dom in wildcard_bases
+
     def _domains_build(self, domains: List[str]) -> List[Dict[str, object]]:
         """Build domain list payload for HARICA organization lookup."""
         domains_info: List[Dict[str, object]] = []
         processed_domains = set()
-        wildcard_bases = set()
+        wildcard_bases = self._wildcard_bases(domains)
         for dom in domains:
-            if "*" in dom:
-                wildcard_bases.add(dom.replace("*.", ""))
-        for dom in domains:
-            if dom in processed_domains:
-                continue
-            # names go out exactly as ordered: "www.<name>" gets no entry of its
-            # own only if <name> (includeWWW) or "*.<name>" is in the request too
-            parent = dom[4:] if dom.startswith("www.") else None
-            if parent and (
-                parent in wildcard_bases
-                or (parent in domains and not parent.startswith("www."))
-            ):
-                continue
-            if "*" not in dom and dom in wildcard_bases:
+            if self._domain_folded(dom, domains, processed_domains, wildcard_bases):
                 continue
             include_www = not dom.startswith("www.") and f"www.{dom}" in domains
             domains_info.append(

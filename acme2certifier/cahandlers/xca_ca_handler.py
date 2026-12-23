@@ -2089,7 +2089,6 @@ class CAhandler:
 
     def enroll(self, csr: str = None) -> Tuple[str, str, str, str]:
         """enroll certificate"""
-        # pylint: disable=R0914, R0915
         self.logger.debug("CAhandler.enroll()")
 
         cert_bundle = None
@@ -2108,40 +2107,51 @@ class CAhandler:
         if db_session:
             self._db_open()
         try:
-            if not error and self.template_name:
-                # stop here if the requested template is missing or unreadable
-                error = self._template_check()
-
             if not error:
-                request_name = self._requestname_get(csr)
-
-                if request_name:
-                    # import CSR to database
-                    _csr_info = self._csr_import(
-                        csr, request_name
-                    )  # lgtm [py/unused-local-variable]
-
-                    # prepare the CSR to be signed
-                    csr = build_pem_file(
-                        self.logger, None, b64_url_recode(self.logger, csr), None, True
-                    )
-
-                    # load ca cert and key
-                    ca_key, ca_cert, ca_id = self._ca_load()
-
-                    if ca_key and ca_cert and ca_id:
-                        cert_bundle, cert_raw = self._cert_sign(
-                            csr, request_name, ca_key, ca_cert, ca_id
-                        )
-                    else:
-                        error = "ca lookup failed"
-                else:
-                    error = "request_name lookup failed"
+                error, cert_bundle, cert_raw = self._enroll_with_db(csr)
         finally:
             if db_session:
                 self._db_close()
         self.logger.debug("Certificate.enroll() ended")
         return (error, cert_bundle, cert_raw, None)
+
+    def _enroll_with_db(
+        self, csr: Optional[str]
+    ) -> Tuple[Optional[str], Optional[str], Optional[str]]:
+        """Import the CSR and sign it after handler checks have passed."""
+        error = None
+        cert_bundle = None
+        cert_raw = None
+        if self.template_name:
+            # stop here if the requested template is missing or unreadable
+            error = self._template_check()
+
+        if not error:
+            request_name = self._requestname_get(csr)
+
+            if request_name:
+                # import CSR to database
+                _csr_info = self._csr_import(
+                    csr, request_name
+                )  # lgtm [py/unused-local-variable]
+
+                # prepare the CSR to be signed
+                csr = build_pem_file(
+                    self.logger, None, b64_url_recode(self.logger, csr), None, True
+                )
+
+                # load ca cert and key
+                ca_key, ca_cert, ca_id = self._ca_load()
+
+                if ca_key and ca_cert and ca_id:
+                    cert_bundle, cert_raw = self._cert_sign(
+                        csr, request_name, ca_key, ca_cert, ca_id
+                    )
+                else:
+                    error = "ca lookup failed"
+            else:
+                error = "request_name lookup failed"
+        return (error, cert_bundle, cert_raw)
 
     def poll(
         self, cert_name: str, poll_identifier: str, _csr: str
