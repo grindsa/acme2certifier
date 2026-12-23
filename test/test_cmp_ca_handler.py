@@ -612,9 +612,10 @@ class TestACMEHandler(unittest.TestCase):
             "-ref",
             "ref",
             "-secret",
-            "secret",
+            "env:A2C_CMP_SECRET",
         ]
         self.assertEqual(result, self.cahandler._opensslcmd_build())
+        self.assertEqual({"A2C_CMP_SECRET": "secret"}, self.cahandler.openssl_env)
 
     def test_049_opensslcmd_log_repr(self):
         """test _opensslcmd_log_repr() redacts -secret and -ref values"""
@@ -651,7 +652,11 @@ class TestACMEHandler(unittest.TestCase):
         self.assertIn("-secret ***", log_output)
         self.assertNotIn("cmp_ref_value", log_output)
         self.assertNotIn("cmp_secret_value", log_output)
-        self.assertEqual("cmp_secret_value", cmd[cmd.index("-secret") + 1])
+        self.assertNotIn("cmp_secret_value", " ".join(cmd))
+        self.assertEqual("env:A2C_CMP_SECRET", cmd[cmd.index("-secret") + 1])
+        self.assertEqual(
+            {"A2C_CMP_SECRET": "cmp_secret_value"}, self.cahandler.openssl_env
+        )
 
     def test_051_enroll(self):
         """test enroll without openssl_bin"""
@@ -682,12 +687,17 @@ class TestACMEHandler(unittest.TestCase):
         mock_exists.return_value = True
         mock_bundle.return_value = ("cert_bundle", "cert_raw")
         mock_del.return_value = True
+        self.cahandler.openssl_env = {"A2C_CMP_SECRET": "secret"}
         self.assertEqual(
             (None, "cert_bundle", "cert_raw", None), self.cahandler.enroll("csr")
         )
         self.assertTrue(mock_save.called)
         self.assertTrue(mock_build.called)
         self.assertTrue(mock_call.called)
+        self.assertEqual("opensslcmd", mock_call.call_args[0][0])
+        self.assertEqual(
+            {**os.environ, "A2C_CMP_SECRET": "secret"}, mock_call.call_args[1]["env"]
+        )
         self.assertTrue(mock_exists.called)
         self.assertTrue(mock_del.called)
         self.assertTrue(mock_bundle.called)
@@ -756,6 +766,72 @@ class TestACMEHandler(unittest.TestCase):
         """test file save"""
         self.assertFalse(self.cahandler._file_save("filename", "content"))
         self.assertTrue(mock_op.called)
+
+    def test_056_passphrase_hide(self):
+        """test _passphrase_hide() moves plain passphrases to the environment"""
+        self.assertEqual(
+            "env:A2C_CMP_SECRET", self.cahandler._passphrase_hide("secret", "pass:foo")
+        )
+        self.assertEqual(
+            "env:A2C_CMP_KEYPASS", self.cahandler._passphrase_hide("keypass", "bar")
+        )
+        self.assertEqual(
+            {"A2C_CMP_SECRET": "foo", "A2C_CMP_KEYPASS": "bar"},
+            self.cahandler.openssl_env,
+        )
+
+    def test_057_passphrase_hide(self):
+        """test _passphrase_hide() keeps references to a passphrase source"""
+        for value in ("env:foo", "file:/foo/bar", "fd:3", "stdin", ""):
+            self.assertEqual(value, self.cahandler._passphrase_hide("secret", value))
+        self.assertFalse(self.cahandler.openssl_env)
+
+    def test_058_opensslcmd_build(self):
+        """test _openssl_cmd_build() with passphrase options in config dic"""
+        self.cahandler.openssl_bin = "openssl_bin"
+        self.cahandler.tmp_dir = "/tmp"
+        self.cahandler.ca_pubs_file = "/tmp/capubs.pem"
+        self.cahandler.cert_file = "/tmp/cert.pem"
+        self.cahandler.config_dic = {
+            "keypass": "pass:keypass",
+            "tls_keypass": "file:/foo/bar",
+        }
+        self.cahandler.openssl_env = {"A2C_CMP_SECRET": "stale"}
+        result = [
+            "openssl_bin",
+            "cmp",
+            "-keypass",
+            "env:A2C_CMP_KEYPASS",
+            "-tls_keypass",
+            "file:/foo/bar",
+            "-csr",
+            "/tmp/csr.pem",
+            "-extracertsout",
+            "/tmp/capubs.pem",
+            "-certout",
+            "/tmp/cert.pem",
+            "-msg_timeout",
+            "5",
+            "-total_timeout",
+            "10",
+        ]
+        self.assertEqual(result, self.cahandler._opensslcmd_build())
+        self.assertEqual({"A2C_CMP_KEYPASS": "keypass"}, self.cahandler.openssl_env)
+
+    def test_059_opensslcmd_build_debug_log_redacted(self):
+        """test _opensslcmd_build() debug log omits passphrases from config dic"""
+        import logging
+
+        self.cahandler.logger.setLevel(logging.DEBUG)
+        self.cahandler.openssl_bin = "openssl_bin"
+        self.cahandler.tmp_dir = "/tmp"
+        self.cahandler.ca_pubs_file = "/tmp/capubs.pem"
+        self.cahandler.cert_file = "/tmp/cert.pem"
+        self.cahandler.config_dic = {"keypass": "pass:keypass_value"}
+        with self.assertLogs("test_a2c", level="DEBUG") as log_ctx:
+            cmd = self.cahandler._opensslcmd_build()
+        self.assertNotIn("keypass_value", "\n".join(log_ctx.output))
+        self.assertNotIn("keypass_value", " ".join(cmd))
 
 
 if __name__ == "__main__":
