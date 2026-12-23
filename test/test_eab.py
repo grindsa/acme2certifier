@@ -3,10 +3,13 @@
 
 from __future__ import annotations
 
+import importlib
 import logging
 import os
-from collections.abc import Callable
+import sys
+from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager
+from types import ModuleType
 from typing import Any
 from unittest.mock import MagicMock, Mock, call, patch
 
@@ -24,6 +27,35 @@ from acme2certifier.acme_srv.helpers.eab import (
 )
 
 pytestmark = pytest.mark.usefixtures("clear_config_cache", "_silence_logging")
+
+_DB_HANDLER = "acme2certifier.acme_srv.db_handler"
+
+
+@pytest.fixture
+def real_db_handler() -> Iterator[ModuleType]:
+    """Reload the real db_handler so DBstore patches hit the imported module."""
+    import acme2certifier.acme_srv as acme_srv
+
+    previous = sys.modules.get(_DB_HANDLER)
+    previous_attr = getattr(acme_srv, "db_handler", None)
+    loaded = previous_attr if isinstance(previous_attr, ModuleType) else None
+    if loaded is None:
+        sys.modules.pop(_DB_HANDLER, None)
+        loaded = importlib.import_module(_DB_HANDLER)
+    sys.modules[_DB_HANDLER] = loaded
+    acme_srv.db_handler = loaded
+    try:
+        yield loaded
+    finally:
+        if previous is None:
+            sys.modules.pop(_DB_HANDLER, None)
+        else:
+            sys.modules[_DB_HANDLER] = previous
+        if previous_attr is None:
+            if hasattr(acme_srv, "db_handler"):
+                delattr(acme_srv, "db_handler")
+        else:
+            acme_srv.db_handler = previous_attr
 
 
 def test_410_eab_profile_string_check(
@@ -1124,6 +1156,7 @@ def test_464_eab_profile_check_kid_lookup_failed(
 
 def test_465_eab_profile_header_info_check_kid_lookup_failed(
     logger: logging.Logger,
+    real_db_handler: ModuleType,
 ) -> None:
     """an account whose eab_kid cannot be looked up does not get a certificate"""
     from acme2certifier.eabhandlers.kid_profile_handler import EABhandler
@@ -1141,7 +1174,7 @@ def test_465_eab_profile_header_info_check_kid_lookup_failed(
             "key_file_load",
             return_value={"kid1": {"cahandler": {"cert_profile_name": "kid1"}}},
         ),
-        patch("acme2certifier.acme_srv.db_handler.DBstore", dbstore),
+        patch.object(real_db_handler, "DBstore", dbstore),
     ):
         assert (
             eab_profile_header_info_check(logger, cahandler, "csr", "cert_profile_name")
