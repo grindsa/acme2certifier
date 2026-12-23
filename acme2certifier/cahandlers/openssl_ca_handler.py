@@ -5,6 +5,7 @@ from __future__ import print_function
 import os
 import datetime
 import json
+import re
 from typing import Any, List, Tuple, Dict, Optional
 import base64
 import uuid
@@ -60,6 +61,10 @@ ACME_ERR_SERVER_INTERNAL = "urn:ietf:params:acme:error:serverInternal"
 _TRIGGER_ENDED_WITH_ERROR = "CAhandler.trigger() ended with error: %s"
 _SHORTNAME_ALLOWED_ENDED_FALSE = (
     "CAhandler._shortname_allowed_for_san() ended with False"
+)
+# blocklist entry written as a hostname: plain labels and dots, anchors optional
+_HOSTNAME_ENTRY_REGEX = re.compile(
+    r"\^?(?:\.\*)?((?:[a-z0-9_-]|\\?\.|\\[*-])*)\$?", re.IGNORECASE
 )
 
 
@@ -692,6 +697,49 @@ class CAhandler(object):
         self.logger.debug("CAhandler._list_check() ended with: %s", check_result)
         return check_result
 
+    def _wildcard_blocked_check(self, entry: str, list_: List[str]) -> bool:
+        """Return True if the wildcard name entry covers a host blocked by list_.
+
+        A certificate issued for ``*.zone`` is accepted for any host one label
+        below ``zone``, but :func:`list_regex_check` only searches a regular
+        expression in the string ``*.zone`` and so misses a blocked host under
+        it. For an entry consisting of literal labels and dots (``^``, a leading
+        ``.*`` and ``$`` are optional, a plain ``.`` is read as a dot) it is
+        enough to test one host: the entry's own first label placed below the
+        zone. Any other regular expression may match hosts which cannot be
+        enumerated, so the wildcard is treated as blocked. ``*.`` entries are
+        skipped; :func:`list_regex_check` compares them label by label.
+        """
+        self.logger.debug("CAhandler._wildcard_blocked_check(%s)", entry)
+        check_result = False
+        if entry:
+            # a trailing DNS root dot names the same host: host.foo.bar. equals host.foo.bar
+            entry = entry.rstrip(".")
+        if entry and entry.startswith("*."):
+            zone = entry[2:]
+            for pattern in list_:
+                if pattern.startswith("*."):
+                    continue
+                hostname_entry = _HOSTNAME_ENTRY_REGEX.fullmatch(pattern)
+                if not hostname_entry:
+                    self.logger.warning(
+                        "Wildcard %s refused: blocklist entry %s cannot be checked against wildcards",
+                        entry,
+                        pattern,
+                    )
+                    check_result = True
+                    break
+                label = hostname_entry.group(1).replace("\\", "").split(".", 1)[0]
+                if label and "*" not in label:
+                    regex_compiled = re.compile(pattern)
+                    if bool(regex_compiled.search(f"{label.lower()}.{zone}")):
+                        check_result = True
+                        break
+        self.logger.debug(
+            "CAhandler._wildcard_blocked_check() ended with: %s", check_result
+        )
+        return check_result
+
     def _pemcertchain_generate(self, ee_cert: str, issuer_cert: str) -> str:
         """build pem chain"""
         self.logger.debug("CAhandler._pemcertchain_generate()")
@@ -727,6 +775,9 @@ class CAhandler(object):
                 # we need to check blocked_domainlist if there is a blocked_domainlist and wl check passed
                 if self._list_check(entry, black_list):
                     self.logger.debug("%s in black_list", entry)
+                elif self._wildcard_blocked_check(entry, black_list):
+                    # the wildcard cert would also be valid for a blocked host below it
+                    self.logger.debug("%s covers a name in black_list", entry)
                 else:
                     self.logger.debug("%s not in black_list", entry)
                     chk_result = True

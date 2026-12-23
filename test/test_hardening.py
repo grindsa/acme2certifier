@@ -3189,3 +3189,41 @@ class TestDomainListTrailingRootDot:
             assert cahandler._csr_check(csr)[0] is False
 
 
+class TestOpensslBlocklistWildcard:
+    """openssl blocked_domainlist must also stop a wildcard covering a blocked host."""
+
+    @pytest.fixture
+    def cahandler(self):
+        from acme2certifier.cahandlers.openssl_ca_handler import CAhandler
+
+        handler = CAhandler(False, logging.getLogger("test_a2c"))
+        handler.allowed_domainlist = ["*.foo.bar", "*.bar.local"]
+        handler.blocked_domainlist = [
+            "*.google.com.foo.bar",
+            r"host\.foo\.bar$",
+            r"www\.foo\.bar$",
+        ]
+        yield handler
+
+    def test_001_blocked_host_rejected(self, cahandler) -> None:
+        csr = _build_csr_b64(dns_sans=["www.foo.bar"])
+        assert cahandler._csr_check(csr)[0] is False
+
+    def test_002_wildcard_covering_blocked_host_rejected(self, cahandler) -> None:
+        csr = _build_csr_b64(dns_sans=["*.foo.bar"])
+        assert cahandler._csr_check(csr)[0] is False
+        csr = _build_csr_b64(cn="*.foo.bar", dns_sans=["app.foo.bar"])
+        assert cahandler._csr_check(csr)[0] is False
+
+    def test_003_wildcard_without_blocked_host_allowed(self, cahandler) -> None:
+        csr = _build_csr_b64(dns_sans=["app.foo.bar", "*.bar.local", "*.sub.foo.bar"])
+        assert cahandler._csr_check(csr)[0] is True
+
+    def test_004_wildcard_rejected_for_unlistable_regex(self, cahandler) -> None:
+        cahandler.blocked_domainlist = [r"(host|www)\.foo\.bar$"]
+        csr = _build_csr_b64(dns_sans=["*.foo.bar"])
+        assert cahandler._csr_check(csr)[0] is False
+        csr = _build_csr_b64(dns_sans=["app.foo.bar"])
+        assert cahandler._csr_check(csr)[0] is True
+
+
