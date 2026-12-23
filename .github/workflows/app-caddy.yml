@@ -121,11 +121,11 @@ jobs:
           docker logs caddy 2>&1 | grep "successfully downloaded available certificate chains"
           docker logs caddy 2>&1 | grep "certificate obtained successfully"
           docker logs caddy 2>&1 | grep "got renewal info"
-          docker logs caddy 2>&1 | grep "\"challenge_type\":\"${{ matrix.challenge }}\""
+          docker logs caddy 2>&1 | grep '"msg":"trying to solve challenge"' | grep "\"challenge_type\":\"${{ matrix.challenge }}\""
           if [ "${{ matrix.challenge }}" = "http-01" ]; then
-            docker logs caddy 2>&1 | grep -q '"challenge_type":"tls-alpn-01"' && exit 1 || true
+            docker logs caddy 2>&1 | grep '"msg":"trying to solve challenge"' | grep -q '"challenge_type":"tls-alpn-01"' && exit 1 || true
           else
-            docker logs caddy 2>&1 | grep -q '"challenge_type":"http-01"' && exit 1 || true
+            docker logs caddy 2>&1 | grep '"msg":"trying to solve challenge"' | grep -q '"challenge_type":"http-01"' && exit 1 || true
           fi
 
       - name: "Check container configuration"
