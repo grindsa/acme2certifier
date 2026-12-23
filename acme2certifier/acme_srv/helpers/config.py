@@ -16,6 +16,7 @@ from .encoding import b64_url_recode
 from .global_variables import CONFIGURATION_ERROR_DETAIL, PARSING_ERR_MSG
 from .plugin_loader import eab_handler_load
 from .security_gate import SECURITY_DISABLE_ACK_ENV, security_disable_acknowledged
+from .utils import parameter_name_is_secret
 
 # Emit acme_srv.cfg path deprecation warnings at most once per path per process.
 _ACME_SRV_CFG_PATH_WARNED: Set[str] = set()
@@ -67,6 +68,8 @@ class _ThreadLocalValue:
 
 
 _CAHANDLER_CONFIG_SECTION = _ThreadLocalValue()
+# Certificate row (by name) this thread is currently enrolling or polling.
+_ENROLLMENT_CERTIFICATE = _ThreadLocalValue()
 
 
 class _UniqueKeyLoader(yaml.SafeLoader):
@@ -834,11 +837,23 @@ def config_ca_bundle_load(
     *,
     section: str = "CAhandler",
 ) -> Any:
-    """Load ``ca_bundle`` as a bool when possible, otherwise as a path string."""
+    """Load ``ca_bundle`` as a bool when possible, otherwise as a path string.
+
+    A blank value is no path and is loaded as ``True`` (system trust store);
+    TLS certificate verification is switched off by an explicit ``False`` only.
+    """
     logger.debug("Helper.config_ca_bundle_load()")
     value = _config_ca_bundle_as_bool_or_path(
         config_dic, section, _config_ca_bundle_raw(config_dic, section, current)
     )
+    if isinstance(value, str) and not value.strip():
+        # requests takes verify="" as falsy, i.e. exactly like verify=False
+        logger.warning(
+            "ca_bundle in [%s] is empty; using the system trust store, TLS "
+            "certificate verification stays enabled.",
+            section,
+        )
+        value = True
     logger.debug("Helper.config_ca_bundle_load() ended with: %s", value)
     return value
 
@@ -925,6 +940,20 @@ def config_allowed_domainlist_load(logger: logging.Logger, config_dic: Any):
         "Helper.config_allowed_domainlist_load() ended with: %s", allowed_domainlist
     )
     return allowed_domainlist
+
+
+def config_cahandler_allowed_domainlist_load(
+    logger: logging.Logger,
+    config_dic: Any,
+    section: str,
+) -> Tuple[Optional[str], Optional[List[str]]]:
+    """Load ``allowed_domainlist`` from one ``[CAhandler:<name>]`` section.
+
+    Returns ``(error, allowed_domainlist)``. A missing option gives ``(None, [])``.
+    A value which is not a JSON list of strings gives an error and ``None``.
+    """
+    logger.debug("Helper.config_cahandler_allowed_domainlist_load(%s)", section)
+    return _config_str_list_load(logger, config_dic, section, "allowed_domainlist")
 
 
 def config_allowed_iplist_load(logger: logging.Logger, config_dic: Any):
@@ -1486,6 +1515,48 @@ def cahandler_config_section_get(
     return section
 
 
+def enrollment_certificate_set(
+    certificate_name: Optional[str],
+    logger: logging.Logger = None,
+) -> CahandlerSectionToken:
+    """Tie this thread's CSR keyed lookups to one certificate row.
+
+    A CSR is not unique: any account may submit it in any number of orders.
+    As long as a certificate is bound, EAB kid, order profile, CA handler and
+    header_info come from that row and not from the first one with this CSR.
+    """
+    log = logger or logging.getLogger(__name__)
+    log.debug("Helper.enrollment_certificate_set(%r)", certificate_name)
+    return _ENROLLMENT_CERTIFICATE.set(certificate_name)
+
+
+def enrollment_certificate_reset(
+    token: CahandlerSectionToken,
+    logger: logging.Logger = None,
+) -> None:
+    """Undo an ``enrollment_certificate_set()`` binding."""
+    log = logger or logging.getLogger(__name__)
+    _ENROLLMENT_CERTIFICATE.reset(token)
+    log.debug(
+        "Helper.enrollment_certificate_reset() ended active=%r",
+        _ENROLLMENT_CERTIFICATE.get(),
+    )
+
+
+def enrollment_certificate_get() -> Optional[str]:
+    """Name of the certificate this thread is enrolling, or None."""
+    return _ENROLLMENT_CERTIFICATE.get()
+
+
+def csr_certificates_search(dbstore: Any, csr: str, vlist: List[str]) -> List[Any]:
+    """Rows matching a CSR; during an enrollment only the bound certificate."""
+    certificate_name = enrollment_certificate_get()
+    if certificate_name:
+        certificate = dbstore.certificate_lookup("name", certificate_name, vlist)
+        return [certificate] if certificate else []
+    return dbstore.certificates_search("csr", csr, vlist)
+
+
 def _ensure_config_section(parser: configparser.ConfigParser, section: str) -> None:
     """Add ``section`` when it is missing."""
     if not parser.has_section(section):
@@ -1743,21 +1814,31 @@ def header_info_lookup(logger, csr: str, header_info_field, key: str) -> str:
     return result
 
 
-def profile_lookup(logger: logging.Logger, csr: str) -> str:
-    """get profile name from csr"""
+def profile_lookup(
+    logger: logging.Logger,
+    csr: Optional[str] = None,
+    cert_raw: Optional[str] = None,
+) -> Optional[str]:
+    """get profile name from csr or certificate"""
     logger.debug("Helper.profile_lookup()")
 
     from acme2certifier.acme_srv.db_handler import DBstore  # pylint: disable=c0415
 
     dbstore = DBstore(logger=logger)
+    vlist = ["id", "order_id", "order__profile"]
 
     try:
-        result = dbstore.certificates_search(
-            "csr", csr, ["id", "order_id", "order__profile"]
-        )
+        if cert_raw:
+            result = dbstore.certificates_search(
+                "cert_raw", b64_url_recode(logger, cert_raw), vlist
+            )
+        elif csr:
+            result = csr_certificates_search(dbstore, csr, vlist)
+        else:
+            return None
     except Exception as err:
-        logger.warning("Profile lookup failed with: %s", err)
-        result = None
+        logger.error("Profile lookup failed with: %s", err)
+        raise
     if result and "order__profile" in result[0]:
         # we have a match - get profile name
         profile_name = result[0]["order__profile"]
@@ -1786,13 +1867,15 @@ def cahandler_lookup(
     else:
         return None
 
+    vlist = ["id", "order_id", "order__cahandler"]
     try:
-        result = dbstore.certificates_search(
-            search_key, value, ["id", "order_id", "order__cahandler"]
-        )
+        if search_key == "csr":
+            result = csr_certificates_search(dbstore, value, vlist)
+        else:
+            result = dbstore.certificates_search(search_key, value, vlist)
     except Exception as err:
-        logger.warning("CAhandler lookup failed with: %s", err)
-        result = None
+        logger.error("CAhandler lookup failed with: %s", err)
+        raise
 
     cahandler_name = None
     if result and result[0].get("order__cahandler"):
@@ -1832,7 +1915,7 @@ def client_parameter_validate(
     logger.debug(
         "Helper.client_parameter_validate(%s) ended with %s/%s",
         value,
-        value_to_set,
+        "<redacted>" if parameter_name_is_secret(value) else value_to_set,
         error,
     )
     return value_to_set, error

@@ -204,12 +204,16 @@ class TestGoogleCASHandler(unittest.TestCase):
 
     @patch("acme2certifier.cahandlers.google_cas_ca_handler.CAhandler._api_call")
     @patch("acme2certifier.cahandlers.google_cas_ca_handler.cert_serial_get")
-    def test_013_revoke(self, mock_serial, mock_api):
+    @patch(
+        "acme2certifier.cahandlers.google_cas_ca_handler.cert_raw_equal",
+        return_value=True,
+    )
+    def test_013_revoke(self, mock_equal, mock_serial, mock_api):
         self._ready()
         mock_serial.return_value = "abcd"
         name = "projects/demo/locations/europe-west1/caPools/demo-pool/certificates/c1"
         mock_api.side_effect = [
-            {"certificates": [{"name": name}]},
+            {"certificates": [{"name": name, "pemCertificate": "held"}]},
             {"name": name, "revocationDetails": {"revocationState": "REVOKED"}},
         ]
         code, message, detail = self.cahandler.revoke("certraw", "keyCompromise")
@@ -859,6 +863,50 @@ class TestGoogleCASHandler(unittest.TestCase):
             with self.assertRaises(RuntimeError) as ctx:
                 self.cahandler._api_call("GET", "v1/x")
             self.assertIn("Private CAS request failed", str(ctx.exception))
+
+    @patch("acme2certifier.cahandlers.google_cas_ca_handler.CAhandler._api_call")
+    @patch("acme2certifier.cahandlers.google_cas_ca_handler.cert_serial_get")
+    @patch(
+        "acme2certifier.cahandlers.google_cas_ca_handler.cert_raw_equal",
+        return_value=False,
+    )
+    def test_047_revoke_held_cert_mismatch(self, mock_equal, mock_serial, mock_api):
+        """revoke refuses when Private CAS holds a different certificate"""
+        self._ready()
+        mock_serial.return_value = "abcd"
+        name = "projects/demo/locations/europe-west1/caPools/demo-pool/certificates/c1"
+        mock_api.return_value = {
+            "certificates": [{"name": name, "pemCertificate": "held"}]
+        }
+        with self.assertLogs("test_a2c", level="ERROR") as lcm:
+            code, message, detail = self.cahandler.revoke("certraw")
+        self.assertEqual(code, 500)
+        self.assertEqual(detail, "Certificate was not issued by this CA")
+        self.assertTrue(any("not issued by this CA" in line for line in lcm.output))
+        self.assertEqual(mock_api.call_count, 1)
+
+    @patch("acme2certifier.cahandlers.google_cas_ca_handler.CAhandler._api_call")
+    @patch("acme2certifier.cahandlers.google_cas_ca_handler.cert_serial_get")
+    @patch(
+        "acme2certifier.cahandlers.google_cas_ca_handler.cert_raw_equal",
+        return_value=True,
+    )
+    def test_048_revoke_fetches_missing_pem(self, mock_equal, mock_serial, mock_api):
+        """revoke loads pemCertificate when the list entry omits it."""
+        self._ready()
+        mock_serial.return_value = "abcd"
+        name = "projects/demo/locations/europe-west1/caPools/demo-pool/certificates/c1"
+        mock_api.side_effect = [
+            {"certificates": [{"name": name}]},
+            {"pemCertificate": "held"},
+            {"name": name, "revocationDetails": {"revocationState": "REVOKED"}},
+        ]
+        code, message, detail = self.cahandler.revoke("certraw")
+        self.assertEqual(code, 200)
+        self.assertIsNone(message)
+        self.assertIsNone(detail)
+        mock_equal.assert_called_once_with(self.cahandler.logger, "certraw", "held")
+        self.assertEqual(mock_api.call_count, 3)
 
 
 class TestGoogleCASHandlerMockServer(unittest.TestCase):

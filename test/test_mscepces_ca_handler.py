@@ -410,7 +410,8 @@ class TestMscepcesCaHandler(unittest.TestCase):
         self.assertIsNone(cert_bundle)
         self.assertIsNone(cert_raw)
         self.assertTrue(mock_eab.called)
-        self.assertTrue(mock_cleanup.called)
+        self.assertFalse(mock_cleanup.called)
+        self.assertFalse(_mock_prepare.called)
 
     @patch(
         "acme2certifier.cahandlers.mscepces_ca_handler.CAhandler._kerberos_cleanup_temporary_ccache"
@@ -443,7 +444,8 @@ class TestMscepcesCaHandler(unittest.TestCase):
         self.assertIsNone(cert_bundle)
         self.assertIsNone(cert_raw)
         self.assertTrue(mock_eab.called)
-        self.assertTrue(mock_cleanup.called)
+        self.assertFalse(mock_cleanup.called)
+        self.assertFalse(_mock_prepare.called)
 
     @patch("acme2certifier.cahandlers.mscepces_ca_handler.CAhandler._soap_post")
     def test_022_soap_post_action_for_issue(self, mock_soap):
@@ -1298,10 +1300,11 @@ class TestMscepcesCaHandler(unittest.TestCase):
                 "status": "pending",
                 "request_id": "9",
                 "reference": "https://ces/CES",
-            }
+            },
+            ces_url="https://ces/service.svc/CES",
         )
         self.assertIsNone(err)
-        self.assertTrue(poll.startswith("9@@"))
+        self.assertEqual("9@@https://ces/CES", poll)
         err, _, _, _ = self.cahandler._result_from_wstep(
             {"status": "denied", "disposition": "Nope"}
         )
@@ -1500,7 +1503,8 @@ class TestMscepcesCaHandler(unittest.TestCase):
         self._set_enroll_ready()
         error, _, _, _ = self.cahandler.enroll(TEST_CSR_B64)
         self.assertEqual("eab bad", error)
-        self.assertTrue(mock_cleanup.called)
+        self.assertFalse(mock_cleanup.called)
+        self.assertFalse(_mock_prepare.called)
 
     @patch(
         "acme2certifier.cahandlers.mscepces_ca_handler.CAhandler._kerberos_cleanup_temporary_ccache"
@@ -1525,7 +1529,8 @@ class TestMscepcesCaHandler(unittest.TestCase):
         self.cahandler.allowed_templates = ["Other"]
         error, _, _, _ = self.cahandler.enroll(TEST_CSR_B64)
         self.assertIn("not in allowed_templates", error)
-        self.assertTrue(mock_cleanup.called)
+        self.assertFalse(mock_cleanup.called)
+        self.assertFalse(_mock_prepare.called)
 
     def test_082_poll_invalid_and_missing_ces(self):
         """poll invalid identifier and missing CES URL"""
@@ -1869,6 +1874,137 @@ class TestMscepcesCaHandler(unittest.TestCase):
         self.assertIn("must use HTTPS", err)
         self.assertIsNone(cert_bundle)
         self.assertTrue(any("must use HTTPS" in line for line in lcm.output))
+
+    @patch(
+        "acme2certifier.cahandlers.mscepces_ca_handler.CAhandler._kerberos_prepare_gssapi_backend",
+        return_value="kerberos failed",
+    )
+    @patch(
+        "acme2certifier.cahandlers.mscepces_ca_handler.eab_profile_header_info_check"
+    )
+    def test_098_enroll_copies_ces_credentials_after_profile(
+        self, mock_eab, mock_prepare
+    ):
+        """enroll copies profile CES credentials into user/password before Kerberos"""
+
+        def _apply_profile(_logger, cahandler, _csr, _field):
+            cahandler.ces_username = "tenant"
+            cahandler.ces_password = "tenant-password"
+            return None
+
+        mock_eab.side_effect = _apply_profile
+        self._set_enroll_ready()
+        error, _, _, _ = self.cahandler.enroll(TEST_CSR_B64)
+        self.assertEqual("kerberos failed", error)
+        self.assertEqual("tenant", self.cahandler.user)
+        self.assertEqual("tenant-password", self.cahandler.password)
+        self.assertTrue(mock_prepare.called)
+
+    @patch(
+        "acme2certifier.cahandlers.mscepces_ca_handler.CAhandler._kerberos_prepare_gssapi_backend",
+        return_value="kerberos failed",
+    )
+    @patch(
+        "acme2certifier.cahandlers.mscepces_ca_handler.eab_profile_header_info_check"
+    )
+    def test_099_poll_applies_profile_before_kerberos(self, mock_eab, mock_prepare):
+        """poll applies the EAB profile before obtaining a Kerberos ticket"""
+        mock_eab.return_value = None
+        self._set_enroll_ready()
+        error, _, _, _, _ = self.cahandler.poll(
+            "c", "1@@https://ces.example/CES", TEST_CSR_B64
+        )
+        self.assertEqual("kerberos failed", error)
+        mock_eab.assert_called_once()
+        self.assertTrue(mock_prepare.called)
+
+    @patch(
+        "acme2certifier.cahandlers.mscepces_ca_handler.eab_profile_header_info_check",
+        return_value="EAB profile lookup failed",
+    )
+    def test_100_poll_eab_header_info_error(self, mock_eab):
+        """poll returns the EAB profile error before Kerberos."""
+        self._set_enroll_ready()
+        error, bundle, raw, poll_id, rejected = self.cahandler.poll(
+            "c", "1@@https://ces.example/CES", TEST_CSR_B64
+        )
+        self.assertEqual("EAB profile lookup failed", error)
+        self.assertIsNone(bundle)
+        self.assertIsNone(raw)
+        self.assertEqual("1@@https://ces.example/CES", poll_id)
+        self.assertFalse(rejected)
+        mock_eab.assert_called_once()
+
+    def test_101_pending_reference_same_origin(self):
+        """pending Reference URI is kept only on the origin of the CES asked"""
+        ces_url = "https://ces.example.com/CES"
+        for reference in (
+            "https://ces.example.com/other/CES",
+            "https://CES.example.com:443/other/CES",
+        ):
+            _, _, _, poll = self.cahandler._result_from_wstep(
+                {"status": "pending", "request_id": "9", "reference": reference},
+                ces_url=ces_url,
+            )
+            self.assertEqual(f"9@@{reference}", poll)
+        for reference in (
+            "https://attacker.example/collect",
+            "https://ces.example.com:8443/CES",
+            "http://ces.example.com/CES",
+            "https://ces.example.com@attacker.example/CES",
+            "https://attacker.example\\@ces.example.com/CES",
+            "https://attacker.example#@ces.example.com/CES",
+            "https://ces.example.com:bad/CES",
+            "//ces.example.com/CES",
+            "CES",
+        ):
+            with self.assertLogs("test_a2c", level="WARNING") as lcm:
+                err, _, _, poll = self.cahandler._result_from_wstep(
+                    {"status": "pending", "request_id": "9", "reference": reference},
+                    ces_url=ces_url,
+                )
+            self.assertIsNone(err)
+            self.assertEqual(f"9@@{ces_url}", poll)
+            self.assertIn("Ignoring pending Reference URI", lcm.output[0])
+        # without a CES URL to compare against, a reference is never trusted
+        with self.assertLogs("test_a2c", level="WARNING"):
+            _, _, _, poll = self.cahandler._result_from_wstep(
+                {"status": "pending", "request_id": "9", "reference": ces_url}
+            )
+        self.assertNotIn(ces_url, poll)
+        # the RequestID cannot be used to carry a poll URL either
+        err, _, _, poll = self.cahandler._result_from_wstep(
+            {"status": "pending", "request_id": "9@@https://attacker.example/x"},
+            ces_url=ces_url,
+        )
+        self.assertIn("invalid RequestID", err)
+        self.assertIsNone(poll)
+
+    @patch(
+        "acme2certifier.cahandlers.mscepces_ca_handler.CAhandler._kerberos_bind_gssapi_creds",
+        return_value=(None, None),
+    )
+    @patch(
+        "acme2certifier.cahandlers.mscepces_ca_handler.CAhandler._kerberos_prepare_gssapi_backend",
+        return_value=None,
+    )
+    def test_102_poll_reference_same_origin(self, _mock_prepare, _mock_bind):
+        """poll stays on the polled CES if its response points to another host"""
+        self._set_enroll_ready()
+        with patch.object(
+            self.cahandler,
+            "_wstep_poll",
+            return_value={
+                "status": "pending",
+                "request_id": "22",
+                "reference": "https://attacker.example/collect",
+            },
+        ):
+            with self.assertLogs("test_a2c", level="WARNING"):
+                _, _, _, poll_id, _ = self.cahandler.poll(
+                    "c", "1@@https://ces.example/CES", TEST_CSR_B64
+                )
+        self.assertEqual("22@@https://ces.example/CES", poll_id)
 
     def _set_enroll_ready(self):
         """Set minimal fields for enroll/poll gssapi/username paths."""

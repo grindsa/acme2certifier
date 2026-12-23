@@ -14,9 +14,11 @@ from acme2certifier.acme_srv.helper import (
     b64_decode,
     b64_encode,
     cert_pem2der,
+    cert_raw_equal,
     cert_serial_get,
     handler_config_check,
     eab_profile_header_info_check,
+    eab_profile_revocation_check,
     config_enroll_config_log_load,
     config_option_load,
     config_ca_bundle_load,
@@ -770,6 +772,18 @@ class CAhandler(object):
             # update hader
             self.session.headers.update({"Accept": "application/json"})
 
+    def _held_cert_matches(self, cert: str, serial: str) -> bool:
+        """Return True when Dogtag holds *cert* under *serial*."""
+        self.logger.debug("CAhandler._held_cert_matches(%s)", serial)
+        serial = self._normalize_serial(serial)
+        code, response = self._api_get(f"{self.REST_CERTS}{serial}")
+        held = None
+        if code == 200 and isinstance(response, dict):
+            held = response.get("Encoded")
+        matched = cert_raw_equal(self.logger, cert, held)
+        self.logger.debug("CAhandler._held_cert_matches() ended with: %s", matched)
+        return matched
+
     def _revoke(self, serial: str) -> Tuple[int, str, str]:
         """
         Revoke certificate with given serial number.
@@ -887,6 +901,12 @@ class CAhandler(object):
                 "Certificate.enroll() ended() with error from profile header info check"
             )
             return (error, cert_bundle, cert_raw, poll_identifier)
+
+        if self.eab_profiling:
+            if self.session:
+                self.session.close()
+                self.session = None
+            self._login()
 
         self._api_version_get()
 
@@ -1014,10 +1034,23 @@ class CAhandler(object):
         self.logger.debug("CAhandler.revoke()")
 
         if cert:
+            if self.eab_profiling:
+                eab_profile_revocation_check(self.logger, self, cert)
+                if self.session:
+                    self.session.close()
+                    self.session = None
+                self._login()
+
             serial = cert_serial_get(self.logger, cert, hexformat=True)
 
             if serial:
-                code, message, detail = self._revoke(serial)
+                if not self._held_cert_matches(cert, serial):
+                    self.logger.error("Certificate was not issued by this CA")
+                    code = 400
+                    message = "urn:ietf:params:acme:error:serverInternal"
+                    detail = "Certificate was not issued by this CA"
+                else:
+                    code, message, detail = self._revoke(serial)
             else:
                 self.logger.error(
                     "Failed to extract serial number from certificate for revocation"

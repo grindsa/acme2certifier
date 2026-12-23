@@ -9,6 +9,7 @@ from typing import List, Tuple, Dict, Optional, Any
 from dataclasses import dataclass
 from acme2certifier.acme_srv.threadwithreturnvalue import ThreadWithReturnValue
 from acme2certifier.acme_srv.helper import (
+    logger_keyauthorization_modify,
     generate_random_string,
     jwk_thumbprint_get,
     parse_url,
@@ -71,6 +72,12 @@ from acme2certifier.acme_srv.challenge_error_handling import (
 
 ACCOUNT_URI_PREFIX = "/acme/acct/"
 
+# challenge_validation_timeout is the network budget handed to the validators.
+# The request thread waits this many seconds beyond it, so a validation that
+# spent the whole budget can record its own outcome rather than finishing in
+# the same instant the request gives up and writes the challenge row too.
+VALIDATION_JOIN_GRACE = 1
+
 CHALLENGE_TYPE_SUPPORT_KEYS = (
     "http_01_support",
     "dns_01_support",
@@ -90,6 +97,7 @@ class ChallengeConfiguration:
     sectigo_sim: bool = False
     tnauthlist_support: bool = False
     email_identifier_support: bool = False
+    email_identifier_rewrite: bool = False
     email_address: Optional[str] = None
     http_01_support: bool = True
     dns_01_support: bool = True
@@ -175,7 +183,7 @@ class DatabaseChallengeRepository(ChallengeRepository):
 
             self.logger.debug(
                 "DatabaseChallengeRepository.get_challengeinfo_by_challengename() ended: found challenge %s",
-                challenge_dic,
+                logger_keyauthorization_modify(challenge_dic),
             )
             if not challenge_dic:
                 return None
@@ -1087,6 +1095,9 @@ class Challenge:
             self.config.email_identifier_support = config_dic.getboolean(
                 "Order", "email_identifier_support", fallback=False
             )
+            self.config.email_identifier_rewrite = config_dic.getboolean(
+                "Order", "email_identifier_rewrite", fallback=False
+            )
             if self.config.email_identifier_support:
                 if "DEFAULT" in config_dic and "email_address" in config_dic["DEFAULT"]:
                     self.config.email_address = config_dic["DEFAULT"].get(
@@ -1163,7 +1174,12 @@ class Challenge:
             )
 
     def _get_eab_kid_from_challenge(self, challenge_name: str) -> Optional[str]:
-        """Extract EAB kid from challenge information."""
+        """Extract EAB kid from challenge information.
+
+        None stands for an account which has no eab_kid. A challenge which
+        cannot be read raises DatabaseError, because skipping the kid profile
+        is not acceptable in that case.
+        """
         self.logger.debug("Challenge._get_eab_kid_from_challenge(%s)", challenge_name)
 
         try:
@@ -1176,6 +1192,13 @@ class Challenge:
                     "authorization__order__account__eab_kid",
                 ),
             )
+            if not challenge_dic:
+                self.logger.error(
+                    "Failed to get EAB kid from challenge %s", challenge_name
+                )
+                raise DatabaseError(
+                    f"Failed to get EAB kid from challenge {challenge_name}"
+                )
 
             eab_kid = challenge_dic.get("authorization__order__account__eab_kid")
             if eab_kid:
@@ -1187,11 +1210,15 @@ class Challenge:
 
             return None
 
+        except DatabaseError:
+            raise
         except Exception as err:
             self.logger.error(
                 "Failed to get EAB kid from challenge %s: %s", challenge_name, err
             )
-            return None
+            raise DatabaseError(
+                f"Failed to get EAB kid from challenge {challenge_name}"
+            ) from err
 
     def _get_challenge_profile_settings(
         self, profile_dic: Dict[str, Any], eab_kid: str
@@ -1214,20 +1241,20 @@ class Challenge:
             challenge_profile = {}
 
         settings = {
-            "challenge_validation_disable": eab_profile_as_bool(
-                challenge_profile.get("challenge_validation_disable"), False
-            ),
             "forward_address_check": eab_profile_as_bool(
                 challenge_profile.get("forward_address_check"), False
             ),
             "reverse_address_check": eab_profile_as_bool(
                 challenge_profile.get("reverse_address_check"), False
             ),
-            "fcrdns_check_disable": eab_profile_as_bool(
-                challenge_profile.get("fcrdns_check_disable"), False
-            ),
         }
-        for key in CHALLENGE_TYPE_SUPPORT_KEYS:
+        # Copied only if the profile names them: False for a disable flag turns
+        # the check back on for this kid, an absent key leaves [Challenge] as is.
+        for key in (
+            "challenge_validation_disable",
+            "fcrdns_check_disable",
+            *CHALLENGE_TYPE_SUPPORT_KEYS,
+        ):
             if key in challenge_profile:
                 settings[key] = eab_profile_as_bool(challenge_profile[key])
 
@@ -1268,6 +1295,14 @@ class Challenge:
                 eab_kid,
             )
             self.config.fcrdns_check_disable = True
+        elif "fcrdns_check_disable" in settings:
+            # profile says False: this kid gets forward-confirmed reverse DNS again
+            if self.config.fcrdns_check_disable:
+                self.logger.info(
+                    "fcrdns_check_disable is set to False via EAB profiling (eab_kid: %s).",
+                    eab_kid,
+                )
+            self.config.fcrdns_check_disable = False
 
         # Decide after address-check overlay so global forward/reverse combine
         # with a profile that only sets challenge_validation_disable.
@@ -1279,6 +1314,14 @@ class Challenge:
                 reverse_address_check=self.config.reverse_address_check,
                 source=f"EAB profile (eab_kid: {eab_kid})",
             )
+        elif "challenge_validation_disable" in settings:
+            # profile says False: challenges of this kid are validated again
+            if self.config.validation_disabled:
+                self.logger.info(
+                    "Challenge validation is enabled via EAB profiling (eab_kid: %s).",
+                    eab_kid,
+                )
+            self.config.validation_disabled = False
 
         challenge_types_changed = False
         for key in CHALLENGE_TYPE_SUPPORT_KEYS:
@@ -1304,17 +1347,23 @@ class Challenge:
         if not eab_kid or not (self.config.eab_profiling and self.config.eab_handler):
             return
 
+        from acme2certifier.acme_srv.helpers.eab_profile import (  # pylint: disable=C0415
+            EabProfileLookupError,
+            eab_profile_kid_entry_require,
+        )
+
         try:
             with self.config.eab_handler(self.logger) as eab_handler:
-                from acme2certifier.acme_srv.helpers.eab_profile import (  # pylint: disable=C0415
-                    eab_profile_kid_entry_get,
-                )
-
                 profile_dic = eab_handler.key_file_load()
-                if "challenge" not in eab_profile_kid_entry_get(profile_dic, eab_kid):
+                if "challenge" not in eab_profile_kid_entry_require(
+                    profile_dic, eab_kid
+                ):
                     return
                 settings = self._get_challenge_profile_settings(profile_dic, eab_kid)
                 self._apply_eab_profile_settings(settings, eab_kid)
+        except EabProfileLookupError:
+            # an unknown kid must not be offered the globally enabled challenge types
+            raise
         except Exception as err:
             self.logger.error(
                 "Failed to process EAB challenge profile (kid: %s): %s",
@@ -1337,22 +1386,26 @@ class Challenge:
         if not eab_kid:
             return
 
+        from acme2certifier.acme_srv.helpers.eab_profile import (  # pylint: disable=C0415
+            EabProfileLookupError,
+            eab_profile_kid_entry_require,
+        )
+
         # Load and apply EAB profile settings
         try:
             with self.config.eab_handler(self.logger) as eab_handler:
-                from acme2certifier.acme_srv.helpers.eab_profile import (  # pylint: disable=C0415
-                    eab_profile_kid_entry_get,
-                )
-
                 profile_dic = eab_handler.key_file_load()
 
                 # Check if profile contains challenge settings
-                if "challenge" in eab_profile_kid_entry_get(profile_dic, eab_kid):
+                if "challenge" in eab_profile_kid_entry_require(profile_dic, eab_kid):
                     settings = self._get_challenge_profile_settings(
                         profile_dic, eab_kid
                     )
                     self._apply_eab_profile_settings(settings, eab_kid)
 
+        except EabProfileLookupError:
+            # an unknown kid must not be validated under the global challenge settings
+            raise
         except Exception as err:
             self.logger.error(
                 "Failed to process EAB profile for challenge %s (kid: %s): %s",
@@ -1433,13 +1486,26 @@ class Challenge:
             self.logger.error("Challenge not found: %s", challenge_name)
             return False, True, "Challenge not found"
 
+        authorization_type = (challenge_info.authorization_type or "").lower()
+        if authorization_type not in ("dns", "ip"):
+            error_message = (
+                "Source address validation is not applicable for identifier type "
+                f"{challenge_info.authorization_type}"
+            )
+            self.logger.warning(
+                "Source address validation refused for %s: %s",
+                challenge_name,
+                error_message,
+            )
+            return False, True, error_message
+
         # Create challenge context for source address validation
         try:
             context = ChallengeContext(
                 challenge_name=challenge_name,
                 token=challenge_info.token,
                 jwk_thumbprint="",  # Not needed for source validation
-                authorization_type="dns",  # Default, will be determined from challenge
+                authorization_type=authorization_type,
                 authorization_value=challenge_info.authorization_value,
                 source_address=self.source_address,
                 dns_servers=self.config.dns_server_list,
@@ -1531,7 +1597,7 @@ class Challenge:
                 challenge_name,
                 self.config.validation_timeout,
             )
-            twrv.join(timeout=self.config.validation_timeout)
+            twrv.join(timeout=self.config.validation_timeout + VALIDATION_JOIN_GRACE)
             if twrv.is_alive():
                 timeout_reason = (
                     f"challenge validation timed out after "
@@ -1787,6 +1853,7 @@ class Challenge:
         id_value: str = None,
         is_wildcard: bool = False,
         eab_kid: Optional[str] = None,
+        read_only: bool = False,
     ) -> List[Dict[str, str]]:
         """Retrieve existing or create new challenge set (replaces challengeset_get)."""
         self.logger.debug(
@@ -1806,6 +1873,7 @@ class Challenge:
                 is_wildcard=is_wildcard,
                 config=self.config,
                 url=f"{self.server_name}{self.path_dic['chall_path']}",
+                read_only=read_only,
             )
         except Exception as err:
             error_detail = self.error_handler.handle_error(err)

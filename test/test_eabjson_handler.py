@@ -83,8 +83,11 @@ class TestACMEHandler(unittest.TestCase):
 
     def test_008_mac_key_get_missing_key_file(self):
         """test mac_key_get with kid but no key_file"""
+        from acme2certifier.eabhandlers.base import EABStoreError
+
         with self.assertLogs("test_a2c", level="WARNING") as lcm:
-            self.assertFalse(self.eabhandler.mac_key_get("kid"))
+            with self.assertRaises(EABStoreError):
+                self.eabhandler.mac_key_get("kid")
         self.assertIn(
             "WARNING:test_a2c:MAC key retrieval failed: key_file is None",
             lcm.output,
@@ -104,12 +107,10 @@ class TestACMEHandler(unittest.TestCase):
         """test mac_key_get json reader return bogus values"""
         self.eabhandler.key_file = "file"
         mock_json.return_value = {"foo", "bar"}
-        with self.assertLogs("test_a2c", level="WARNING") as lcm:
-            self.assertFalse(self.eabhandler.mac_key_get("kid"))
-        self.assertIn(
-            "WARNING:test_a2c:MAC key retrieval failed: kid=kid not found in key file",
-            lcm.output,
-        )
+        from acme2certifier.eabhandlers.base import EABStoreError
+
+        with self.assertRaises(EABStoreError):
+            self.eabhandler.mac_key_get("kid")
 
     @patch("json.load")
     @patch("builtins.open", mock_open(read_data="foo"), create=True)
@@ -138,15 +139,37 @@ class TestACMEHandler(unittest.TestCase):
         """test mac_key_get json load exception"""
         self.eabhandler.key_file = "file"
         mock_json.side_effect = Exception("ex_json_load")
+        from acme2certifier.eabhandlers.base import EABStoreError
+
         with self.assertLogs("test_a2c", level="INFO") as lcm:
-            self.assertFalse(self.eabhandler.mac_key_get("kid"))
+            with self.assertRaises(EABStoreError):
+                self.eabhandler.mac_key_get("kid")
         self.assertIn(
             "ERROR:test_a2c:Failed to load EAB key file: ex_json_load", lcm.output
         )
+
+    @patch("json.load")
+    @patch("builtins.open", mock_open(read_data="foo"), create=True)
+    def test_014_key_file_load_exception(self, mock_json):
+        """test key_file_load raises on a load error only if strict is set"""
+        from acme2certifier.eabhandlers.base import EABStoreError
+
+        self.eabhandler.key_file = "file"
+        mock_json.side_effect = Exception("ex_json_load")
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            self.assertEqual({}, self.eabhandler.key_file_load())
+            with self.assertRaises(EABStoreError):
+                self.eabhandler.key_file_load(strict=True)
         self.assertIn(
-            "WARNING:test_a2c:MAC key retrieval failed: kid=kid not found in key file",
-            lcm.output,
+            "ERROR:test_a2c:Failed to load EAB key file: ex_json_load", lcm.output
         )
+
+    def test_015_key_file_load_strict_without_key_file(self):
+        """strict key_file_load raises when key_file is not configured."""
+        from acme2certifier.eabhandlers.base import EABStoreError
+
+        with self.assertRaises(EABStoreError):
+            self.eabhandler.key_file_load(strict=True)
 
 
 if __name__ == "__main__":

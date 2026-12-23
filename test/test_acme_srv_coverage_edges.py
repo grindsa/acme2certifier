@@ -61,7 +61,7 @@ class TestAcmeSrvCoverageEdges(unittest.TestCase):
             "acme.example.com",
         )
 
-    @patch("acme2certifier.acme_srv.helpers.network.requests.get")
+    @patch("acme2certifier.acme_srv.helpers.network.requests.Session.get")
     def test_004_url_get_dns_pinned_invalid_ip_then_non_200_and_path_normalization(
         self, mock_get: Mock
     ) -> None:
@@ -92,7 +92,7 @@ class TestAcmeSrvCoverageEdges(unittest.TestCase):
         self.assertEqual(mock_get.call_args.args[0], "http://203.0.113.10/token-path")
         self.assertEqual(mock_get.call_args.kwargs["headers"]["Host"], "example.org")
 
-    @patch("acme2certifier.acme_srv.helpers.network.requests.get")
+    @patch("acme2certifier.acme_srv.helpers.network.requests.Session.get")
     def test_005_url_get_dns_pinned_read_timeout_returns_last_error(
         self, mock_get: Mock
     ) -> None:
@@ -105,7 +105,7 @@ class TestAcmeSrvCoverageEdges(unittest.TestCase):
         self.assertEqual(code, 500)
         self.assertIn("Read timeout", str(error))
 
-    @patch("acme2certifier.acme_srv.helpers.network.requests.get")
+    @patch("acme2certifier.acme_srv.helpers.network.requests.Session.get")
     def test_006_url_get_dns_pinned_connection_and_generic_exception_paths(
         self, mock_get: Mock
     ) -> None:
@@ -500,6 +500,26 @@ class TestAcmeSrvCoverageEdges(unittest.TestCase):
         self.assertFalse(
             _config_ca_bundle_as_bool_or_path(cfg_bool, "CAhandler", "false")
         )
+
+    def test_025_acme_request_content_type_check(self) -> None:
+        """RFC 8555 JWS media type is accepted with parameters and other case"""
+        from acme2certifier.acme_srv.helpers.acme_http_boot import (
+            acme_request_content_type_check,
+            acme_unsupported_media_type_problem,
+        )
+
+        self.assertTrue(acme_request_content_type_check("application/jose+json"))
+        self.assertTrue(
+            acme_request_content_type_check("application/jose+json; charset=utf-8")
+        )
+        self.assertTrue(acme_request_content_type_check("Application/JOSE+JSON"))
+        self.assertFalse(acme_request_content_type_check(None))
+        self.assertFalse(acme_request_content_type_check(""))
+        self.assertFalse(acme_request_content_type_check("text/plain"))
+        self.assertFalse(acme_request_content_type_check("application/json"))
+        problem = acme_unsupported_media_type_problem()
+        self.assertEqual(415, problem["status"])
+        self.assertEqual("urn:ietf:params:acme:error:malformed", problem["type"])
 
 
 if __name__ == "__main__":

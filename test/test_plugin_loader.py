@@ -69,13 +69,13 @@ def test_235_load_from_file_distinct_section_keys(logger: logging.Logger) -> Non
             sys.modules.pop(name, None)
 
 
-def test_291_ca_handler_load(logger: logging.Logger) -> None:
+def test_236_ca_handler_load(logger: logging.Logger) -> None:
     """test ca_handler_load"""
     config_dic = {"foo": "bar"}
     assert not ca_handler_load(logger, config_dic)
 
 
-def test_292_ca_handler_load(
+def test_237_ca_handler_load(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """test ca_handler_load"""
@@ -89,7 +89,7 @@ def test_292_ca_handler_load(
 
 
 @patch("importlib.import_module")
-def test_293_ca_handler_load(
+def test_238_ca_handler_load(
     mock_imp: MagicMock,
     logger: logging.Logger,
     capture_logs: Callable[..., AbstractContextManager[Any]],
@@ -105,7 +105,7 @@ def test_293_ca_handler_load(
     )
 
 
-def test_294_ca_handler_load_skips_default_when_multi_handler(
+def test_239_ca_handler_load_skips_default_when_multi_handler(
     logger: logging.Logger,
 ) -> None:
     """multi_handler registry section must not import acme_srv.ca_handler"""
@@ -116,7 +116,7 @@ def test_294_ca_handler_load_skips_default_when_multi_handler(
 
 
 @patch("importlib.import_module")
-def test_295_ca_handler_load(mock_imp: MagicMock, logger: logging.Logger) -> None:
+def test_240_ca_handler_load(mock_imp: MagicMock, logger: logging.Logger) -> None:
     """test ca_handler_load"""
     config_dic = {"CAhandler": {"foo": "bar"}}
     mock_imp.return_value = "foo"
@@ -124,7 +124,7 @@ def test_295_ca_handler_load(mock_imp: MagicMock, logger: logging.Logger) -> Non
 
 
 @patch("importlib.import_module")
-def test_296_ca_handler_load_default_deprecated(
+def test_241_ca_handler_load_default_deprecated(
     mock_imp: MagicMock,
     logger: logging.Logger,
     capture_logs: Callable[..., AbstractContextManager[Any]],
@@ -150,7 +150,7 @@ def test_296_ca_handler_load_default_deprecated(
 
 
 @patch("importlib.util")
-def test_297_ca_handler_load(mock_util: MagicMock, logger: logging.Logger) -> None:
+def test_242_ca_handler_load(mock_util: MagicMock, logger: logging.Logger) -> None:
     """test ca_handler_load"""
     config_dic = {"CAhandler": {"handler_file": "foo"}}
     mock_util.module_from_spec = Mock(return_value="foo")
@@ -159,7 +159,7 @@ def test_297_ca_handler_load(mock_util: MagicMock, logger: logging.Logger) -> No
 
 @patch("importlib.import_module")
 @patch("importlib.util")
-def test_298_ca_handler_load(
+def test_243_ca_handler_load(
     mock_util: MagicMock,
     mock_imp: MagicMock,
     logger: logging.Logger,
@@ -179,7 +179,7 @@ def test_298_ca_handler_load(
 
 @patch("importlib.import_module")
 @patch("importlib.util")
-def test_299_ca_handler_load(
+def test_244_ca_handler_load(
     mock_util: MagicMock,
     mock_imp: MagicMock,
     logger: logging.Logger,
@@ -197,13 +197,13 @@ def test_299_ca_handler_load(
     )
 
 
-def test_300_eab_handler_load(logger: logging.Logger) -> None:
+def test_245_eab_handler_load(logger: logging.Logger) -> None:
     """test eab_handler_load without EABhandler section"""
     config_dic = {"foo": "bar"}
     assert not eab_handler_load(logger, config_dic)
 
 
-def test_301_eab_handler_load(
+def test_246_eab_handler_load(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """test eab_handler_load with incomplete EABhandler section"""
@@ -216,14 +216,14 @@ def test_301_eab_handler_load(
     )
 
 
-def test_302_eab_handler_load(logger: logging.Logger) -> None:
+def test_247_eab_handler_load(logger: logging.Logger) -> None:
     """test eab_handler_load with incomplete EABhandler section returns None"""
     config_dic = {"EABhandler": {"foo": "bar"}}
     assert not eab_handler_load(logger, config_dic)
 
 
 @patch("importlib.util")
-def test_303_eab_handler_load(mock_util: MagicMock, logger: logging.Logger) -> None:
+def test_248_eab_handler_load(mock_util: MagicMock, logger: logging.Logger) -> None:
     """test eab_handler_load"""
     config_dic = {"EABhandler": {"eab_handler_file": "foo"}}
     mock_util.module_from_spec = Mock(return_value="foo")
@@ -231,7 +231,7 @@ def test_303_eab_handler_load(mock_util: MagicMock, logger: logging.Logger) -> N
 
 
 @patch("importlib.util")
-def test_304_eab_handler_load(
+def test_249_eab_handler_load(
     mock_util: MagicMock,
     logger: logging.Logger,
     capture_logs: Callable[..., AbstractContextManager[Any]],
@@ -249,7 +249,7 @@ def test_304_eab_handler_load(
 
 
 @patch("importlib.util")
-def test_305_eab_handler_load(
+def test_250_eab_handler_load(
     mock_util: MagicMock,
     logger: logging.Logger,
     capture_logs: Callable[..., AbstractContextManager[Any]],
@@ -266,20 +266,20 @@ def test_305_eab_handler_load(
     assert "Loading default EABhandler failed" not in "".join(lcm.output)
 
 
-def test_306_hooks_load(logger: logging.Logger) -> None:
+def test_251_hooks_load(logger: logging.Logger) -> None:
     """test hooks load with empty config_dic"""
     config_dic = {}
     assert not hooks_load(logger, config_dic)
 
 
-def test_307_hooks_load(logger: logging.Logger) -> None:
+def test_252_hooks_load(logger: logging.Logger) -> None:
     """test hooks load with hooks but no hooks_file in config_dic"""
     config_dic = {"Hooks": {"foo": "bar"}}
     assert not hooks_load(logger, config_dic)
 
 
 @patch("importlib.util")
-def test_308_hooks_load(mock_util: MagicMock, logger: logging.Logger) -> None:
+def test_253_hooks_load(mock_util: MagicMock, logger: logging.Logger) -> None:
     """test hooks load with hooks but no hooks_file in  config_dic"""
     config_dic = {"Hooks": {"hooks_file": "bar"}}
     mock_util.module_from_spec = Mock(return_value="foo")
@@ -289,7 +289,7 @@ def test_308_hooks_load(mock_util: MagicMock, logger: logging.Logger) -> None:
 
 
 @patch("importlib.util")
-def test_309_hooks_load(
+def test_254_hooks_load(
     mock_util: MagicMock,
     logger: logging.Logger,
     capture_logs: Callable[..., AbstractContextManager[Any]],
@@ -306,7 +306,7 @@ def test_309_hooks_load(
 
 
 @patch("importlib.import_module")
-def test_310_ca_handler_load_module(
+def test_255_ca_handler_load_module(
     mock_imp: MagicMock, logger: logging.Logger
 ) -> None:
     """test ca_handler_load via handler_module"""
@@ -317,7 +317,7 @@ def test_310_ca_handler_load_module(
 
 
 @patch("importlib.import_module")
-def test_311_eab_handler_load_module(
+def test_256_eab_handler_load_module(
     mock_imp: MagicMock, logger: logging.Logger
 ) -> None:
     """test eab_handler_load via eab_handler_module"""
@@ -328,7 +328,7 @@ def test_311_eab_handler_load_module(
 
 
 @patch("importlib.import_module")
-def test_312_hooks_load_module(mock_imp: MagicMock, logger: logging.Logger) -> None:
+def test_257_hooks_load_module(mock_imp: MagicMock, logger: logging.Logger) -> None:
     """test hooks_load via hooks_module"""
     config_dic = {"Hooks": {"hooks_module": "pkg.hooks"}}
     mock_imp.return_value = "mod"
@@ -337,7 +337,7 @@ def test_312_hooks_load_module(mock_imp: MagicMock, logger: logging.Logger) -> N
 
 
 @patch("importlib.util")
-def test_313_ca_handler_load_file_deprecated(
+def test_258_ca_handler_load_file_deprecated(
     mock_util: MagicMock,
     logger: logging.Logger,
     capture_logs: Callable[..., AbstractContextManager[Any]],
@@ -352,7 +352,7 @@ def test_313_ca_handler_load_file_deprecated(
 
 @patch("importlib.import_module")
 @patch("importlib.util")
-def test_314_ca_handler_module_preferred_over_file(
+def test_259_ca_handler_module_preferred_over_file(
     mock_util: MagicMock,
     mock_imp: MagicMock,
     logger: logging.Logger,
@@ -370,7 +370,7 @@ def test_314_ca_handler_module_preferred_over_file(
 
 
 @patch("importlib.import_module")
-def test_315_ca_handler_load_info_once(
+def test_260_ca_handler_load_info_once(
     mock_imp: MagicMock,
     logger: logging.Logger,
     capture_logs: Callable[..., AbstractContextManager[Any]],
@@ -392,7 +392,7 @@ def test_315_ca_handler_load_info_once(
 
 
 @patch("importlib.import_module")
-def test_316_eab_handler_load_info_once(
+def test_261_eab_handler_load_info_once(
     mock_imp: MagicMock,
     logger: logging.Logger,
     capture_logs: Callable[..., AbstractContextManager[Any]],
@@ -413,7 +413,7 @@ def test_316_eab_handler_load_info_once(
 
 
 @patch("importlib.import_module")
-def test_317_hooks_load_info_once(
+def test_262_hooks_load_info_once(
     mock_imp: MagicMock,
     logger: logging.Logger,
     capture_logs: Callable[..., AbstractContextManager[Any]],
@@ -433,7 +433,7 @@ def test_317_hooks_load_info_once(
     plugin_loader._HANDLER_LOAD_LOGGED.clear()
 
 
-def test_318_is_filesystem_path() -> None:
+def test_263_is_filesystem_path() -> None:
     """_is_filesystem_path distinguishes paths from dotted module names"""
     from acme2certifier.acme_srv.helpers.plugin_loader import _is_filesystem_path
 
@@ -447,7 +447,7 @@ def test_318_is_filesystem_path() -> None:
 
 
 @patch("importlib.util")
-def test_319_ca_handler_module_path(
+def test_264_ca_handler_module_path(
     mock_util: MagicMock, logger: logging.Logger
 ) -> None:
     """handler_module with a filesystem path uses file load"""
@@ -461,7 +461,7 @@ def test_319_ca_handler_module_path(
 
 
 @patch("importlib.import_module")
-def test_320_ca_handler_module_dotted_not_path(
+def test_265_ca_handler_module_dotted_not_path(
     mock_imp: MagicMock, logger: logging.Logger
 ) -> None:
     """handler_module dotted name still uses import_module"""
@@ -474,7 +474,7 @@ def test_320_ca_handler_module_dotted_not_path(
 
 
 @patch("importlib.util")
-def test_321_eab_handler_module_path(
+def test_266_eab_handler_module_path(
     mock_util: MagicMock, logger: logging.Logger
 ) -> None:
     """eab_handler_module with a filesystem path uses file load"""
@@ -485,7 +485,7 @@ def test_321_eab_handler_module_path(
 
 
 @patch("importlib.util")
-def test_322_hooks_module_path(mock_util: MagicMock, logger: logging.Logger) -> None:
+def test_267_hooks_module_path(mock_util: MagicMock, logger: logging.Logger) -> None:
     """hooks_module with a filesystem path uses file load"""
     config_dic = {"Hooks": {"hooks_module": "/volume/hooks.py"}}
     mock_util.module_from_spec = Mock(return_value="hooks_path")
@@ -493,7 +493,7 @@ def test_322_hooks_module_path(mock_util: MagicMock, logger: logging.Logger) -> 
     mock_util.spec_from_file_location.assert_called()
 
 
-def test_627_plugin_loader_gap_coverage(
+def test_268_plugin_loader_gap_coverage(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """Cover remaining plugin_loader branches"""
@@ -569,7 +569,7 @@ def test_627_plugin_loader_gap_coverage(
         assert any(("Loaded DB handler" in line for line in lcm.output))
 
 
-def test_687_load_from_file_spec_none(
+def test_269_load_from_file_spec_none(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """_load_from_file logs CRITICAL when spec_from_file_location returns None"""
@@ -586,7 +586,7 @@ def test_687_load_from_file_spec_none(
     assert any(("Loading X failed with err:" in msg for msg in lcm.output))
 
 
-def test_688_loaded_identity_partial() -> None:
+def test_270_loaded_identity_partial() -> None:
     """_loaded_identity falls back when name or path is missing"""
     from types import SimpleNamespace
     from acme2certifier.acme_srv.helpers.plugin_loader import _loaded_identity
@@ -599,7 +599,7 @@ def test_688_loaded_identity_partial() -> None:
     )
 
 
-def test_689_section_flag_true_missing_and_invalid() -> None:
+def test_271_section_flag_true_missing_and_invalid() -> None:
     """_section_flag_true handles missing sections, invalid booleans, and dicts"""
     from acme2certifier.acme_srv.helpers.plugin_loader import _section_flag_true
 
@@ -620,7 +620,7 @@ def test_689_section_flag_true_missing_and_invalid() -> None:
     assert _section_flag_true({"CAhandler": _Section()}, "CAhandler", "multi_handler")
 
 
-def test_690_ca_handler_load_from_section_missing(
+def test_272_ca_handler_load_from_section_missing(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """ca_handler_load_from_section errors when the section is absent"""
@@ -636,7 +636,7 @@ def test_690_ca_handler_load_from_section_missing(
     )
 
 
-def test_691_ca_handler_load_from_section_no_fallback(
+def test_273_ca_handler_load_from_section_no_fallback(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """Named handler load failures do not fall back when allow_default_fallback is False"""

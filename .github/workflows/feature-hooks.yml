@@ -415,7 +415,7 @@ jobs:
           sudo echo "subject_prefix: [ACME]" >> examples/Docker/data/acme_srv.cfg
           sudo echo "rcpt: $JUM_ADDR" >> examples/Docker/data/acme_srv.cfg
           sudo sed -i "s/challenge_validation_disable: False/challenge_validation_disable: True/g" examples/Docker/data/acme_srv.cfg
-          sudo sed -i "s/debug: True/debug: True\nappname: acme2certifier\nsmtp_server: mailserver.acme\nsmtp_port: 465\nsmtp_use_tls: True\nconnection_timeout: 30\nusername: $JUM_ADDR\npassword: $JUM_PASSWORD\nemail_address: $A2C_ADDR\n/g" examples/Docker/data/acme_srv.cfg
+          sudo sed -i "s/debug: True/debug: True\nappname: acme2certifier\nsmtp_server: mailserver.acme\nsmtp_port: 465\nsmtp_use_tls: True\nemail_ssl_verify: False\nconnection_timeout: 30\nusername: $JUM_ADDR\npassword: $JUM_PASSWORD\nemail_address: $A2C_ADDR\n/g" examples/Docker/data/acme_srv.cfg
         env:
           HOOKS_CHECKSUM: ${{ secrets.HOOKS_CHECKSUM }}
 
@@ -809,7 +809,7 @@ jobs:
           sudo echo "subject_prefix: [ACME]" >> data/volume/acme_srv.cfg
           sudo echo "rcpt: $JUM_ADDR" >> data/volume/acme_srv.cfg
           sudo sed -i "s/challenge_validation_disable: False/challenge_validation_disable: True/g" data/volume/acme_srv.cfg
-          sudo sed -i "s/debug: True/debug: True\nappname: acme2certifier\nsmtp_server: mailserver.acme\nsmtp_port: 465\nsmtp_use_tls: True\nconnection_timeout: 30\nusername: $JUM_ADDR\npassword: $JUM_PASSWORD\nemail_address: $A2C_ADDR\n/g" data/volume/acme_srv.cfg
+          sudo sed -i "s/debug: True/debug: True\nappname: acme2certifier\nsmtp_server: mailserver.acme\nsmtp_port: 465\nsmtp_use_tls: True\nemail_ssl_verify: False\nconnection_timeout: 30\nusername: $JUM_ADDR\npassword: $JUM_PASSWORD\nemail_address: $A2C_ADDR\n/g" data/volume/acme_srv.cfg
 
       - name: "Acknowledge naked challenge_validation_disable"
         uses: ./.github/actions/set_break_glass

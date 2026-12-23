@@ -246,7 +246,7 @@ class TestACMEHandler(unittest.TestCase):
         parser = configparser.ConfigParser()
         parser["CAhandler"] = {"ca_bundle": ""}
         self.cahandler._config_ca_load(parser)
-        self.assertFalse(self.cahandler.ca_bundle)
+        self.assertTrue(self.cahandler.ca_bundle)
         self.assertFalse(self.cahandler.cert_profile_name)
         self.assertEqual(0, self.cahandler.polling_timeout)
 
@@ -960,6 +960,25 @@ class TestACMEHandler(unittest.TestCase):
         self.assertFalse(mock_recode.called)
         self.assertFalse(mock_pem.called)
         self.assertFalse(mock_enroll.called)
+
+    @patch(
+        "acme2certifier.cahandlers.openxpki_ca_handler.eab_profile_header_info_check"
+    )
+    def test_065_enroll_rebuilds_session_from_profile(self, mock_eab):
+        """enroll rebuilds the client-cert session from profile attributes"""
+
+        def _apply_profile(_logger, cahandler, _csr, _field):
+            cahandler.client_cert = "kid-cert"
+            cahandler.client_key = "kid-key"
+            return "stop"
+
+        mock_eab.side_effect = _apply_profile
+        self.cahandler.host = "https://openxpki.example"
+        self.cahandler.eab_profiling = True
+        self.cahandler.client_cert = "server-cert"
+        self.cahandler.client_key = "server-key"
+        self.assertEqual(("stop", None, None, None), self.cahandler.enroll("csr"))
+        self.assertEqual(("kid-cert", "kid-key"), self.cahandler.session.cert)
 
 
 if __name__ == "__main__":

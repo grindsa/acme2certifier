@@ -2,6 +2,8 @@
 """Network utilities for acme2certifier"""
 
 import html
+import http.client
+import io
 import ipaddress
 import socket
 import ssl
@@ -17,7 +19,7 @@ import socks
 import dns.resolver
 import requests
 from requests.adapters import HTTPAdapter
-from .config import load_config
+from .config import csr_certificates_search, load_config
 from .validation import ipv6_chk
 from .encoding import convert_string_to_byte, b64_encode
 from .global_variables import USER_AGENT
@@ -31,6 +33,11 @@ _HTTP01_VALIDATION_TIMED_OUT = "HTTP-01 validation timed out"
 # HTTP-01 key authorization is ~80–100 bytes; keep a small hard cap against
 # oversize / gzip-bomb responses (M9).
 HTTP01_MAX_RESPONSE_BYTES = 10 * 1024
+# Upper bound for one complete HTTP-01 reply as it arrives on the connection:
+# status line, headers, chunk framing, body and trailers. The body cap above is
+# checked only after http.client and requests have read and parsed the whole
+# header section (and looked through it for cookies).
+HTTP01_MAX_WIRE_BYTES = 64 * 1024
 
 
 def _caaidentities_parse(logger: logging.Logger, value: str) -> List[str]:
@@ -104,11 +111,15 @@ def _handle_dns_exception(
         dns.resolver.Timeout: f"DNS query timeout for {host}",
     }
 
+    # error_detail may be handed to the ACME client inside a challenge error, so
+    # it carries the class name only; the full text (resolver addresses) is logged
     error_detail = error_mappings.get(
-        type(error), f"DNS resolution error: {str(error)}"
+        type(error), f"DNS resolution error: {type(error).__name__}"
     )
 
-    logger.debug("Error resolving %s with type %s: %s", host, rrtype, error_detail)
+    logger.debug(
+        "Error resolving %s with type %s: %s (%s)", host, rrtype, error_detail, error
+    )
     errors_encountered.append(f"{rrtype}: {error_detail}")
 
 
@@ -811,7 +822,127 @@ def _http01_sni_hostname(host_header: str) -> Optional[str]:
         return host or None
 
 
-class _HostHeaderSSLAdapter(HTTPAdapter):
+class _Http01DeadlineReader(io.RawIOBase):
+    """Raw socket reader that gives up at the HTTP-01 wall-clock deadline.
+
+    requests/urllib3 apply ``timeout`` to each socket read on its own, so a
+    peer trickling one byte per read never runs into it. Here every read is
+    allowed only the time left until *deadline*, and none starts after it.
+    """
+
+    def __init__(self, sock: Any, raw: Any, deadline: float) -> None:
+        super().__init__()
+        self._sock = sock
+        self._raw = raw
+        self._deadline = deadline
+
+    def readable(self) -> bool:
+        return True
+
+    def fileno(self) -> int:
+        return self._raw.fileno()
+
+    def readinto(self, buffer: Any) -> Optional[int]:
+        remaining = _http01_remaining_timeout(self._deadline)
+        if remaining is None:
+            raise socket.timeout(_HTTP01_VALIDATION_TIMED_OUT)
+        timeout = self._sock.gettimeout()
+        if timeout is None or timeout > remaining:
+            self._sock.settimeout(remaining)
+        return self._raw.readinto(buffer)
+
+    def close(self) -> None:
+        self._raw.close()
+        super().close()
+
+
+class _Http01CappedReader(io.RawIOBase):
+    """Raw reader of one HTTP-01 reply which raises beyond *limit* bytes."""
+
+    def __init__(self, raw_fp: Any, limit: int) -> None:
+        super().__init__()
+        self._raw_fp = raw_fp
+        self._limit = limit
+        self._left = limit
+
+    def readable(self) -> bool:
+        """The stream can be read (io.BufferedReader requires it)."""
+        return True
+
+    def fileno(self) -> int:
+        """File descriptor of the underlying connection."""
+        return self._raw_fp.fileno()
+
+    def readinto(self, buffer: Any) -> Optional[int]:
+        """Do a single read on the connection and account for its bytes."""
+        # readinto1: take what is there; do not wait until the buffer is full
+        readinto1 = getattr(self._raw_fp, "readinto1", None)
+        if readinto1 is not None:
+            count = readinto1(buffer)
+        else:
+            count = self._raw_fp.readinto(buffer)
+        self._left -= count or 0
+        if self._left < 0:
+            raise http.client.HTTPException(
+                f"HTTP-01 reply exceeds {self._limit} bytes"
+            )
+        return count
+
+    def close(self) -> None:
+        """Close the file object of the connection together with the reader."""
+        try:
+            self._raw_fp.close()
+        finally:
+            super().close()
+
+
+def _http01_deadline_connection_cls(base: Any, deadline: float) -> Any:
+    """Derive a urllib3 connection class whose responses are read until *deadline*."""
+
+    class _Http01DeadlineResponse(http.client.HTTPResponse):
+        def __init__(self, sock: Any, *args: Any, **kwargs: Any) -> None:
+            super().__init__(sock, *args, **kwargs)
+            self.fp = io.BufferedReader(
+                _Http01CappedReader(
+                    _Http01DeadlineReader(sock, self.fp.detach(), deadline),
+                    HTTP01_MAX_WIRE_BYTES,
+                )
+            )
+
+    class _Http01DeadlineConnection(base):
+        http01_deadline = deadline
+        response_class = _Http01DeadlineResponse
+
+    return _Http01DeadlineConnection
+
+
+class _Http01DeadlineAdapter(HTTPAdapter):
+    """Adapter limiting header and body reads to a monotonic *deadline*."""
+
+    def __init__(self, deadline: Optional[float] = None, **kwargs: Any) -> None:
+        self._http01_deadline = deadline
+        super().__init__(**kwargs)
+
+    def _http01_deadline_apply(self, pool: Any) -> Any:
+        if self._http01_deadline is not None and not hasattr(
+            pool.ConnectionCls, "http01_deadline"
+        ):
+            pool.ConnectionCls = _http01_deadline_connection_cls(
+                pool.ConnectionCls, self._http01_deadline
+            )
+        return pool
+
+    def get_connection_with_tls_context(self, *args: Any, **kwargs: Any) -> Any:
+        return self._http01_deadline_apply(
+            super().get_connection_with_tls_context(*args, **kwargs)
+        )
+
+    def get_connection(self, *args: Any, **kwargs: Any) -> Any:
+        # older requests (before 2.32) selects the connection pool through this hook
+        return self._http01_deadline_apply(super().get_connection(*args, **kwargs))
+
+
+class _HostHeaderSSLAdapter(_Http01DeadlineAdapter):
     """HTTPS adapter: dial by IP but use Host header for SNI / cert hostname.
 
     Plain ``requests.get('https://<ip>', headers={'Host': name})`` sends SNI as
@@ -835,6 +966,20 @@ class _HostHeaderSSLAdapter(HTTPAdapter):
         return super().send(request, **kwargs)
 
 
+class _Http01Session(requests.Session):
+    """Session that leaves the body of a redirect response on the socket.
+
+    ``allow_redirects=False`` and ``stream=True`` are not enough: to fill in
+    ``Response.next`` requests still reads, and transparently decompresses, the
+    whole body of a redirect response. Announcing no redirect target skips that
+    step; ``Response.is_redirect`` and the ``Location`` header stay as they are.
+    """
+
+    def get_redirect_target(self, resp: Any) -> Optional[str]:
+        """Always None: the caller validates and follows redirects on its own."""
+        return None
+
+
 def _http01_single_get(
     logger: logging.Logger,
     connect_url: str,
@@ -843,39 +988,36 @@ def _http01_single_get(
     verify: bool,
     timeout: float,
     proxies: Dict[str, str],
+    deadline: Optional[float] = None,
 ) -> Tuple[Optional[Any], int, Optional[str]]:
     """One HTTP GET with redirects disabled. Returns (response, status, error).
 
     Uses ``stream=True`` so the caller can enforce ``HTTP01_MAX_RESPONSE_BYTES``.
+    The session takes no more than ``HTTP01_MAX_WIRE_BYTES`` of the reply.
+    No read of the response (headers or streamed body) goes past *deadline*,
+    a ``time.monotonic()`` value; without one it is *timeout* seconds from now.
     """
     logger.debug("Helper._http01_single_get(%s)", connect_url)
-    use_host_sni = connect_url.lower().startswith("https:") and bool(
-        _http01_sni_hostname(headers.get("Host", ""))
-    )
+    if deadline is None:
+        deadline = time.monotonic() + timeout
+    is_https = connect_url.lower().startswith("https:")
+    session = _Http01Session()
     try:
-        if use_host_sni:
+        if is_https and _http01_sni_hostname(headers.get("Host", "")):
             # Pin to IP in the URL while presenting the logical name via SNI.
-            session = requests.Session()
-            session.mount("https://", _HostHeaderSSLAdapter())
-            req = session.get(
-                connect_url,
-                verify=verify,
-                timeout=timeout,
-                headers=headers,
-                proxies=proxies,
-                allow_redirects=False,
-                stream=True,
-            )
+            adapter = _HostHeaderSSLAdapter(deadline)
         else:
-            req = requests.get(
-                connect_url,
-                verify=verify,
-                timeout=timeout,
-                headers=headers,
-                proxies=proxies,
-                allow_redirects=False,
-                stream=True,
-            )
+            adapter = _Http01DeadlineAdapter(deadline)
+        session.mount("https://" if is_https else "http://", adapter)
+        req = session.get(
+            connect_url,
+            verify=verify,
+            timeout=timeout,
+            headers=headers,
+            proxies=proxies,
+            allow_redirects=False,
+            stream=True,
+        )
         return req, req.status_code, None
     except requests.exceptions.ReadTimeout:
         error_msg = f"Could not fetch URL: {connect_url} - Read timeout."
@@ -889,6 +1031,8 @@ def _http01_single_get(
         error_msg = f"Could not fetch URL: {connect_url}: {err}"
         logger.error(error_msg)
         return None, 500, error_msg
+    finally:
+        session.close()
 
 
 _HTTP01_GET_ENDED = "Helper._url_get_http01() ended: %s"
@@ -937,6 +1081,7 @@ def _http01_fetch_via_pins(
             verify=verify,
             timeout=min(timeout, remaining),
             proxies={},
+            deadline=deadline,
         )
         if req is not None:
             logger.debug(
@@ -980,6 +1125,7 @@ def _http01_fetch_via_hostname(
             verify=verify,
             timeout=min(timeout, remaining),
             proxies=proxies,
+            deadline=deadline,
         )
     finally:
         if use_custom_dns:
@@ -1433,7 +1579,10 @@ def header_info_get(
         from acme2certifier.acme_srv.db_handler import DBstore  # pylint: disable=c0415
 
         dbstore = DBstore(logger=logger)
-        result = dbstore.certificates_search(field_name, csr, vlist)
+        if field_name == "csr":
+            result = csr_certificates_search(dbstore, csr, vlist)
+        else:
+            result = dbstore.certificates_search(field_name, csr, vlist)
     except Exception as err:
         result = []
         logger.error(
@@ -1518,6 +1667,8 @@ def encode_url(logger: logging.Logger, input_string: str) -> str:
 
 
 RETRYABLE_STATUS_CODES = {500, 502, 503, 504}
+# Redirect answers that must not be treated as a CA success if they are not followed.
+REDIRECT_STATUS_CODES = {301, 302, 303, 307, 308}
 
 # Credential headers stripped on cross-origin redirects (requests only strips Authorization).
 _SENSITIVE_REDIRECT_HEADERS = frozenset(
@@ -1539,6 +1690,20 @@ else:  # pragma: no cover - module reload
         "_a2c_original_rebuild_auth",
         requests.Session.rebuild_auth,
     )
+
+# Unpatched requests.Session.resolve_redirects (captured once before our wrapper).
+if not getattr(requests.Session, "_a2c_resolve_redirects_patched", False):
+    _ORIGINAL_SESSION_RESOLVE_REDIRECTS = requests.Session.resolve_redirects
+else:  # pragma: no cover - module reload
+    _ORIGINAL_SESSION_RESOLVE_REDIRECTS = getattr(
+        requests.Session,
+        "_a2c_original_resolve_redirects",
+        requests.Session.resolve_redirects,
+    )
+
+
+class CrossOriginRedirectRefused(requests.exceptions.RequestException):
+    """Raised when a request is redirected to another scheme, host, or port."""
 
 
 def _is_credential_header(name: str) -> bool:
@@ -1569,13 +1734,96 @@ def _a2c_session_rebuild_auth(self, prepared_request, response):
         _strip_credential_headers(prepared_request)
 
 
+def _a2c_session_resolve_redirects(
+    self,
+    resp,
+    req,
+    stream=False,
+    timeout=None,
+    verify=True,
+    cert=None,
+    proxies=None,
+    yield_requests=False,
+    **adapter_kwargs,
+):
+    """Follow redirects only while the next hop stays on the same origin.
+
+    ``yield_requests=True`` is used by ``requests`` to fill ``response.next``
+    when ``allow_redirects=False`` (HTTP-01). That path must not raise: the
+    caller inspects ``Location`` and applies its own redirect policy.
+    """
+    if yield_requests:
+        yield from _ORIGINAL_SESSION_RESOLVE_REDIRECTS(
+            self,
+            resp,
+            req,
+            stream=stream,
+            timeout=timeout,
+            verify=verify,
+            cert=cert,
+            proxies=proxies,
+            yield_requests=True,
+            **adapter_kwargs,
+        )
+        return
+
+    had_instance_send = "send" in self.__dict__
+    original_instance_send = self.__dict__.get("send")
+    previous_url = resp.request.url if resp.request is not None else resp.url
+    original_send = self.send
+
+    def _guarded_send(request, **send_kwargs):
+        nonlocal previous_url
+        next_url = request.url
+        if previous_url and next_url and self.should_strip_auth(previous_url, next_url):
+            raise CrossOriginRedirectRefused(
+                f"Redirect to another origin refused: {next_url}",
+                response=resp,
+            )
+        response = original_send(request, **send_kwargs)
+        previous_url = next_url
+        return response
+
+    self.send = _guarded_send
+    try:
+        yield from _ORIGINAL_SESSION_RESOLVE_REDIRECTS(
+            self,
+            resp,
+            req,
+            stream=stream,
+            timeout=timeout,
+            verify=verify,
+            cert=cert,
+            proxies=proxies,
+            yield_requests=False,
+            **adapter_kwargs,
+        )
+    finally:
+        if had_instance_send:
+            self.send = original_instance_send
+        else:
+            del self.send
+
+
 def _install_session_rebuild_auth_patch() -> None:
     """Patch requests.Session so requests.get/post and custom Sessions all strip."""
+    _install_session_resolve_redirects_patch()
     if getattr(requests.Session, "_a2c_rebuild_auth_patched", False):
         return
     requests.Session._a2c_original_rebuild_auth = _ORIGINAL_SESSION_REBUILD_AUTH
     requests.Session.rebuild_auth = _a2c_session_rebuild_auth
     requests.Session._a2c_rebuild_auth_patched = True
+
+
+def _install_session_resolve_redirects_patch() -> None:
+    """Patch requests.Session so CA redirects cannot leave the requested origin."""
+    if getattr(requests.Session, "_a2c_resolve_redirects_patched", False):
+        return
+    requests.Session._a2c_original_resolve_redirects = (
+        _ORIGINAL_SESSION_RESOLVE_REDIRECTS
+    )
+    requests.Session.resolve_redirects = _a2c_session_resolve_redirects
+    requests.Session._a2c_resolve_redirects_patched = True
 
 
 _install_session_rebuild_auth_patch()
@@ -1638,6 +1886,13 @@ def _request_parse_response(
 ) -> Tuple[int, Optional[Union[Dict, str]]]:
     """Parse HTTP response body as JSON when possible."""
     code = api_response.status_code
+    if code in REDIRECT_STATUS_CODES:
+        logger.error(
+            "Request_operation refused to follow a redirect (%s) to %s",
+            code,
+            api_response.headers.get("Location"),
+        )
+        return code, "Redirect refused"
     if not api_response.text:
         return code, None
 

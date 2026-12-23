@@ -3,12 +3,15 @@
 
 from __future__ import annotations
 
+import importlib
 import logging
 import os
-from collections.abc import Callable
+import sys
+from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager
+from types import ModuleType
 from typing import Any
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import MagicMock, Mock, call, patch
 
 import pytest
 
@@ -24,6 +27,35 @@ from acme2certifier.acme_srv.helpers.eab import (
 )
 
 pytestmark = pytest.mark.usefixtures("clear_config_cache", "_silence_logging")
+
+_DB_HANDLER = "acme2certifier.acme_srv.db_handler"
+
+
+@pytest.fixture
+def real_db_handler() -> Iterator[ModuleType]:
+    """Reload the real db_handler so DBstore patches hit the imported module."""
+    import acme2certifier.acme_srv as acme_srv
+
+    previous = sys.modules.get(_DB_HANDLER)
+    previous_attr = getattr(acme_srv, "db_handler", None)
+    loaded = previous_attr if isinstance(previous_attr, ModuleType) else None
+    if loaded is None:
+        sys.modules.pop(_DB_HANDLER, None)
+        loaded = importlib.import_module(_DB_HANDLER)
+    sys.modules[_DB_HANDLER] = loaded
+    acme_srv.db_handler = loaded
+    try:
+        yield loaded
+    finally:
+        if previous is None:
+            sys.modules.pop(_DB_HANDLER, None)
+        else:
+            sys.modules[_DB_HANDLER] = previous
+        if previous_attr is None:
+            if hasattr(acme_srv, "db_handler"):
+                delattr(acme_srv, "db_handler")
+        else:
+            acme_srv.db_handler = previous_attr
 
 
 def test_410_eab_profile_string_check(
@@ -732,7 +764,7 @@ def test_440_eab_profile_check(
 
 
 @patch("acme2certifier.acme_srv.helpers.eab.cn_validate")
-def test_448_eab_profile_subjet_string_check(
+def test_441_eab_profile_subjet_string_check(
     mock_validate: MagicMock, logger: logging.Logger
 ) -> None:
     """test eab_profile_subject_string_check()"""
@@ -744,7 +776,7 @@ def test_448_eab_profile_subjet_string_check(
 
 
 @patch("acme2certifier.acme_srv.helpers.eab.cn_validate")
-def test_449_eab_profile_subjet_string_check(
+def test_442_eab_profile_subjet_string_check(
     mock_validate: MagicMock, logger: logging.Logger
 ) -> None:
     """test eab_profile_subject_string_check()"""
@@ -754,7 +786,7 @@ def test_449_eab_profile_subjet_string_check(
 
 
 @patch("acme2certifier.acme_srv.helpers.eab.cn_validate")
-def test_450_eab_profile_subjet_string_check(
+def test_443_eab_profile_subjet_string_check(
     mock_validate: MagicMock, logger: logging.Logger
 ) -> None:
     """test eab_profile_subject_string_check()"""
@@ -764,7 +796,7 @@ def test_450_eab_profile_subjet_string_check(
 
 
 @patch("acme2certifier.acme_srv.helpers.eab.cn_validate")
-def test_451_eab_profile_subjet_string_check(
+def test_444_eab_profile_subjet_string_check(
     mock_validate: MagicMock, logger: logging.Logger
 ) -> None:
     """test eab_profile_subject_string_check()"""
@@ -776,7 +808,7 @@ def test_451_eab_profile_subjet_string_check(
 
 
 @patch("acme2certifier.acme_srv.helpers.eab.cn_validate")
-def test_452_eab_profile_subjet_string_check(
+def test_445_eab_profile_subjet_string_check(
     mock_validate: MagicMock, logger: logging.Logger
 ) -> None:
     """test eab_profile_subject_string_check()"""
@@ -786,7 +818,7 @@ def test_452_eab_profile_subjet_string_check(
 
 
 @patch("acme2certifier.acme_srv.helpers.eab.cn_validate")
-def test_453_eab_profile_subjet_string_check(
+def test_446_eab_profile_subjet_string_check(
     mock_validate: MagicMock, logger: logging.Logger
 ) -> None:
     """test eab_profile_subject_string_check()"""
@@ -799,7 +831,7 @@ def test_453_eab_profile_subjet_string_check(
 
 
 @patch("acme2certifier.acme_srv.helpers.eab.cn_validate")
-def test_454_eab_profile_subjet_string_check(
+def test_447_eab_profile_subjet_string_check(
     mock_validate: MagicMock, logger: logging.Logger
 ) -> None:
     """test eab_profile_subject_string_check()"""
@@ -813,7 +845,7 @@ def test_454_eab_profile_subjet_string_check(
 
 @patch("acme2certifier.acme_srv.helpers.eab.eab_profile_subject_string_check")
 @patch("acme2certifier.acme_srv.helpers.eab.csr_subject_get")
-def test_455_eab_profile_subject_check(
+def test_448_eab_profile_subject_check(
     mock_cn: MagicMock, mock_strchk: MagicMock, logger: logging.Logger
 ) -> None:
     """test eab_profile_subject_check()"""
@@ -825,7 +857,7 @@ def test_455_eab_profile_subject_check(
 
 @patch("acme2certifier.acme_srv.helpers.eab.eab_profile_subject_string_check")
 @patch("acme2certifier.acme_srv.helpers.eab.csr_subject_get")
-def test_456_eab_profile_subject_check(
+def test_449_eab_profile_subject_check(
     mock_cn: MagicMock, mock_strchk: MagicMock, logger: logging.Logger
 ) -> None:
     """test eab_profile_subject_check()"""
@@ -837,7 +869,7 @@ def test_456_eab_profile_subject_check(
 
 @patch("acme2certifier.acme_srv.helpers.eab.eab_profile_subject_string_check")
 @patch("acme2certifier.acme_srv.helpers.eab.csr_subject_get")
-def test_457_eab_profile_subject_check(
+def test_450_eab_profile_subject_check(
     mock_cn: MagicMock, mock_strchk: MagicMock, logger: logging.Logger
 ) -> None:
     """test eab_profile_subject_check()"""
@@ -849,7 +881,7 @@ def test_457_eab_profile_subject_check(
 
 @patch("acme2certifier.acme_srv.helpers.eab.eab_profile_subject_string_check")
 @patch("acme2certifier.acme_srv.helpers.eab.csr_subject_get")
-def test_458_eab_profile_subject_check(
+def test_451_eab_profile_subject_check(
     mock_cn: MagicMock, mock_strchk: MagicMock, logger: logging.Logger
 ) -> None:
     """test eab_profile_subject_check()"""
@@ -865,7 +897,7 @@ def test_458_eab_profile_subject_check(
     "acme2certifier.acme_srv.helpers.encoding.b64_url_recode",
     return_value="encoded_cert",
 )
-def test_523_eab_profile_revocation_check_str_value(
+def test_452_eab_profile_revocation_check_str_value(
     mock_b64_url_recode: MagicMock, logger: logging.Logger
 ) -> None:
     """eab_profile_dic with a string value"""
@@ -886,7 +918,7 @@ def test_523_eab_profile_revocation_check_str_value(
     "acme2certifier.acme_srv.helpers.encoding.b64_url_recode",
     return_value="encoded_cert",
 )
-def test_524_eab_profile_revocation_check_str_and_ignore_value(
+def test_453_eab_profile_revocation_check_str_and_ignore_value(
     mock_b64_url_recode: MagicMock, logger: logging.Logger
 ) -> None:
     """eab_profile_dic with a string value"""
@@ -907,7 +939,7 @@ def test_524_eab_profile_revocation_check_str_and_ignore_value(
     "acme2certifier.acme_srv.helpers.encoding.b64_url_recode",
     return_value="encoded_cert",
 )
-def test_525_eab_profile_revocation_check_list_value(
+def test_454_eab_profile_revocation_check_list_value(
     mock_b64_url_recode: MagicMock, logger: logging.Logger
 ) -> None:
     """eab_profile_dic with a list value"""
@@ -926,7 +958,7 @@ def test_525_eab_profile_revocation_check_list_value(
     "acme2certifier.acme_srv.helpers.encoding.b64_url_recode",
     return_value="encoded_cert",
 )
-def test_526_eab_profile_revocation_check_list_value_fallback(
+def test_455_eab_profile_revocation_check_list_value_fallback(
     mock_b64_url_recode: MagicMock, logger: logging.Logger
 ) -> None:
     """eab_profile_dic with a list value, fallback to global function"""
@@ -944,7 +976,7 @@ def test_526_eab_profile_revocation_check_list_value_fallback(
         mock_list_check.assert_called_once()
 
 
-def test_675_eab_profile_check_skips_cahandler_name(logger: logging.Logger) -> None:
+def test_456_eab_profile_check_skips_cahandler_name(logger: logging.Logger) -> None:
     """eab_profile_check skips routing-only cahandler_name keys"""
     cahandler = MagicMock()
     eab_handler = MagicMock()
@@ -957,7 +989,7 @@ def test_675_eab_profile_check_skips_cahandler_name(logger: logging.Logger) -> N
     mock_string.assert_not_called()
 
 
-def test_676_eab_profile_string_check_skips_cahandler_name(
+def test_457_eab_profile_string_check_skips_cahandler_name(
     logger: logging.Logger, FakeDBStore: type[Any]
 ) -> None:
     """eab_profile_string_check does not apply cahandler_name to the handler"""
@@ -967,7 +999,7 @@ def test_676_eab_profile_string_check_skips_cahandler_name(
     assert "old" == cahandler.cahandler_name
 
 
-def test_695_eab_profile_check_non_str_non_list_value(logger: logging.Logger) -> None:
+def test_458_eab_profile_check_non_str_non_list_value(logger: logging.Logger) -> None:
     """Non-string, non-list profile values are ignored."""
     cahandler = MagicMock()
     cahandler.header_info_field = False
@@ -978,7 +1010,7 @@ def test_695_eab_profile_check_non_str_non_list_value(logger: logging.Logger) ->
     assert eab_profile_check(logger, cahandler, "csr", "boolFlag") is None
 
 
-def test_696_eab_profile_check_cert_chain_skip_list(
+def test_459_eab_profile_check_cert_chain_skip_list(
     logger: logging.Logger, FakeDBStore: type[Any]
 ) -> None:
     """cert_chain_skip_list is validated and not setattr'd onto the handler"""
@@ -1002,7 +1034,7 @@ def test_696_eab_profile_check_cert_chain_skip_list(
     assert not hasattr(cahandler, "cert_chain_skip_list")
 
 
-def test_697_eab_profile_check_cert_chain_skip_list_invalid(
+def test_460_eab_profile_check_cert_chain_skip_list_invalid(
     logger: logging.Logger, FakeDBStore: type[Any]
 ) -> None:
     """invalid kid skip-list fails eab_profile_check"""
@@ -1019,7 +1051,7 @@ def test_697_eab_profile_check_cert_chain_skip_list_invalid(
     assert not hasattr(cahandler, "cert_chain_skip_list")
 
 
-def test_698_eab_profile_check_cert_chain_append_missing_file(
+def test_461_eab_profile_check_cert_chain_append_missing_file(
     logger: logging.Logger, FakeDBStore: type[Any]
 ) -> None:
     """missing kid append PEM fails eab_profile_check"""
@@ -1055,7 +1087,7 @@ def _subject_csr_b64(attributes: list) -> str:
     return base64.b64encode(csr_obj.public_bytes(serialization.Encoding.DER)).decode()
 
 
-def test_699_eab_subject_repeated_org_rejects_unlisted_value(
+def test_462_eab_subject_repeated_org_rejects_unlisted_value(
     logger: logging.Logger,
 ) -> None:
     """O=Other Org, O=Allowed Org fails a profile that allows only Allowed Org"""
@@ -1073,7 +1105,7 @@ def test_699_eab_subject_repeated_org_rejects_unlisted_value(
     assert error == "Profile subject check failed for organizationName"
 
 
-def test_700_eab_subject_repeated_ou_allows_each_listed_value(
+def test_463_eab_subject_repeated_ou_allows_each_listed_value(
     logger: logging.Logger,
 ) -> None:
     """OU=acme1, OU=acme2 passes when both values are on the whitelist"""
@@ -1095,3 +1127,134 @@ def test_700_eab_subject_repeated_ou_allows_each_listed_value(
         )
         is False
     )
+
+
+def test_464_eab_profile_check_kid_lookup_failed(
+    logger: logging.Logger,
+    capture_logs: Callable[..., AbstractContextManager[Any]],
+) -> None:
+    """the check reports an error when the eab_kid lookup fails (no empty profile)"""
+    from acme2certifier.acme_srv.helpers.eab_profile import EabProfileLookupError
+
+    cahandler = MagicMock()
+    eab_handler = MagicMock()
+    cahandler.eab_handler.return_value.__enter__.return_value = eab_handler
+    cahandler.eab_handler.return_value.__exit__.return_value = False
+    eab_handler.eab_profile_get.side_effect = EabProfileLookupError(
+        "eab_kid lookup failed for csr"
+    )
+    with capture_logs("test_a2c", level="INFO") as lcm:
+        assert (
+            eab_profile_check(logger, cahandler, "csr", "field")
+            == "EAB profile lookup failed"
+        )
+    assert (
+        "ERROR:test_a2c:EAB profile check failed: eab_kid lookup failed for csr"
+        in lcm.output
+    )
+
+
+def test_465_eab_profile_header_info_check_kid_lookup_failed(
+    logger: logging.Logger,
+    real_db_handler: ModuleType,
+) -> None:
+    """an account whose eab_kid cannot be looked up does not get a certificate"""
+    from acme2certifier.eabhandlers.kid_profile_handler import EABhandler
+
+    cahandler = MagicMock()
+    cahandler.eab_profiling = True
+    cahandler.eab_handler = EABhandler
+    cahandler.cert_profile_name = "server-wide"
+    dbstore = MagicMock()
+    # a failed query comes back as an empty result from the wsgi db-handler
+    dbstore.return_value.certificate_lookup.return_value = {}
+    with (
+        patch.object(
+            EABhandler,
+            "key_file_load",
+            return_value={"kid1": {"cahandler": {"cert_profile_name": "kid1"}}},
+        ),
+        patch.object(real_db_handler, "DBstore", dbstore),
+    ):
+        assert (
+            eab_profile_header_info_check(logger, cahandler, "csr", "cert_profile_name")
+            == "EAB profile lookup failed"
+        )
+        assert cahandler.cert_profile_name == "server-wide"
+
+        # control: with a working lookup the profile of the kid is applied
+        dbstore.return_value.certificate_lookup.return_value = {
+            "name": "cert_name",
+            "order__account__eab_kid": "kid1",
+        }
+        assert not eab_profile_header_info_check(
+            logger, cahandler, "csr", "cert_profile_name"
+        )
+        assert cahandler.cert_profile_name == "kid1"
+
+
+def test_466_eab_profile_check_kid_not_in_profile_store(
+    logger: logging.Logger,
+) -> None:
+    """the check fails for a kid that has no entry in the profile store"""
+    from acme2certifier.acme_srv.helpers.eab_profile import EabProfileLookupError
+
+    cahandler = MagicMock()
+    eab_handler = cahandler.eab_handler.return_value.__enter__.return_value
+    eab_handler.eab_profile_get.side_effect = EabProfileLookupError("no entry")
+    cahandler.eab_handler.return_value.__exit__.return_value = False
+    assert (
+        eab_profile_check(logger, cahandler, "testCSR", "testField")
+        == "EAB profile lookup failed"
+    )
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["auth_key", "requester_totp_seed", "approver_totp_seed", "enrollment_code"],
+)
+@patch("acme2certifier.acme_srv.helpers.config.header_info_lookup")
+def test_467_eab_profile_check_redacts_handler_credentials(
+    mock_hil: MagicMock,
+    key: str,
+    logger: logging.Logger,
+    capture_logs: Callable[..., AbstractContextManager[Any]],
+    FakeDBStore: type[Any],
+) -> None:
+    """a handler credential from a profile is applied but kept out of the log"""
+    mock_hil.return_value = None
+    secret = "s3cret-value"
+    for value in (secret, [secret]):
+        cahandler = FakeDBStore()
+        cahandler.profiles = {}
+        cahandler.header_info_field = "hil"
+        setattr(cahandler, key, "old")
+        with capture_logs("test_a2c", level="DEBUG") as lcm:
+            if isinstance(value, list):
+                eab_profile_list_check(logger, cahandler, None, "csr", key, value)
+            else:
+                eab_profile_string_check(logger, cahandler, key, value)
+        assert secret == getattr(cahandler, key)
+        joined = "\n".join(lcm.output)
+        assert secret not in joined
+        assert "<redacted>" in joined
+
+
+def test_468_eab_profile_acme_keyfile_applied_last(logger: logging.Logger) -> None:
+    """acme_keyfile is applied last while the other entries keep their stored order"""
+    cahandler = MagicMock()
+    cahandler.header_info_field = False
+    eab_handler = cahandler.eab_handler.return_value.__enter__.return_value
+    eab_handler.eab_profile_get.return_value = {
+        "acme_keyfile": "keyfile",
+        "foo": "bar",
+        "acme_url": "url",
+    }
+    with patch(
+        "acme2certifier.acme_srv.helpers.eab.eab_profile_string_check"
+    ) as mock_string:
+        assert eab_profile_check(logger, cahandler, "csr", "field") is None
+        eab_profile_revocation_check(logger, cahandler, "cert")
+    assert ["foo", "acme_url", "acme_keyfile"] * 2 == [
+        call.args[2] for call in mock_string.call_args_list
+    ]

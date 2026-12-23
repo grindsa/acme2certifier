@@ -58,7 +58,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ports: ['-p 80:80 -p 443:443', '-p 443:443']
+        challenge: ['http-01', 'tls-alpn-01']
         websrv: ['nginx']
         dbhandler: ['wsgi', 'django']
 
@@ -99,10 +99,17 @@ jobs:
           mkdir caddy
           cp .github/Caddyfile caddy/
           cp .github/acme2certifier_cabundle.pem caddy
+          if [ "${{ matrix.challenge }}" = "http-01" ]; then
+            sed -i 's/DISABLE_CHALLENGE/disable_tlsalpn_challenge/' caddy/Caddyfile
+          else
+            sed -i 's/DISABLE_CHALLENGE/disable_http_challenge/' caddy/Caddyfile
+          fi
+          grep -F DISABLE_CHALLENGE caddy/Caddyfile && exit 1 || true
+          cat caddy/Caddyfile
 
       - name: "Enroll certificate with Caddy"
         run: |
-          docker run -d --rm  ${{ matrix.ports }} --network acme -v $PWD/caddy/Caddyfile:/etc/caddy/Caddyfile -v$PWD/caddy/acme2certifier_cabundle.pem:/tmp/acme2certifier_cabundle.pem -v $(pwd)/caddy/config:/config -v $(pwd)/caddy/data:/data --name=caddy caddy:2
+          docker run -d --rm --network acme -v $PWD/caddy/Caddyfile:/etc/caddy/Caddyfile -v$PWD/caddy/acme2certifier_cabundle.pem:/tmp/acme2certifier_cabundle.pem -v $(pwd)/caddy/config:/config -v $(pwd)/caddy/data:/data --name=caddy caddy:2
 
       - name: "Sleep for 10s"
         uses: juliangruber/sleep-action@aa7a3ef2f85b9870fba679dfc43d307040c7b528 # v2.0.4
@@ -114,6 +121,12 @@ jobs:
           docker logs caddy 2>&1 | grep "successfully downloaded available certificate chains"
           docker logs caddy 2>&1 | grep "certificate obtained successfully"
           docker logs caddy 2>&1 | grep "got renewal info"
+          docker logs caddy 2>&1 | grep '"msg":"trying to solve challenge"' | grep "\"challenge_type\":\"${{ matrix.challenge }}\""
+          if [ "${{ matrix.challenge }}" = "http-01" ]; then
+            docker logs caddy 2>&1 | grep '"msg":"trying to solve challenge"' | grep -q '"challenge_type":"tls-alpn-01"' && exit 1 || true
+          else
+            docker logs caddy 2>&1 | grep '"msg":"trying to solve challenge"' | grep -q '"challenge_type":"http-01"' && exit 1 || true
+          fi
 
       - name: "Check container configuration"
         uses: ./.github/actions/container_check
@@ -133,5 +146,5 @@ jobs:
         uses: ./.github/actions/channel_teardown
         with:
           DEPLOYMENT_TYPE: container
-          ARTIFACT_NAME: test-containers-${{ github.run_id }}.${{ matrix.websrv }}-${{ matrix.dbhandler }}.tar.gz
+          ARTIFACT_NAME: test-containers-${{ matrix.challenge }}-${{ matrix.websrv }}-${{ matrix.dbhandler }}.tar.gz
           SANITIZE_ARTIFACTS: ${{ inputs.sanitize_artifacts }}

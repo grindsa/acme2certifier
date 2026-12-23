@@ -2,6 +2,11 @@
 	email grindsa@foo.local
 	acme_ca https://acme-srv.acme/acme/directory
 	acme_ca_root /tmp/acme2certifier_cabundle.pem
+	cert_issuer acme {
+		dir https://acme-srv.acme/acme/directory
+		trusted_roots /tmp/acme2certifier_cabundle.pem
+		DISABLE_CHALLENGE
+	}
 	debug
 }
 

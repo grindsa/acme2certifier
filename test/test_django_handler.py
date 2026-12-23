@@ -983,6 +983,104 @@ class TestDjangoHandler(unittest.TestCase):
         self.assertEqual(2, row.status_id)
         self.assertEqual("kept", row.token)
 
+    def test_051_close_thread_connections(self) -> None:
+        """close_thread_connections() closes the connection a thread opened"""
+        import threading
+        from django.db import connection
+
+        result: dict[str, bool] = {}
+
+        def _worker() -> None:
+            connection.ensure_connection()
+            result["opened"] = connection.connection is not None
+            dh_mod.close_thread_connections()
+            result["closed"] = connection.connection is None
+
+        worker = threading.Thread(target=_worker)
+        worker.start()
+        worker.join()
+        self.assertEqual({"opened": True, "closed": True}, result)
+
+    def test_052_orders_cahandler_backfill(self) -> None:
+        """issued empty orders.cahandler is filled; pending and stored names stay"""
+        acct = self._seed_account("acctBf")
+        self._seed_order(acct, "ordPend")
+        self._seed_order(acct, "ordCsr")
+        self._seed_order(acct, "ordIssued")
+        self._seed_order(acct, "ordKept")
+        self.dbstore.certificate_add(
+            {"name": "certCsr", "order": "ordCsr", "csr": "csr-pending"}
+        )
+        self.dbstore.certificate_add(
+            {
+                "name": "certIss",
+                "order": "ordIssued",
+                "csr": "csr-issued",
+                "cert_raw": "raw-cert",
+            }
+        )
+        self.dbstore.certificate_add(
+            {
+                "name": "certKept",
+                "order": "ordKept",
+                "csr": "csr-kept",
+                "cert_raw": "raw-kept",
+            }
+        )
+        self.dbstore.order_update({"name": "ordKept", "cahandler": "openssl"})
+        self.assertEqual(1, self.dbstore.orders_cahandler_backfill("old"))
+        self.assertEqual("", Order.objects.get(name="ordPend").cahandler)
+        self.assertEqual("", Order.objects.get(name="ordCsr").cahandler)
+        self.assertEqual("old", Order.objects.get(name="ordIssued").cahandler)
+        self.assertEqual("openssl", Order.objects.get(name="ordKept").cahandler)
+        self.assertEqual(0, self.dbstore.orders_cahandler_backfill("old"))
+
+    def test_053_certificate_account_check_case_insensitive_collation(self) -> None:
+        """certificate_account_check() compares cert_raw itself, not via the db."""
+        acct = self._seed_account("acctCi")
+        self._seed_order(acct, "ordCi")
+        self.dbstore.certificate_add(
+            {"name": "certCi", "order": "ordCi", "cert_raw": "MIIDAQAkMA0G"}
+        )
+        orm_filter = Certificate.objects.filter
+
+        def _ci_filter(**kwargs):
+            # behave like "=" under a case-insensitive MariaDB/MySQL collation
+            return orm_filter(**{f"{key}__iexact": val for key, val in kwargs.items()})
+
+        with patch.object(Certificate.objects, "filter", side_effect=_ci_filter):
+            # the lookup itself still hands back the row for the other spelling
+            result = self.dbstore.certificate_lookup("cert_raw", "MIIDAQAKMA0G")
+            self.assertEqual("certCi", result["name"])
+            # but that spelling is a different certificate and must be refused
+            for aname in ("acctCi", None):
+                self.assertIsNone(
+                    self.dbstore.certificate_account_check(aname, "MIIDAQAKMA0G")
+                )
+                self.assertEqual(
+                    "ordCi",
+                    self.dbstore.certificate_account_check(aname, "MIIDAQAkMA0G"),
+                )
+
+    def test_054_certificate_add_sqlite_immediate(self) -> None:
+        """test certificate_add uses immediate SQLite transactions"""
+        acct = self._seed_account("acctCertImm")
+        self._seed_order(acct, "ordCertImm")
+        with patch.object(
+            self.dbstore,
+            "_sqlite_immediate_write",
+            wraps=self.dbstore._sqlite_immediate_write,
+        ) as mock_write:
+            cid = self.dbstore.certificate_add(
+                {"name": "certImm", "order": "ordCertImm", "csr": "csr"}
+            )
+            cid2 = self.dbstore.certificate_add(
+                {"name": "certImm", "cert": "cert-pem", "cert_raw": "raw"}
+            )
+        self.assertIsInstance(cid, int)
+        self.assertEqual(cid, cid2)
+        self._assert_sqlite_immediate_writes(mock_write, 2)
+
 
 class TestDjangoHandlerInitializeReload(unittest.TestCase):
     """cover initialize monkey_patches import for Django < 4 via reload"""

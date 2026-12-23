@@ -2,6 +2,7 @@
 """acme app main view"""
 
 from __future__ import unicode_literals, print_function
+from functools import wraps
 from django.http import HttpResponse, HttpResponseNotFound
 from django.utils.html import escape
 from django.views.decorators.http import require_http_methods
@@ -16,7 +17,11 @@ from acme2certifier.acme_srv.helper import (
     log_response,
     acme_get_method_not_allowed_problem,
 )
-from acme2certifier.acme_srv.helpers.acme_http_boot import boot_acme_http_stack
+from acme2certifier.acme_srv.helpers.acme_http_boot import (
+    acme_request_content_type_check,
+    acme_unsupported_media_type_problem,
+    boot_acme_http_stack,
+)
 from acme2certifier.acme_srv.housekeeping import Housekeeping
 from acme2certifier.acme_srv.nonce import Nonce
 from acme2certifier.acme_srv.order import Order
@@ -67,6 +72,29 @@ ERR_RESPONSE_ACME_GET = JsonResponse(
     status=405, data=acme_get_method_not_allowed_problem()
 )
 ERR_RESPONSE_ACME_GET["Allow"] = "POST"
+ERR_RESPONSE_MEDIA_TYPE = JsonResponse(
+    status=415, data=acme_unsupported_media_type_problem()
+)
+
+
+def require_jose_json(view):
+    """reject a POST whose media type is not application/jose+json with 415
+
+    RFC 8555 section 6.2 requires that type for JWS requests. A form on a
+    third-party web page can submit any other type from the browser of whoever
+    opens it, and when address checks stand in for challenge validation the
+    address of that browser would count as proof of control.
+    """
+
+    @wraps(view)
+    def wrapper(request, *args, **kwargs):
+        if request.method == "POST" and not acme_request_content_type_check(
+            request.META.get("CONTENT_TYPE")
+        ):
+            return ERR_RESPONSE_MEDIA_TYPE
+        return view(request, *args, **kwargs)
+
+    return wrapper
 
 
 def handle_exception(exc_type, exc_value, exc_traceback):
@@ -113,6 +141,7 @@ def directory(request):
             return JsonResponse(cfg_dir.directory_get())
 
 
+@require_jose_json
 def newaccount(request):
     """new account"""
     if request.method == "POST":
@@ -179,6 +208,7 @@ def servername_get(request):
 
 
 @require_http_methods(["POST"])
+@require_jose_json
 def acct(request):
     """xxxx command"""
     with Account(DEBUG, get_url(request.META), LOGGER, config_dic=CONFIG) as account:
@@ -199,6 +229,7 @@ def acct(request):
         return response
 
 
+@require_jose_json
 def neworders(request):
     """new account"""
     if request.method == "POST":
@@ -230,6 +261,7 @@ def neworders(request):
         return ERR_RESPONSE_POST
 
 
+@require_jose_json
 def authz(request):
     """new-authz command"""
     if request.method == "POST":
@@ -279,6 +311,7 @@ def authz(request):
         return ERR_RESPONSE_POST
 
 
+@require_jose_json
 def chall(request):
     """challenge command"""
     with Challenge(
@@ -324,6 +357,7 @@ def chall(request):
             return ERR_RESPONSE_POST
 
 
+@require_jose_json
 def order(request):
     """order request"""
     if request.method == "POST":
@@ -351,6 +385,7 @@ def order(request):
         return ERR_RESPONSE_POST
 
 
+@require_jose_json
 def cert(request):
     """cert request"""
     if request.method in ("POST", "GET"):
@@ -386,6 +421,7 @@ def cert(request):
         return ERR_RESPONSE_POST
 
 
+@require_jose_json
 def revokecert(request):
     """cert revocation"""
     if request.method == "POST":
@@ -491,6 +527,7 @@ def _renewalinfo_dispatch(renewalinfo_, request):
     return renewalinfo_.get(request.build_absolute_uri())
 
 
+@require_jose_json
 def renewalinfo(request):
     """renewal info"""
     if request.method not in ("POST", "GET"):

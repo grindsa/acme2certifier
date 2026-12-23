@@ -17,8 +17,10 @@ import pytest
 from acme2certifier.acme_srv.helpers.config import (
     client_parameter_validate,
     config_allowed_domainlist_load,
+    config_cahandler_allowed_domainlist_load,
     config_allowed_iplist_load,
     config_async_mode_load,
+    config_ca_bundle_load,
     config_check,
     config_dns_server_list_load,
     config_dryrun_load,
@@ -139,25 +141,25 @@ def test_130_helper_config_dns_server_list_load_challenge_section_parse_errors(
 
 
 @patch("configparser.RawConfigParser")
-def test_225_load_config(mock_parser: MagicMock) -> None:
+def test_131_load_config(mock_parser: MagicMock) -> None:
     """load config"""
     assert load_config(None, None, None)
 
 
 @patch("configparser.RawConfigParser")
-def test_226_load_config(mock_parser: MagicMock, logger: logging.Logger) -> None:
+def test_132_load_config(mock_parser: MagicMock, logger: logging.Logger) -> None:
     """load config"""
     assert load_config(logger, None, None)
 
 
 @patch.dict("os.environ", {"ACME_SRV_CONFIGFILE": "ACME_SRV_CONFIGFILE"})
 @patch("configparser.RawConfigParser")
-def test_227_load_config(mock_parser: MagicMock) -> None:
+def test_133_load_config(mock_parser: MagicMock) -> None:
     """load config"""
     assert load_config(None, None, None)
 
 
-def test_228_load_config_logs_path_and_source_once(
+def test_134_load_config_logs_path_and_source_once(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """successful load emits Loaded acme_srv.cfg INFO once per path"""
@@ -200,7 +202,7 @@ def test_228_load_config_logs_path_and_source_once(
         config_mod.load_config_cache_clear()
 
 
-def test_229_load_config_logs_env_source(
+def test_135_load_config_logs_env_source(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """ACME_SRV_CONFIGFILE source is reflected in the once-INFO line"""
@@ -230,7 +232,7 @@ def test_229_load_config_logs_env_source(
         config_mod.load_config_cache_clear()
 
 
-def test_230_load_config_cache_reuses_parser(logger: logging.Logger) -> None:
+def test_136_load_config_cache_reuses_parser(logger: logging.Logger) -> None:
     """second load_config() for the same path does not re-read the file"""
     import tempfile
     from acme2certifier.acme_srv.helpers import config as config_mod
@@ -253,7 +255,7 @@ def test_230_load_config_cache_reuses_parser(logger: logging.Logger) -> None:
         config_mod.load_config_cache_clear()
 
 
-def test_231_load_config_cache_clear_rereads(logger: logging.Logger) -> None:
+def test_137_load_config_cache_clear_rereads(logger: logging.Logger) -> None:
     """load_config_cache_clear() forces a re-read of the same path"""
     import tempfile
     from acme2certifier.acme_srv.helpers import config as config_mod
@@ -278,7 +280,7 @@ def test_231_load_config_cache_clear_rereads(logger: logging.Logger) -> None:
         config_mod.load_config_cache_clear()
 
 
-def test_232_load_config_missing_file_not_cached(logger: logging.Logger) -> None:
+def test_138_load_config_missing_file_not_cached(logger: logging.Logger) -> None:
     """OSError / missing file is not cached"""
     import tempfile
     from acme2certifier.acme_srv.helpers import config as config_mod
@@ -296,7 +298,7 @@ def test_232_load_config_missing_file_not_cached(logger: logging.Logger) -> None
         config_mod.load_config_cache_clear()
 
 
-def test_233_load_config_merge_after_cache_hit(logger: logging.Logger) -> None:
+def test_139_load_config_merge_after_cache_hit(logger: logging.Logger) -> None:
     """Bound-section overlay still runs on a cache hit and does not store the merge"""
     import tempfile
     from acme2certifier.acme_srv.helpers import config as config_mod
@@ -333,7 +335,7 @@ def test_233_load_config_merge_after_cache_hit(logger: logging.Logger) -> None:
         config_mod.load_config_cache_clear()
 
 
-def test_236_log_loaded_acme_srv_cfg_after_deferred_load(
+def test_140_log_loaded_acme_srv_cfg_after_deferred_load(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """load_config() without logger defers INFO until log_loaded_acme_srv_cfg"""
@@ -365,7 +367,7 @@ def test_236_log_loaded_acme_srv_cfg_after_deferred_load(
         config_mod.load_config_cache_clear()
 
 
-def test_335_config_check(
+def test_141_config_check(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """test config check"""
@@ -380,7 +382,7 @@ def test_335_config_check(
 
 @patch("acme2certifier.acme_srv.helpers.config.profile_lookup")
 @patch("acme2certifier.acme_srv.helpers.config.header_info_lookup")
-def test_389_client_parameter_validate(
+def test_142_client_parameter_validate(
     mock_lookup: MagicMock,
     mock_profile: MagicMock,
     logger: logging.Logger,
@@ -400,7 +402,7 @@ def test_389_client_parameter_validate(
 
 @patch("acme2certifier.acme_srv.helpers.config.profile_lookup")
 @patch("acme2certifier.acme_srv.helpers.config.header_info_lookup")
-def test_390_client_parameter_validate(
+def test_143_client_parameter_validate(
     mock_lookup: MagicMock,
     mock_profile: MagicMock,
     logger: logging.Logger,
@@ -418,7 +420,7 @@ def test_390_client_parameter_validate(
 
 @patch("acme2certifier.acme_srv.helpers.config.profile_lookup")
 @patch("acme2certifier.acme_srv.helpers.config.header_info_lookup")
-def test_391_client_parameter_validate(
+def test_144_client_parameter_validate(
     mock_lookup: MagicMock,
     mock_profile: MagicMock,
     logger: logging.Logger,
@@ -436,7 +438,7 @@ def test_391_client_parameter_validate(
 
 @patch("acme2certifier.acme_srv.helpers.config.profile_lookup")
 @patch("acme2certifier.acme_srv.helpers.config.header_info_lookup")
-def test_392_client_parameter_validate(
+def test_145_client_parameter_validate(
     mock_lookup: MagicMock,
     mock_profile: MagicMock,
     logger: logging.Logger,
@@ -453,7 +455,7 @@ def test_392_client_parameter_validate(
 
 
 @patch("acme2certifier.acme_srv.helpers.network.header_info_get")
-def test_393_header_info_lookup(mock_info: MagicMock, logger: logging.Logger) -> None:
+def test_146_header_info_lookup(mock_info: MagicMock, logger: logging.Logger) -> None:
     """test header_info_lookup"""
     mock_info.return_value = [
         {"header_info": '{"header_info_field": "foo1=value1 foo2=value2"}'}
@@ -462,7 +464,7 @@ def test_393_header_info_lookup(mock_info: MagicMock, logger: logging.Logger) ->
 
 
 @patch("acme2certifier.acme_srv.helpers.network.header_info_get")
-def test_394_header_info_lookup(mock_info: MagicMock, logger: logging.Logger) -> None:
+def test_147_header_info_lookup(mock_info: MagicMock, logger: logging.Logger) -> None:
     """test header_info_lookup"""
     mock_info.return_value = [
         {"header_info": '{"header_info_field": "foo1=value1=foo foo2=value2=foo"}'}
@@ -473,14 +475,14 @@ def test_394_header_info_lookup(mock_info: MagicMock, logger: logging.Logger) ->
 
 
 @patch("acme2certifier.acme_srv.helpers.network.header_info_get")
-def test_395_header_info_lookup(mock_info: MagicMock, logger: logging.Logger) -> None:
+def test_148_header_info_lookup(mock_info: MagicMock, logger: logging.Logger) -> None:
     """test header_info_lookup"""
     mock_info.return_value = None
     assert not header_info_lookup(logger, "csr", "header_info_field", "foo1")
 
 
 @patch("acme2certifier.acme_srv.helpers.network.header_info_get")
-def test_396_header_info_lookup(
+def test_149_header_info_lookup(
     mock_info: MagicMock,
     logger: logging.Logger,
     capture_logs: Callable[..., AbstractContextManager[Any]],
@@ -498,7 +500,7 @@ def test_396_header_info_lookup(
 
 
 @patch("acme2certifier.acme_srv.helpers.network.header_info_get")
-def test_397_header_info_lookup(
+def test_150_header_info_lookup(
     mock_info: MagicMock,
     logger: logging.Logger,
     capture_logs: Callable[..., AbstractContextManager[Any]],
@@ -514,7 +516,7 @@ def test_397_header_info_lookup(
 
 
 @patch("acme2certifier.acme_srv.helpers.network.header_info_get")
-def test_398_header_info_lookup(
+def test_151_header_info_lookup(
     mock_info: MagicMock,
     logger: logging.Logger,
     capture_logs: Callable[..., AbstractContextManager[Any]],
@@ -531,7 +533,7 @@ def test_398_header_info_lookup(
 
 @patch("acme2certifier.acme_srv.helpers.config.json.loads")
 @patch("acme2certifier.acme_srv.helpers.network.header_info_get")
-def test_399_header_info_lookup(
+def test_152_header_info_lookup(
     mock_info: MagicMock,
     mock_json: MagicMock,
     logger: logging.Logger,
@@ -545,19 +547,19 @@ def test_399_header_info_lookup(
     assert "ERROR:test_a2c:Could not parse header_info_field: mock_json" in lcm.output
 
 
-def test_400_config_headerinfo_load(logger: logging.Logger) -> None:
+def test_153_config_headerinfo_load(logger: logging.Logger) -> None:
     """test config_headerinfo_load()"""
     config_dic = {"Order": {"header_info_list": '["foo", "bar", "foobar"]'}}
     assert "foo" == config_headerinfo_load(logger, config_dic)
 
 
-def test_401_config_headerinfo_load(logger: logging.Logger) -> None:
+def test_154_config_headerinfo_load(logger: logging.Logger) -> None:
     """test config_headerinfo_load()"""
     config_dic = {"Order": {"header_info_list": '["foo"]'}}
     assert "foo" == config_headerinfo_load(logger, config_dic)
 
 
-def test_402_config_headerinfo_load(
+def test_155_config_headerinfo_load(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """test config_headerinfo_load()"""
@@ -571,7 +573,7 @@ def test_402_config_headerinfo_load(
 
 
 @patch("acme2certifier.acme_srv.helpers.config.eab_handler_load")
-def test_403_config_eab_profile_load(
+def test_156_config_eab_profile_load(
     mock_eabload: MagicMock, logger: logging.Logger
 ) -> None:
     """test config_eab_profiling()"""
@@ -588,7 +590,7 @@ def test_403_config_eab_profile_load(
 
 
 @patch("acme2certifier.acme_srv.helpers.config.eab_handler_load")
-def test_404_config_eab_profile_load(
+def test_157_config_eab_profile_load(
     mock_eabload: MagicMock,
     logger: logging.Logger,
     capture_logs: Callable[..., AbstractContextManager[Any]],
@@ -610,7 +612,7 @@ def test_404_config_eab_profile_load(
 
 
 @patch("acme2certifier.acme_srv.helpers.config.eab_handler_load")
-def test_405_config_eab_profile_load(
+def test_158_config_eab_profile_load(
     mock_eabload: MagicMock,
     logger: logging.Logger,
     capture_logs: Callable[..., AbstractContextManager[Any]],
@@ -636,7 +638,7 @@ def test_405_config_eab_profile_load(
 
 
 @patch("acme2certifier.acme_srv.helpers.config.eab_handler_load")
-def test_406_config_eab_profile_load(
+def test_159_config_eab_profile_load(
     mock_eabload: MagicMock,
     logger: logging.Logger,
     capture_logs: Callable[..., AbstractContextManager[Any]],
@@ -655,7 +657,7 @@ def test_406_config_eab_profile_load(
 
 
 @patch("acme2certifier.acme_srv.helpers.config.eab_handler_load")
-def test_407_config_eab_profile_load(
+def test_160_config_eab_profile_load(
     mock_eabload: MagicMock,
     logger: logging.Logger,
     capture_logs: Callable[..., AbstractContextManager[Any]],
@@ -674,7 +676,7 @@ def test_407_config_eab_profile_load(
 
 
 @patch("acme2certifier.acme_srv.helpers.config.eab_handler_load")
-def test_408_config_eab_profile_load(
+def test_161_config_eab_profile_load(
     mock_eabload: MagicMock, logger: logging.Logger
 ) -> None:
     """test config_eab_profiling()"""
@@ -688,7 +690,7 @@ def test_408_config_eab_profile_load(
 
 
 @patch("acme2certifier.acme_srv.helpers.config.eab_handler_load")
-def test_409_config_eab_profile_load(
+def test_162_config_eab_profile_load(
     mock_eabload: MagicMock, logger: logging.Logger
 ) -> None:
     """test config_eab_profiling()"""
@@ -701,21 +703,21 @@ def test_409_config_eab_profile_load(
     assert not mock_eabload.called
 
 
-def test_479_config_enroll_config_log_load(logger: logging.Logger) -> None:
+def test_163_config_enroll_config_log_load(logger: logging.Logger) -> None:
     """test config_enroll_config_log_load()"""
     config_dic = configparser.ConfigParser()
     config_dic["CAhandler"] = {"enrollment_config_log": "True"}
     assert (True, []) == config_enroll_config_log_load(logger, config_dic)
 
 
-def test_480_config_enroll_config_log_load(logger: logging.Logger) -> None:
+def test_164_config_enroll_config_log_load(logger: logging.Logger) -> None:
     """test config_enroll_config_log_load()"""
     config_dic = configparser.ConfigParser()
     config_dic["CAhandler"] = {"enrollment_config_log": "False"}
     assert (False, []) == config_enroll_config_log_load(logger, config_dic)
 
 
-def test_481_config_enroll_config_log_load(
+def test_165_config_enroll_config_log_load(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """test config_enroll_config_log_load()"""
@@ -729,7 +731,7 @@ def test_481_config_enroll_config_log_load(
     )
 
 
-def test_482_config_enroll_config_log_load(logger: logging.Logger) -> None:
+def test_166_config_enroll_config_log_load(logger: logging.Logger) -> None:
     """test config_enroll_config_log_load()"""
     config_dic = configparser.ConfigParser()
     config_dic["CAhandler"] = {
@@ -739,7 +741,7 @@ def test_482_config_enroll_config_log_load(logger: logging.Logger) -> None:
     assert (True, ["foo", "bar"]) == config_enroll_config_log_load(logger, config_dic)
 
 
-def test_483_config_enroll_config_log_load(
+def test_167_config_enroll_config_log_load(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """test config_enroll_config_log_load()"""
@@ -758,7 +760,7 @@ def test_483_config_enroll_config_log_load(
     )
 
 
-def test_484_config_allowed_domainlist_load(logger: logging.Logger) -> None:
+def test_168_config_allowed_domainlist_load(logger: logging.Logger) -> None:
     """test config_allowed_domainlist_load()"""
     config_dic = {"CAhandler": {"allowed_domainlist": '["foo", "bar", "foobar"]'}}
     assert ["foo", "bar", "foobar"] == config_allowed_domainlist_load(
@@ -766,13 +768,13 @@ def test_484_config_allowed_domainlist_load(logger: logging.Logger) -> None:
     )
 
 
-def test_485_config_allowed_domainlist_load(logger: logging.Logger) -> None:
+def test_169_config_allowed_domainlist_load(logger: logging.Logger) -> None:
     """test config_allowed_domainlist_load()"""
     config_dic = {"CAhandler": {"allowed_domainlist": '["foo"]'}}
     assert ["foo"] == config_allowed_domainlist_load(logger, config_dic)
 
 
-def test_486_config_allowed_domainlist_load(
+def test_170_config_allowed_domainlist_load(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """test config_allowed_domainlist_load()"""
@@ -785,14 +787,14 @@ def test_486_config_allowed_domainlist_load(
     )
 
 
-def test_513_config_profile_load(logger: logging.Logger) -> None:
+def test_171_config_profile_load(logger: logging.Logger) -> None:
     """test _config_load with unknown values config"""
     parser = configparser.ConfigParser()
     parser["Order"] = {"profiles": '{"foo": "bar", "bar": "foo"}'}
     assert {"foo": "bar", "bar": "foo"} == config_profile_load(logger, parser)
 
 
-def test_514_config_profile_load(
+def test_172_config_profile_load(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """test _config_load with unknown values config"""
@@ -806,7 +808,7 @@ def test_514_config_profile_load(
     )
 
 
-def test_515_profile_lookup(logger: logging.Logger) -> None:
+def test_173_profile_lookup(logger: logging.Logger) -> None:
     """profile_lookup ()"""
     models_mock = MagicMock()
     models_mock.DBstore().certificates_search.return_value = [
@@ -817,7 +819,7 @@ def test_515_profile_lookup(logger: logging.Logger) -> None:
     assert "order_profile" == profile_lookup(logger, "csr")
 
 
-def test_516_profile_lookup(logger: logging.Logger) -> None:
+def test_174_profile_lookup(logger: logging.Logger) -> None:
     """profile_lookup ()"""
     models_mock = MagicMock()
     models_mock.DBstore().certificates_search.return_value = None
@@ -826,7 +828,7 @@ def test_516_profile_lookup(logger: logging.Logger) -> None:
     assert not profile_lookup(logger, "csr")
 
 
-def test_517_profile_lookup(logger: logging.Logger) -> None:
+def test_175_profile_lookup(logger: logging.Logger) -> None:
     """profile_lookup ()"""
     models_mock = MagicMock()
     models_mock.DBstore().certificates_search.return_value = [{"foo": "bar"}]
@@ -835,7 +837,7 @@ def test_517_profile_lookup(logger: logging.Logger) -> None:
     assert not profile_lookup(logger, "csr")
 
 
-def test_518_profile_lookup(
+def test_176_profile_lookup(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """profile_lookup ()"""
@@ -844,13 +846,14 @@ def test_518_profile_lookup(
     modules = {"acme2certifier.acme_srv.db_handler": models_mock}
     patch.dict("sys.modules", modules).start()
     with capture_logs("test_a2c", level="INFO") as lcm:
-        assert not profile_lookup(logger, "csr")
-    assert "WARNING:test_a2c:Profile lookup failed with: mock_search" in lcm.output
+        with pytest.raises(Exception, match="mock_search"):
+            profile_lookup(logger, "csr")
+    assert "ERROR:test_a2c:Profile lookup failed with: mock_search" in lcm.output
 
 
 @patch("acme2certifier.acme_srv.helpers.network.proxy_check")
 @patch("acme2certifier.acme_srv.helpers.network.parse_url")
-def test_530_config_proxy_load_valid_config(
+def test_177_config_proxy_load_valid_config(
     mock_parse_url: MagicMock, mock_proxy_check: MagicMock, logger: logging.Logger
 ) -> None:
     """test config_proxy_load() with valid configuration"""
@@ -875,7 +878,7 @@ def test_530_config_proxy_load_valid_config(
 
 @patch("acme2certifier.acme_srv.helpers.network.proxy_check")
 @patch("acme2certifier.acme_srv.helpers.network.parse_url")
-def test_531_config_proxy_load_redacts_userinfo(
+def test_178_config_proxy_load_redacts_userinfo(
     mock_parse_url: MagicMock,
     mock_proxy_check: MagicMock,
     logger: logging.Logger,
@@ -897,7 +900,7 @@ def test_531_config_proxy_load_redacts_userinfo(
     assert "http://***@proxy.example:8080" in joined
 
 
-def test_532_config_proxy_load_no_default_section(logger: logging.Logger) -> None:
+def test_179_config_proxy_load_no_default_section(logger: logging.Logger) -> None:
     """test config_proxy_load() with no DEFAULT section"""
     config_dic = {"OTHER": {"some_setting": "value"}}
     host_name = "https://api.example.com:443/test"
@@ -905,7 +908,7 @@ def test_532_config_proxy_load_no_default_section(logger: logging.Logger) -> Non
     assert result == {}
 
 
-def test_533_config_proxy_load_no_proxy_server_list(logger: logging.Logger) -> None:
+def test_180_config_proxy_load_no_proxy_server_list(logger: logging.Logger) -> None:
     """test config_proxy_load() with no proxy_server_list in DEFAULT section"""
     config_dic = {"DEFAULT": {"other_setting": "value"}}
     host_name = "https://api.example.com:443/test"
@@ -913,7 +916,7 @@ def test_533_config_proxy_load_no_proxy_server_list(logger: logging.Logger) -> N
     assert result == {}
 
 
-def test_534_config_proxy_load_invalid_json(
+def test_181_config_proxy_load_invalid_json(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """test config_proxy_load() with invalid JSON in proxy_server_list"""
@@ -931,7 +934,7 @@ def test_534_config_proxy_load_invalid_json(
 
 
 @patch("acme2certifier.acme_srv.helpers.network.parse_url")
-def test_535_config_proxy_load_no_host_in_url(
+def test_182_config_proxy_load_no_host_in_url(
     mock_parse_url: MagicMock, logger: logging.Logger
 ) -> None:
     """test config_proxy_load() with parsed URL missing host information"""
@@ -947,7 +950,7 @@ def test_535_config_proxy_load_no_host_in_url(
 
 @patch("acme2certifier.acme_srv.helpers.network.proxy_check")
 @patch("acme2certifier.acme_srv.helpers.network.parse_url")
-def test_536_config_proxy_load_proxy_check_returns_none(
+def test_183_config_proxy_load_proxy_check_returns_none(
     mock_parse_url: MagicMock, mock_proxy_check: MagicMock, logger: logging.Logger
 ) -> None:
     """test config_proxy_load() when proxy_check returns None"""
@@ -963,7 +966,7 @@ def test_536_config_proxy_load_proxy_check_returns_none(
 
 
 @patch("acme2certifier.acme_srv.helpers.network.parse_url")
-def test_537_config_proxy_load_parse_url_exception(
+def test_184_config_proxy_load_parse_url_exception(
     mock_parse_url: MagicMock,
     logger: logging.Logger,
     capture_logs: Callable[..., AbstractContextManager[Any]],
@@ -988,7 +991,7 @@ def test_537_config_proxy_load_parse_url_exception(
 
 @patch("acme2certifier.acme_srv.helpers.network.proxy_check")
 @patch("acme2certifier.acme_srv.helpers.network.parse_url")
-def test_538_config_proxy_load_host_without_port(
+def test_185_config_proxy_load_host_without_port(
     mock_parse_url: MagicMock, mock_proxy_check: MagicMock, logger: logging.Logger
 ) -> None:
     """test config_proxy_load() with host that doesn't contain port"""
@@ -1008,7 +1011,7 @@ def test_538_config_proxy_load_host_without_port(
 
 @patch("acme2certifier.acme_srv.helpers.network.proxy_check")
 @patch("acme2certifier.acme_srv.helpers.network.parse_url")
-def test_539_config_proxy_load_empty_proxy_list(
+def test_186_config_proxy_load_empty_proxy_list(
     mock_parse_url: MagicMock, mock_proxy_check: MagicMock, logger: logging.Logger
 ) -> None:
     """test config_proxy_load() with empty proxy_server_list"""
@@ -1023,7 +1026,7 @@ def test_539_config_proxy_load_empty_proxy_list(
     mock_proxy_check.assert_called_once_with(logger, "api.example.com", {})
 
 
-def test_540_config_async_mode_load_true_with_django(logger: logging.Logger) -> None:
+def test_187_config_async_mode_load_true_with_django(logger: logging.Logger) -> None:
     """test config_async_mode_load() with async_mode True and django db"""
     config_dic = configparser.ConfigParser()
     config_dic["DEFAULT"] = {"async_mode": "True"}
@@ -1032,7 +1035,7 @@ def test_540_config_async_mode_load_true_with_django(logger: logging.Logger) -> 
     assert result
 
 
-def test_541_config_async_mode_load_true_non_django(
+def test_188_config_async_mode_load_true_non_django(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """test config_async_mode_load() with async_mode True and non-django db"""
@@ -1045,7 +1048,7 @@ def test_541_config_async_mode_load_true_non_django(
     assert "asynchronous Challenge validation disabled" in log.output[0]
 
 
-def test_542_config_async_mode_load_false_with_django(logger: logging.Logger) -> None:
+def test_189_config_async_mode_load_false_with_django(logger: logging.Logger) -> None:
     """test config_async_mode_load() with async_mode False and django db"""
     config_dic = configparser.ConfigParser()
     config_dic["DEFAULT"] = {"async_mode": "False"}
@@ -1053,7 +1056,7 @@ def test_542_config_async_mode_load_false_with_django(logger: logging.Logger) ->
     assert not config_async_mode_load(logger, config_dic, db_type)
 
 
-def test_543_config_async_mode_load_default_fallback(logger: logging.Logger) -> None:
+def test_190_config_async_mode_load_default_fallback(logger: logging.Logger) -> None:
     """test config_async_mode_load() with no async_mode setting (fallback)"""
     config_dic = configparser.ConfigParser()
     config_dic["DEFAULT"] = {}
@@ -1061,14 +1064,14 @@ def test_543_config_async_mode_load_default_fallback(logger: logging.Logger) -> 
     assert not config_async_mode_load(logger, config_dic, db_type)
 
 
-def test_544_config_async_mode_load_no_default_section(logger: logging.Logger) -> None:
+def test_191_config_async_mode_load_no_default_section(logger: logging.Logger) -> None:
     """test config_async_mode_load() with no DEFAULT section"""
     config_dic = configparser.ConfigParser()
     db_type = "django"
     assert not config_async_mode_load(logger, config_dic, db_type)
 
 
-def test_545_config_async_mode_load_invalid_boolean(logger: logging.Logger) -> None:
+def test_192_config_async_mode_load_invalid_boolean(logger: logging.Logger) -> None:
     """test config_async_mode_load() with invalid boolean value"""
     config_dic = configparser.ConfigParser()
     config_dic["DEFAULT"] = {"async_mode": "invalid"}
@@ -1078,7 +1081,7 @@ def test_545_config_async_mode_load_invalid_boolean(logger: logging.Logger) -> N
     assert "Not a boolean: invalid" in str(context.value)
 
 
-def test_546_config_async_mode_load_case_insensitive_true(
+def test_193_config_async_mode_load_case_insensitive_true(
     logger: logging.Logger,
 ) -> None:
     """test config_async_mode_load() with case insensitive True values"""
@@ -1091,7 +1094,7 @@ def test_546_config_async_mode_load_case_insensitive_true(
         assert result
 
 
-def test_547_config_async_mode_load_case_insensitive_false(
+def test_194_config_async_mode_load_case_insensitive_false(
     logger: logging.Logger,
 ) -> None:
     """test config_async_mode_load() with case insensitive False values"""
@@ -1103,7 +1106,7 @@ def test_547_config_async_mode_load_case_insensitive_false(
         assert not config_async_mode_load(logger, config_dic, db_type)
 
 
-def test_548_config_async_mode_load_different_db_types(
+def test_195_config_async_mode_load_different_db_types(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """test config_async_mode_load() with various non-django db types"""
@@ -1117,7 +1120,7 @@ def test_548_config_async_mode_load_different_db_types(
         assert "asynchronous Challenge validation disabled" in log.output[0]
 
 
-def test_583_config_allowed_domainlist_load_deprecated_section(
+def test_196_config_allowed_domainlist_load_deprecated_section(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """Test config_allowed_domainlist_load loads from deprecated CAhandler section and logs warning."""
@@ -1132,7 +1135,7 @@ def test_583_config_allowed_domainlist_load_deprecated_section(
     assert any(("deprecated" in msg.lower() for msg in log_context.output))
 
 
-def test_584_config_allowed_domainlist_load_invalid_json(
+def test_197_config_allowed_domainlist_load_invalid_json(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """Test config_allowed_domainlist_load handles invalid JSON and logs warning."""
@@ -1152,18 +1155,18 @@ def test_584_config_allowed_domainlist_load_invalid_json(
     )
 
 
-def test_592_config_dryrun_load_not_set() -> None:
+def test_198_config_dryrun_load_not_set() -> None:
     """Test config_dryrun_load with valid 'true' value."""
 
 
-def test_593_config_dryrun_load_not_set(logger: logging.Logger) -> None:
+def test_199_config_dryrun_load_not_set(logger: logging.Logger) -> None:
     """Test config_dryrun_load when dryrun is not set."""
     config_dic = configparser.ConfigParser()
     config_dic["DEFAULT"] = {"foo": "bar"}
     assert (False, None) == config_dryrun_load(logger, config_dic)
 
 
-def test_594_config_dryrun_load_true(logger: logging.Logger) -> None:
+def test_200_config_dryrun_load_true(logger: logging.Logger) -> None:
     """Test config_dryrun_load with valid 'true' value."""
     config_dic = configparser.ConfigParser()
     config_dic["DEFAULT"] = {"dryrun": "True"}
@@ -1173,7 +1176,7 @@ def test_594_config_dryrun_load_true(logger: logging.Logger) -> None:
         assert (True, None) == config_dryrun_load(logger, config_dic)
 
 
-def test_595_config_dryrun_load_false(logger: logging.Logger) -> None:
+def test_201_config_dryrun_load_false(logger: logging.Logger) -> None:
     """Test config_dryrun_load with valid 'false' value."""
     config_dic = configparser.ConfigParser()
     config_dic["DEFAULT"] = {"dryrun": "False"}
@@ -1183,7 +1186,7 @@ def test_595_config_dryrun_load_false(logger: logging.Logger) -> None:
         assert (False, None) == config_dryrun_load(logger, config_dic)
 
 
-def test_596_config_dryrun_load_profile(logger: logging.Logger) -> None:
+def test_202_config_dryrun_load_profile(logger: logging.Logger) -> None:
     """Test config_dryrun_load with invalid value."""
     config_dic = configparser.ConfigParser()
     profile_list = ["profile", "Profile", "PROFILE"]
@@ -1195,7 +1198,7 @@ def test_596_config_dryrun_load_profile(logger: logging.Logger) -> None:
         )
 
 
-def test_597_config_dryrun_load_profile_no_profilename(
+def test_203_config_dryrun_load_profile_no_profilename(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """Test config_dryrun_load with invalid value and no dryrun_profile set."""
@@ -1209,19 +1212,19 @@ def test_597_config_dryrun_load_profile_no_profilename(
         )
 
 
-def test_607_config_allowed_iplist_load(logger: logging.Logger) -> None:
+def test_204_config_allowed_iplist_load(logger: logging.Logger) -> None:
     """test config_allowed_iplist_load()"""
     config_dic = {"Order": {"allowed_iplist": '["foo", "bar", "foobar"]'}}
     assert ["foo", "bar", "foobar"] == config_allowed_iplist_load(logger, config_dic)
 
 
-def test_608_config_allowed_iplist_load(logger: logging.Logger) -> None:
+def test_205_config_allowed_iplist_load(logger: logging.Logger) -> None:
     """test config_allowed_iplist_load()"""
     config_dic = {"Order": {"allowed_iplist": '["foo"]'}}
     assert ["foo"] == config_allowed_iplist_load(logger, config_dic)
 
 
-def test_609_config_allowed_iplist_load(
+def test_206_config_allowed_iplist_load(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """test config_allowed_iplist_load()"""
@@ -1234,7 +1237,7 @@ def test_609_config_allowed_iplist_load(
     )
 
 
-def test_624_default_deploy_base_dir_and_resolve_config_path() -> None:
+def test_207_default_deploy_base_dir_and_resolve_config_path() -> None:
     """default_deploy_base_dir and resolve_config_path cover env/dir/empty paths"""
     from acme2certifier.acme_srv.helpers import config as config_mod
 
@@ -1262,7 +1265,7 @@ def test_624_default_deploy_base_dir_and_resolve_config_path() -> None:
         assert config_mod.resolve_config_path("rel.cfg") == "rel.cfg"
 
 
-def test_625_warn_acme_srv_cfg_path_once(
+def test_208_warn_acme_srv_cfg_path_once(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """_warn_acme_srv_cfg_path warns once per path"""
@@ -1284,7 +1287,7 @@ def test_625_warn_acme_srv_cfg_path_once(
     assert any((issubclass(w.category, DeprecationWarning) for w in caught))
 
 
-def test_626_default_acme_srv_cfg_file_path_priority(
+def test_209_default_acme_srv_cfg_file_path_priority(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """_default_acme_srv_cfg_file covers nested/packaged/legacy/fallback"""
@@ -1325,7 +1328,7 @@ def test_626_default_acme_srv_cfg_file_path_priority(
         )
 
 
-def test_634_legacy_acme_get_load_default_false(logger: logging.Logger) -> None:
+def test_210_legacy_acme_get_load_default_false(logger: logging.Logger) -> None:
     """legacy_acme_get defaults to False"""
     from configparser import ConfigParser
     from acme2certifier.acme_srv.helpers.config import legacy_acme_get_load
@@ -1334,7 +1337,7 @@ def test_634_legacy_acme_get_load_default_false(logger: logging.Logger) -> None:
     assert not legacy_acme_get_load(logger, config_dic)
 
 
-def test_635_legacy_acme_get_load_true_warns(
+def test_211_legacy_acme_get_load_true_warns(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """legacy_acme_get True logs a warning"""
@@ -1354,7 +1357,7 @@ def test_635_legacy_acme_get_load_true_warns(
     assert "malformed" in problem["type"]
 
 
-def test_648_tnauthlist_configuration_validate_disabled(logger: logging.Logger) -> None:
+def test_212_tnauthlist_configuration_validate_disabled(logger: logging.Logger) -> None:
     """no message when tnauthlist_support is off"""
     from configparser import ConfigParser
     from acme2certifier.acme_srv.helpers.config import tnauthlist_configuration_validate
@@ -1368,7 +1371,7 @@ def test_648_tnauthlist_configuration_validate_disabled(logger: logging.Logger) 
     critical_mock.assert_not_called()
 
 
-def test_649_tnauthlist_configuration_validate_enabled_not_acknowledged(
+def test_213_tnauthlist_configuration_validate_enabled_not_acknowledged(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """tnauthlist_support without acknowledgement logs an error"""
@@ -1390,7 +1393,7 @@ def test_649_tnauthlist_configuration_validate_enabled_not_acknowledged(
     )
 
 
-def test_650_tnauthlist_configuration_validate_enabled_acknowledged(
+def test_214_tnauthlist_configuration_validate_enabled_acknowledged(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """tnauthlist_support with acknowledgement logs a critical message"""
@@ -1406,7 +1409,7 @@ def test_650_tnauthlist_configuration_validate_enabled_acknowledged(
     assert any(("SECURITY DISABLE ACKNOWLEDGED" in line for line in lcm.output))
 
 
-def test_651_tnauthlist_configuration_validate_empty_config(
+def test_215_tnauthlist_configuration_validate_empty_config(
     logger: logging.Logger,
 ) -> None:
     """tnauthlist_configuration_validate returns early when config_dic is falsy"""
@@ -1419,7 +1422,7 @@ def test_651_tnauthlist_configuration_validate_empty_config(
     critical_mock.assert_not_called()
 
 
-def test_652_challenge_type_configuration_validate_all_disabled(
+def test_216_challenge_type_configuration_validate_all_disabled(
     logger: logging.Logger,
 ) -> None:
     """challenge_type_configuration_validate warns when all std types are off."""
@@ -1439,7 +1442,7 @@ def test_652_challenge_type_configuration_validate_all_disabled(
     assert "All RFC 8555 challenge types are disabled" in warning_mock.call_args[0][0]
 
 
-def test_653_challenge_type_configuration_validate_dns_persist_enabled(
+def test_217_challenge_type_configuration_validate_dns_persist_enabled(
     logger: logging.Logger,
 ) -> None:
     """No warning when dns_persist_01_support is enabled."""
@@ -1459,7 +1462,7 @@ def test_653_challenge_type_configuration_validate_dns_persist_enabled(
     warning_mock.assert_not_called()
 
 
-def test_654_challenge_type_configuration_validate_default_enabled(
+def test_218_challenge_type_configuration_validate_default_enabled(
     logger: logging.Logger,
 ) -> None:
     """No warning when standard challenge types use default (enabled)."""
@@ -1475,7 +1478,7 @@ def test_654_challenge_type_configuration_validate_default_enabled(
     warning_mock.assert_not_called()
 
 
-def test_655_default_wsgi_dbfile() -> None:
+def test_219_default_wsgi_dbfile() -> None:
     """default_wsgi_dbfile joins deploy base dir with acme_srv.db"""
     from acme2certifier.acme_srv.helpers import config as config_mod
 
@@ -1487,7 +1490,7 @@ def test_655_default_wsgi_dbfile() -> None:
         )
 
 
-def test_656_default_acme_srv_cfg_file_preferred_deploy(logger: logging.Logger) -> None:
+def test_220_default_acme_srv_cfg_file_preferred_deploy(logger: logging.Logger) -> None:
     """_default_acme_srv_cfg_file returns first existing preferred deploy path"""
     from acme2certifier.acme_srv.helpers import config as config_mod
 
@@ -1496,7 +1499,7 @@ def test_656_default_acme_srv_cfg_file_preferred_deploy(logger: logging.Logger) 
         assert config_mod._default_acme_srv_cfg_file(logger) == preferred
 
 
-def test_665_unique_key_loader_duplicate_and_mapping() -> None:
+def test_221_unique_key_loader_duplicate_and_mapping() -> None:
     """_UniqueKeyLoader rejects duplicate keys and loads mappings"""
     import yaml
     from acme2certifier.acme_srv.helpers.config import _UniqueKeyLoader
@@ -1512,7 +1515,7 @@ def test_665_unique_key_loader_duplicate_and_mapping() -> None:
         loader.construct_mapping(scalar)
 
 
-def test_666_set_yaml_option_null_and_new_section(
+def test_222_set_yaml_option_null_and_new_section(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """_set_yaml_option skips null and creates non-DEFAULT sections"""
@@ -1527,7 +1530,7 @@ def test_666_set_yaml_option_null_and_new_section(
     assert "val" == config.get("Sec", "opt")
 
 
-def test_667_log_loaded_acme_srv_cfg_flushes_last(
+def test_223_log_loaded_acme_srv_cfg_flushes_last(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """log_loaded_acme_srv_cfg emits pending load info"""
@@ -1544,7 +1547,7 @@ def test_667_log_loaded_acme_srv_cfg_flushes_last(
         cfgmod._LAST_LOADED_CFG = prev
 
 
-def test_668_detect_config_format_variants() -> None:
+def test_224_detect_config_format_variants() -> None:
     """_detect_config_format covers empty, comments, ini, yaml markers, ext"""
     from acme2certifier.acme_srv.helpers.config import _detect_config_format
 
@@ -1559,7 +1562,7 @@ def test_668_detect_config_format_variants() -> None:
     assert "ini" == _detect_config_format("weird\n", "x.cfg")
 
 
-def test_669_yaml_value_and_parse_yaml(
+def test_225_yaml_value_and_parse_yaml(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """YAML value normalization and _parse_yaml edge cases"""
@@ -1618,7 +1621,7 @@ def test_669_yaml_value_and_parse_yaml(
         assert "7" == cfg4.get("Order", "validity")
 
 
-def test_670_config_allowed_header_values_load(
+def test_226_config_allowed_header_values_load(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """config_allowed_header_values_load covers missing, valid, invalid, non-list"""
@@ -1645,7 +1648,7 @@ def test_670_config_allowed_header_values_load(
     assert [] == config_allowed_header_values_load(logger, parser_blank)
 
 
-def test_671_config_allowed_templates_load(
+def test_227_config_allowed_templates_load(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """config_allowed_templates_load prefers Order, falls back to CAhandler"""
@@ -1687,7 +1690,7 @@ def test_671_config_allowed_templates_load(
     assert any("allowed_templates is empty" in msg for msg in lcm_empty_list.output)
 
 
-def test_672_challenge_type_configuration_validate_empty_config(
+def test_228_challenge_type_configuration_validate_empty_config(
     logger: logging.Logger,
 ) -> None:
     """challenge_type_configuration_validate returns early when config_dic is falsy"""
@@ -1700,7 +1703,7 @@ def test_672_challenge_type_configuration_validate_empty_config(
     warning_mock.assert_not_called()
 
 
-def test_673_config_kerberos_options_load(
+def test_229_config_kerberos_options_load(
     logger: logging.Logger, monkeypatch: Any
 ) -> None:
     """config_kerberos_options_load assigns krb5_* via config_option_load"""
@@ -1745,7 +1748,7 @@ def test_673_config_kerberos_options_load(
     assert "/usr/bin/kinit" == env_target.krb5_kinit_path
 
 
-def test_674_config_number_load(
+def test_230_config_number_load(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """config_number_load parses int/float and keeps current on failure"""
@@ -1788,7 +1791,7 @@ def test_674_config_number_load(
     )
 
 
-def test_675_cahandler_section_merged_config_passthrough(
+def test_231_cahandler_section_merged_config_passthrough(
     logger: logging.Logger,
 ) -> None:
     """Named section CAhandler is returned unchanged"""
@@ -1801,7 +1804,7 @@ def test_675_cahandler_section_merged_config_passthrough(
     assert _cahandler_section_merged_config(parser, "CAhandler", logger) is parser
 
 
-def test_676_cahandler_section_merged_config_missing_section(
+def test_232_cahandler_section_merged_config_missing_section(
     logger: logging.Logger,
 ) -> None:
     """Missing named overlay section leaves the parser unchanged"""
@@ -1814,7 +1817,7 @@ def test_676_cahandler_section_merged_config_missing_section(
     assert result is parser
 
 
-def test_677_cahandler_section_merged_config_no_base_section(
+def test_233_cahandler_section_merged_config_no_base_section(
     logger: logging.Logger,
 ) -> None:
     """Named overlay creates [CAhandler] when the base section is absent"""
@@ -1828,7 +1831,7 @@ def test_677_cahandler_section_merged_config_no_base_section(
     assert merged.get("CAhandler", "api_host") == "https://ejbca"
 
 
-def test_678_cahandler_section_merged_config_defensive_copy(
+def test_234_cahandler_section_merged_config_defensive_copy(
     logger: logging.Logger,
 ) -> None:
     """Defensive CAhandler copy when sections() omits a present CAhandler"""
@@ -1845,7 +1848,7 @@ def test_678_cahandler_section_merged_config_defensive_copy(
     assert merged.get("CAhandler", "api_host") == "https://ca"
 
 
-def test_679_resolve_config_injected_and_load(logger: logging.Logger) -> None:
+def test_235_resolve_config_injected_and_load(logger: logging.Logger) -> None:
     """resolve_config returns the injected parser or delegates to load_config"""
     from acme2certifier.acme_srv.helpers.config import resolve_config
 
@@ -1858,7 +1861,7 @@ def test_679_resolve_config_injected_and_load(logger: logging.Logger) -> None:
     mock_load.assert_called_once_with(logger, "flt", "cfg")
 
 
-def test_680_load_config_cache_hit_without_logger() -> None:
+def test_236_load_config_cache_hit_without_logger() -> None:
     """Cache hit without an app logger uses debug logging only"""
     import tempfile
     from acme2certifier.acme_srv.helpers import config as config_mod
@@ -1880,7 +1883,7 @@ def test_680_load_config_cache_hit_without_logger() -> None:
         config_mod.load_config_cache_clear()
 
 
-def test_681_load_config_section_default_cahandler(logger: logging.Logger) -> None:
+def test_237_load_config_section_default_cahandler(logger: logging.Logger) -> None:
     """load_config_section('CAhandler') does not bind a named overlay"""
     from acme2certifier.acme_srv.helpers.config import load_config_section
 
@@ -1891,7 +1894,7 @@ def test_681_load_config_section_default_cahandler(logger: logging.Logger) -> No
     mock_load.assert_called_once()
 
 
-def test_682_load_cahandler_config_from_handler_attrs(logger: logging.Logger) -> None:
+def test_238_load_cahandler_config_from_handler_attrs(logger: logging.Logger) -> None:
     """load_cahandler_config reads config_section, CONFIG_SECTION, or default"""
     from types import SimpleNamespace
     from acme2certifier.acme_srv.helpers.config import load_cahandler_config
@@ -1909,7 +1912,7 @@ def test_682_load_cahandler_config_from_handler_attrs(logger: logging.Logger) ->
         mock_lcs.assert_called_with(logger, "CAhandler")
 
 
-def test_683_cahandler_lookup_no_input(logger: logging.Logger) -> None:
+def test_239_cahandler_lookup_no_input(logger: logging.Logger) -> None:
     """cahandler_lookup returns None when neither csr nor cert_raw is given"""
     from acme2certifier.acme_srv.helpers.config import cahandler_lookup
 
@@ -1920,10 +1923,10 @@ def test_683_cahandler_lookup_no_input(logger: logging.Logger) -> None:
     models_mock.DBstore.return_value.certificates_search.assert_not_called()
 
 
-def test_684_cahandler_lookup_db_error(
+def test_240_cahandler_lookup_db_error(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
-    """cahandler_lookup logs a warning when certificates_search fails"""
+    """cahandler_lookup raises when certificates_search fails"""
     from acme2certifier.acme_srv.helpers.config import cahandler_lookup
 
     models_mock = MagicMock()
@@ -1932,12 +1935,13 @@ def test_684_cahandler_lookup_db_error(
     )
     with patch.dict("sys.modules", {"acme2certifier.acme_srv.db_handler": models_mock}):
         with capture_logs("test_a2c", level="WARNING") as lcm:
-            assert cahandler_lookup(logger, csr="csr") is None
-    assert "WARNING:test_a2c:CAhandler lookup failed with: db fail" in lcm.output
+            with pytest.raises(Exception, match="db fail"):
+                cahandler_lookup(logger, cert_raw="cert_raw")
+    assert "ERROR:test_a2c:CAhandler lookup failed with: db fail" in lcm.output
 
 
 @patch("acme2certifier.acme_srv.helpers.config.load_config")
-def test_685_header_value_allowlist_resolve(
+def test_241_header_value_allowlist_resolve(
     mock_load_cfg: MagicMock, logger: logging.Logger, FakeDBStore: type[Any]
 ) -> None:
     """header_value_allowlist_resolve prefers Order then allowed_templates"""
@@ -1956,3 +1960,172 @@ def test_685_header_value_allowlist_resolve(
     assert ["from-templates"] == header_value_allowlist_resolve(logger, cahandler)
     cahandler_empty = FakeDBStore()
     assert [] == header_value_allowlist_resolve(logger, cahandler_empty)
+
+
+def test_242_csr_lookups_bound_to_enrollment_certificate(
+    logger: logging.Logger,
+) -> None:
+    """profile and cahandler lookups use the certificate in enrollment, not its CSR"""
+    from acme2certifier.acme_srv.helpers.config import (
+        cahandler_lookup,
+        enrollment_certificate_get,
+        enrollment_certificate_reset,
+        enrollment_certificate_set,
+    )
+
+    models_mock = MagicMock()
+    dbstore = models_mock.DBstore.return_value
+    # what a search by CSR finds: the row of somebody else's order
+    dbstore.certificates_search.return_value = [
+        {"order__profile": "foreign_profile", "order__cahandler": "foreign_ca"}
+    ]
+    dbstore.certificate_lookup.return_value = {
+        "order__profile": "own_profile",
+        "order__cahandler": "own_ca",
+    }
+    with patch.dict("sys.modules", {"acme2certifier.acme_srv.db_handler": models_mock}):
+        token = enrollment_certificate_set("certname", logger)
+        try:
+            assert "certname" == enrollment_certificate_get()
+            assert "own_profile" == profile_lookup(logger, "csr")
+            assert "own_ca" == cahandler_lookup(logger, csr="csr")
+            dbstore.certificates_search.assert_not_called()
+            dbstore.certificate_lookup.assert_called_with(
+                "name", "certname", ["id", "order_id", "order__cahandler"]
+            )
+            # a lookup by cert_raw (revocation) is left alone
+            assert "foreign_ca" == cahandler_lookup(logger, cert_raw="cert_raw")
+            # bound certificate has no row: no fallback to the CSR search
+            dbstore.certificate_lookup.return_value = None
+            assert profile_lookup(logger, "csr") is None
+        finally:
+            enrollment_certificate_reset(token, logger)
+        assert enrollment_certificate_get() is None
+        assert "foreign_profile" == profile_lookup(logger, "csr")
+
+
+@patch("acme2certifier.acme_srv.helpers.config.header_info_lookup")
+def test_243_client_parameter_validate_redacts_credential(
+    mock_lookup: MagicMock,
+    logger: logging.Logger,
+    capture_logs: Callable[..., AbstractContextManager[Any]],
+    FakeDBStore: type[Any],
+) -> None:
+    """the value chosen for a credential parameter is returned, not logged"""
+    mock_lookup.return_value = None
+    cahandler = FakeDBStore()
+    with capture_logs("test_a2c", level="DEBUG") as lcm:
+        assert ("s3cret-value", None) == client_parameter_validate(
+            logger, "csr", cahandler, "api_password", ["s3cret-value", "other"]
+        )
+        assert ("value0", None) == client_parameter_validate(
+            logger, "csr", cahandler, "parameter", ["value0", "value2"]
+        )
+    joined = "\n".join(lcm.output)
+    assert "s3cret-value" not in joined
+    assert "client_parameter_validate(api_password) ended with <redacted>/None" in joined
+    assert "client_parameter_validate(parameter) ended with value0/None" in joined
+
+
+def test_244_profile_lookup_cert_raw_recodes(
+    logger: logging.Logger,
+) -> None:
+    """profile_lookup recodes cert_raw before searching"""
+    models_mock = MagicMock()
+    search = models_mock.DBstore.return_value.certificates_search
+    search.return_value = [{"order__profile": "long"}]
+    with patch.dict("sys.modules", {"acme2certifier.acme_srv.db_handler": models_mock}):
+        assert "long" == profile_lookup(logger, cert_raw="abc-def_ghi")
+    search.assert_called_once()
+    assert search.call_args[0][0] == "cert_raw"
+    assert search.call_args[0][1] == "abc+def/ghi="
+
+
+def test_245_config_cahandler_allowed_domainlist_load_named_section(
+    logger: logging.Logger,
+) -> None:
+    """Named CAhandler section allowed_domainlist is loaded as a JSON list."""
+    config_dic = {"CAhandler:corp-est": {"allowed_domainlist": '["*.corp.example"]'}}
+    assert (None, ["*.corp.example"]) == config_cahandler_allowed_domainlist_load(
+        logger, config_dic, "CAhandler:corp-est"
+    )
+
+
+def test_246_config_cahandler_allowed_domainlist_load_missing(
+    logger: logging.Logger,
+) -> None:
+    """Missing named-section allowed_domainlist yields an empty list."""
+    config_dic = {"CAhandler:corp-est": {}}
+    assert (None, []) == config_cahandler_allowed_domainlist_load(
+        logger, config_dic, "CAhandler:corp-est"
+    )
+    assert (None, []) == config_cahandler_allowed_domainlist_load(
+        logger, {}, "CAhandler:corp-est"
+    )
+
+
+def test_247_config_cahandler_allowed_domainlist_load_invalid(
+    logger: logging.Logger,
+    capture_logs: Callable[..., AbstractContextManager[Any]],
+) -> None:
+    """Unparsable named-section allowed_domainlist fails closed."""
+    config_dic = {"CAhandler:corp-est": {"allowed_domainlist": "not-json"}}
+    with capture_logs("test_a2c", level="ERROR") as lcm:
+        error, values = config_cahandler_allowed_domainlist_load(
+            logger, config_dic, "CAhandler:corp-est"
+        )
+    assert values is None
+    assert error is not None
+    assert "allowed_domainlist" in error
+    assert "Failed to parse allowed_domainlist" in "".join(lcm.output)
+
+
+def test_248_config_ca_bundle_load_empty_ini_keeps_verification(
+    logger: logging.Logger,
+    capture_logs: Callable[..., AbstractContextManager[Any]],
+) -> None:
+    """Empty INI ca_bundle keeps TLS verification on."""
+    for cfg_text in ("ca_bundle:\n", "ca_bundle =\n"):
+        parser = configparser.ConfigParser(interpolation=None)
+        parser.read_string("[CAhandler]\n" + cfg_text)
+        assert parser.get("CAhandler", "ca_bundle") == ""
+        for current in (True, None, ""):
+            with capture_logs("test_a2c", level="WARNING") as lcm:
+                assert config_ca_bundle_load(logger, parser, current=current) is True
+            assert any("ca_bundle" in line for line in lcm.output)
+
+
+def test_249_config_ca_bundle_load_blank_dict_keeps_verification(
+    logger: logging.Logger,
+) -> None:
+    """Blank dict ca_bundle values load as system trust."""
+    for raw in ("", "  "):
+        assert (
+            config_ca_bundle_load(
+                logger,
+                {"EABhandler": {"ca_bundle": raw}},
+                current=True,
+                section="EABhandler",
+            )
+            is True
+        )
+
+
+def test_250_config_ca_bundle_load_explicit_values_unchanged(
+    logger: logging.Logger,
+) -> None:
+    """True, False, a path, and a missing option load as before."""
+    parser = configparser.ConfigParser(interpolation=None)
+    parser["CAhandler"] = {"ca_bundle": "False"}
+    assert config_ca_bundle_load(logger, parser, current=True) is False
+    parser["CAhandler"] = {"ca_bundle": "/etc/ssl/certs/ca.pem"}
+    assert (
+        config_ca_bundle_load(logger, parser, current=True) == "/etc/ssl/certs/ca.pem"
+    )
+    parser["CAhandler"] = {}
+    assert config_ca_bundle_load(logger, parser, current=None) is None
+
+
+def test_251_profile_lookup_without_csr_or_cert(logger: logging.Logger) -> None:
+    """profile_lookup returns None when neither csr nor cert_raw is given."""
+    assert profile_lookup(logger) is None

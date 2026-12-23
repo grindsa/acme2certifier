@@ -8,25 +8,35 @@ import time
 from typing import List, Tuple, Dict, Union, Optional, Any, Set
 from dataclasses import dataclass
 from acme2certifier.acme_srv.helper import (
+    allowed_domainlist_check,
     b64_url_recode,
     ca_handler_load,
     cert_aki_get,
     cert_cn_get,
     cert_dates_get,
-    cert_extensions_get,
     cert_san_get,
+    cert_tnauthlist_extension_get,
     cert_bound_names_get,
     cert_serial_get,
     certid_asn1_get,
+    config_cahandler_allowed_domainlist_load,
     config_eab_profile_load,
+    config_shortname_denylist_load,
     cahandler_lookup,
     csr_san_get,
     csr_bound_names_get,
     csr_extensions_get,
+    csr_tnauthlist_extension_get,
+    csr_ca_extensions_get,
     csr_extra_cn_get,
+    csr_subject_email_get,
+    csr_unbound_content_get,
     csr_unbound_san_types,
     san_list_to_bound_names,
     date_to_uts_utc,
+    eab_profile_as_bool,
+    enrollment_certificate_reset,
+    enrollment_certificate_set,
     error_dic_get,
     hooks_load,
     load_config,
@@ -44,6 +54,7 @@ from acme2certifier.acme_srv.helpers.cahandler_registry import (
     resolve_default_ca_handler,
 )
 from acme2certifier.acme_srv.helpers.csr import _normalize_bound_name
+from acme2certifier.acme_srv.helpers.eab_profile import EabProfileLookupError
 from acme2certifier.acme_srv.db_handler import DBstore
 from acme2certifier.acme_srv.message import Message, finish_response
 from acme2certifier.acme_srv.threadwithreturnvalue import ThreadWithReturnValue
@@ -52,6 +63,7 @@ from acme2certifier.acme_srv.certificate_repository import DatabaseCertificateRe
 from acme2certifier.acme_srv.helpers.global_variables import (
     DRYRUN_ENROLLMENT_SKIPPED_DETAIL,
     ENROLLMENT_FAILED_DETAIL,
+    REVOCATION_FAILED_DETAIL,
     DB_ERROR_MSG,
 )
 from acme2certifier.acme_srv.helpers.resource_ownership import (
@@ -424,9 +436,10 @@ class Certificate(object):
     def _validate_authorization_tnauthlist(
         self, identifier_dic: Dict[str, str], certificate: str
     ) -> List[str]:
-        """Match order identifiers against TNAuthList certificate extensions."""
+        """Match order identifiers against the TNAuthList certificate extension."""
         try:
-            tnauthlist = cert_extensions_get(self.logger, certificate)
+            tnauth_value = cert_tnauthlist_extension_get(self.logger, certificate)
+            tnauthlist = [tnauth_value] if tnauth_value else []
             return self._validate_identifiers_against_tnauthlist(
                 identifier_dic, tnauthlist
             )
@@ -521,6 +534,13 @@ class Certificate(object):
             identifier_status = self._validate_authorization_tnauthlist(
                 identifier_dic, certificate
             )
+            name_identifiers = self._name_identifiers(identifiers)
+            if name_identifiers:
+                identifier_status.extend(
+                    self._validate_authorization_sans(
+                        name_identifiers, certificate
+                    )
+                )
         else:
             identifier_status = self._validate_authorization_sans(
                 identifiers, certificate
@@ -795,6 +815,7 @@ class Certificate(object):
         self.cahandler = resolve_default_ca_handler(
             self.logger, self.cahandler_registry, config_dic, ca_handler_load
         )
+        self._backfill_order_cahandler()
 
         self.eab_profiling, self.eab_handler_class = config_eab_profile_load(
             self.logger, config_dic
@@ -831,20 +852,29 @@ class Certificate(object):
                     return eab_handler.cahandler_name_get(
                         lookup_value, revocation=revocation
                     )
+        except EabProfileLookupError:
+            # eab_kid not known - falling back to the default handler is not an option
+            raise
         except Exception as err:
             self.logger.warning(
                 "Failed to look up cahandler_name via EAB handler: %s", err
             )
         return None
 
-    def _eab_cahandler_profile(self, csr: Optional[str]) -> dict:
+    def _eab_cahandler_profile(
+        self, csr: Optional[str], revocation: bool = False
+    ) -> dict:
         """Return the per-kid cahandler profile dict, if EAB profiling is on."""
         if not (self.eab_profiling and self.eab_handler_class is not None and csr):
             return {}
         try:
             with self.eab_handler_class(self.logger) as eab_handler:
                 if hasattr(eab_handler, "eab_profile_get"):
-                    return eab_handler.eab_profile_get(csr) or {}
+                    return (
+                        eab_handler.eab_profile_get(csr, revocation=revocation) or {}
+                    )
+        except EabProfileLookupError:
+            raise
         except Exception as err:
             self.logger.warning("Failed to look up EAB cahandler profile: %s", err)
         return {}
@@ -858,12 +888,12 @@ class Certificate(object):
                 "name", order_name, ["profile", "cahandler"]
             )
         except Exception as err:
-            self.logger.warning(
+            self.logger.error(
                 "Failed to load order profile/cahandler for %s: %s",
                 order_name,
                 err,
             )
-            return None, None
+            raise
         if not order_dic:
             return None, None
         return order_dic.get("profile") or None, order_dic.get("cahandler") or None
@@ -881,7 +911,10 @@ class Certificate(object):
                 cahandler_lookup(self.logger, csr=csr),
             )
         if cert_raw:
-            return None, cahandler_lookup(self.logger, cert_raw=cert_raw)
+            return (
+                profile_lookup(self.logger, cert_raw=cert_raw),
+                cahandler_lookup(self.logger, cert_raw=cert_raw),
+            )
         if order_name:
             return self._cahandler_hints_from_order(order_name)
         return None, None
@@ -914,11 +947,27 @@ class Certificate(object):
         if self.cahandler_registry is None:
             return self.cahandler
 
-        lookup_value = cert_raw if revocation and cert_raw else csr
-        cahandler_name = self._eab_cahandler_name(lookup_value, revocation)
-        order_profile, stored_name = self._cahandler_lookup_hints(
-            csr, cert_raw, order_name
-        )
+        if revocation and cert_raw:
+            # revokeCert sends base64url; cert_raw is stored as padded base64
+            lookup_value = b64_url_recode(self.logger, cert_raw)
+        else:
+            lookup_value = csr
+        try:
+            cahandler_name = self._eab_cahandler_name(lookup_value, revocation)
+        except EabProfileLookupError as err:
+            self.logger.error(
+                "Certificate._resolve_cahandler: no handler resolved: %s", err
+            )
+            return None
+        try:
+            order_profile, stored_name = self._cahandler_lookup_hints(
+                csr, cert_raw, order_name
+            )
+        except Exception as err:
+            self.logger.error(
+                "Certificate._resolve_cahandler: handler lookup failed: %s", err
+            )
+            return None
         bound = self.cahandler_registry.resolve(
             cahandler_name=cahandler_name,
             order_profile=order_profile,
@@ -926,6 +975,30 @@ class Certificate(object):
             stored_name=stored_name,
         )
         return self._bound_cahandler_or_fallback(bound, cahandler_name)
+
+    def _backfill_order_cahandler(self) -> None:
+        """Pin pre-migration orders to the handler that issued them."""
+        registry = self.cahandler_registry
+        if not registry or not registry.multi_handler:
+            return
+        handler_name = registry.former_name or registry.default_name
+        if not handler_name or handler_name not in registry.handlers:
+            self.logger.error(
+                "Cannot backfill orders.cahandler: handler %r is not registered",
+                handler_name,
+            )
+            return
+        try:
+            updated = self.dbstore.orders_cahandler_backfill(handler_name)
+        except Exception as err:
+            self.logger.error("Failed to backfill orders.cahandler: %s", err)
+            return
+        if updated:
+            self.logger.info(
+                "Backfilled orders.cahandler=%s on %s pre-migration order(s)",
+                handler_name,
+                updated,
+            )
 
     def _persist_order_cahandler(
         self, order_name: Optional[str], handler_name: Optional[str]
@@ -970,6 +1043,112 @@ class Certificate(object):
         self.logger.debug("Certificate._csr_subject_cn_unbound() ended with %s", result)
         return result
 
+    def _csr_extensions_unreadable(self, csr: str) -> bool:
+        """True when the extension list of the CSR cannot be parsed.
+
+        On a parser error the SAN helpers only log and report no SANs at all,
+        so the names in such a CSR would never be compared with the order
+        although a CA handler passing the CSR on unchanged still submits them
+        to the CA (fail closed).
+        """
+        self.logger.debug("Certificate._csr_extensions_unreadable()")
+        try:
+            csr_extensions_get(self.logger, csr)
+        except Exception as err_:
+            self.logger.warning("Error while reading CSR extensions: %s", err_)
+            return True
+
+        self.logger.debug("Certificate._csr_extensions_unreadable() ended with False")
+        return False
+
+    def _csr_subject_email_unbound(
+        self, csr: str, identifiers: List[Dict[str, str]]
+    ) -> bool:
+        """True when the CSR subject names an e-mail address the order lacks.
+
+        SANs and the first subject CN are all that binding compares. A subject
+        emailAddress (or mail) attribute is therefore held to the rule for an
+        rfc822Name SAN: the order needs a matching email identifier.
+        A subject that cannot be parsed is rejected as well (fail closed).
+        """
+        self.logger.debug("Certificate._csr_subject_email_unbound()")
+        try:
+            email_names = {
+                ("email", email.lower())
+                for email in csr_subject_email_get(self.logger, csr)
+            }
+            unbound_names = email_names - self._order_identifier_set(identifiers)
+        except Exception as err_:
+            self.logger.warning(
+                "Error while reading CSR subject e-mail addresses: %s", err_
+            )
+            return True
+
+        result = bool(unbound_names)
+        if result:
+            self.logger.warning(
+                "CSR subject e-mail addresses are not identifiers of the order: %s",
+                unbound_names,
+            )
+        self.logger.debug(
+            "Certificate._csr_subject_email_unbound() ended with %s", result
+        )
+        return result
+
+    def _csr_content_unbound(self, csr: str, tnauthlist: bool = False) -> bool:
+        """True when the CSR has request attributes or extensions outside binding.
+
+        Names are all an order authorizes, while a CA handler forwarding the
+        CSR unchanged hands the whole request to the CA (AD CS: account SID
+        or template extension, request attributes such as "SAN:dns=...").
+        Attributes or extensions which cannot be parsed are a reason to
+        reject the CSR too (fail closed).
+        """
+        self.logger.debug("Certificate._csr_content_unbound()")
+        try:
+            unbound_content = csr_unbound_content_get(
+                self.logger, csr, tnauthlist=tnauthlist
+            )
+        except Exception as err_:
+            self.logger.warning(
+                "Error while reading CSR attributes and extensions: %s", err_
+            )
+            return True
+
+        result = bool(unbound_content)
+        if result:
+            self.logger.warning(
+                "CSR contains attributes or extensions not covered by ACME binding: %s",
+                unbound_content,
+            )
+        self.logger.debug("Certificate._csr_content_unbound() ended with %s", result)
+        return result
+
+    def _csr_ca_extensions_requested(self, csr: str) -> bool:
+        """True when the CSR requests CA or OCSP responder signing authority.
+
+        An order proves control of names, and some CA handlers hand the CSR
+        unchanged to a CA that may copy its extensions into the certificate.
+        Extensions that cannot be parsed are rejected as well (fail closed).
+        """
+        self.logger.debug("Certificate._csr_ca_extensions_requested()")
+        try:
+            ca_extensions = csr_ca_extensions_get(self.logger, csr)
+        except Exception as err_:
+            self.logger.warning("Error while reading CSR CA extensions: %s", err_)
+            return True
+
+        result = bool(ca_extensions)
+        if result:
+            self.logger.warning(
+                "CSR requests extensions not covered by an ACME order: %s",
+                ca_extensions,
+            )
+        self.logger.debug(
+            "Certificate._csr_ca_extensions_requested() ended with %s", result
+        )
+        return result
+
     def _load_and_validate_identifiers(
         self, identifier_dic: Dict[str, str], csr: str
     ) -> List[str]:
@@ -993,12 +1172,27 @@ class Certificate(object):
             identifier_status = [False]
         elif self._csr_subject_cn_unbound(csr):
             identifier_status = [False]
+        elif self._csr_extensions_unreadable(csr):
+            identifier_status = [False]
+        elif self._csr_subject_email_unbound(csr, identifiers):
+            identifier_status = [False]
+        elif self._csr_content_unbound(
+            csr, bool(self.config.tnauthlist_support and tnauthlist_identifer_in)
+        ):
+            identifier_status = [False]
+        elif self._csr_ca_extensions_requested(csr):
+            identifier_status = [False]
         elif self.config.tnauthlist_support and tnauthlist_identifer_in:
-            # get list of certextensions in base64 format
             try:
-                tnauthlist = csr_extensions_get(self.logger, csr)
+                tnauth_value = csr_tnauthlist_extension_get(self.logger, csr)
+                tnauthlist = [tnauth_value] if tnauth_value else []
                 identifier_status = self._validate_identifiers_against_tnauthlist(
                     identifier_dic, tnauthlist
+                )
+                identifier_status.extend(
+                    self._validate_csr_name_binding(
+                        self._name_identifiers(identifiers), csr
+                    )
                 )
             except Exception as err_:
                 identifier_status = []
@@ -1020,6 +1214,10 @@ class Certificate(object):
                     san_list = csr_san_get(self.logger, csr)
                     identifier_status = self._validate_identifiers_against_sans(
                         identifiers, san_list
+                    )
+                    # subset is fine, yet the subject CN has to be proven like a SAN
+                    identifier_status.append(
+                        self._csr_names_in_order(identifiers, csr)
                     )
             except Exception as err_:
                 identifier_status = []
@@ -1173,12 +1371,22 @@ class Certificate(object):
         with span(SPAN_CA_HANDLER_CALL, attributes=ca_attrs) as ca_span:
             try:
                 with handler_factory(self.debug, self.logger) as ca_handler:
-                    (
-                        error,
-                        certificate,
-                        certificate_raw,
-                        poll_identifier,
-                    ) = ca_handler.enroll(csr)
+                    error = self._cahandler_allowed_domainlist_check(
+                        handler_factory, ca_handler, csr
+                    )
+                    if error:
+                        certificate, certificate_raw, poll_identifier = (
+                            None,
+                            None,
+                            None,
+                        )
+                    else:
+                        (
+                            error,
+                            certificate,
+                            certificate_raw,
+                            poll_identifier,
+                        ) = ca_handler.enroll(csr)
                     error, certificate, certificate_raw = self._cert_bundle_rewrite(
                         error, certificate, certificate_raw, handler_factory, csr
                     )
@@ -1208,6 +1416,58 @@ class Certificate(object):
             )
         return error, certificate, certificate_raw, poll_identifier
 
+    def _cahandler_allowed_domainlist_check(
+        self, handler_factory: BoundCAHandler, ca_handler: Any, csr: str
+    ) -> Optional[str]:
+        """Check the CSR against allowed_domainlist of the bound named CAhandler."""
+        self.logger.debug("Certificate._cahandler_allowed_domainlist_check()")
+        section = getattr(handler_factory, "section", None)
+        # the plain [CAhandler] section is already covered when the order is
+        # created, and a handler instance carrying its own allowed_domainlist
+        # (openssl, entrust) applies the list itself with its own matching rules
+        if (
+            not isinstance(handler_factory, BoundCAHandler)
+            or section == "CAhandler"
+            or hasattr(ca_handler, "allowed_domainlist")
+        ):
+            self.logger.debug(
+                "Certificate._cahandler_allowed_domainlist_check() skipped"
+            )
+            return None
+
+        config_dic = (
+            self.config_dic if self.config_dic is not None else load_config(self.logger)
+        )
+        error, allowed_domainlist = config_cahandler_allowed_domainlist_load(
+            self.logger, config_dic, section
+        )
+        if not error and allowed_domainlist:
+            allow_shortname_from_fqdn = False
+            if config_dic and "Order" in config_dic:
+                allow_shortname_from_fqdn = config_dic.getboolean(
+                    "Order", "allow_shortname_from_fqdn", fallback=False
+                )
+            shortname_denylist = config_shortname_denylist_load(self.logger, config_dic)
+            if not isinstance(shortname_denylist, list):
+                shortname_denylist = []
+            error = allowed_domainlist_check(
+                self.logger,
+                csr,
+                allowed_domainlist,
+                allow_shortname_from_fqdn=allow_shortname_from_fqdn,
+                shortname_denylist=shortname_denylist,
+                dns_only=True,
+            )
+        if error:
+            self.logger.error(
+                "allowed_domainlist check for [%s] failed: %s", section, error
+            )
+
+        self.logger.debug(
+            "Certificate._cahandler_allowed_domainlist_check() ended with %s", error
+        )
+        return error
+
     def _cert_bundle_rewrite(
         self,
         error: Optional[str],
@@ -1225,7 +1485,13 @@ class Certificate(object):
         if isinstance(handler_factory, BoundCAHandler):
             factory = handler_factory
             if self.eab_profiling and self.eab_handler_class and csr:
-                profile = self._eab_cahandler_profile(csr)
+                try:
+                    profile = self._eab_cahandler_profile(csr)
+                except EabProfileLookupError as err:
+                    self.logger.error(
+                        "Certificate chain rewrite failed: %s", err
+                    )
+                    return "EAB profile lookup failed", None, None
                 overlay_error, factory = handler_factory.eab_chain_overlay(
                     self.logger, profile
                 )
@@ -1292,8 +1558,23 @@ class Certificate(object):
                 expire_uts,
                 poll_identifier,
             )
-            if result:
-                self._update_order_status({"name": order_name, "status": "valid"})
+            if not result:
+                # the ca issued this certificate but the database does not hold it.
+                # That is a failed enrollment, so the order must not turn valid.
+                # The log is then the only place to find it for revocation at the ca
+                self.logger.critical(
+                    f"{DB_ERROR_MSG}: certificate %s of order %s got issued but could not be stored: %s",
+                    certificate_name,
+                    order_name,
+                    certificate_raw,
+                )
+                return (
+                    None,
+                    self._handle_enrollment_error(
+                        DB_ERROR_MSG, None, order_name, certificate_name
+                    ),
+                )
+            self._update_order_status({"name": order_name, "status": "valid"})
             if self.hooks:
                 try:
                     self.hooks.success_hook(
@@ -1323,9 +1604,10 @@ class Certificate(object):
             self.logger.critical(
                 f"{DB_ERROR_MSG}: failed to store certificate: %s", err_
             )
-            error = self.err_msg_dic.get(
-                "serverinternal", "Unknown error"
-            )  # Ensure error is set
+            # report it like any failed enrollment: a (result, error, detail) tuple
+            error = self._handle_enrollment_error(
+                DB_ERROR_MSG, None, order_name, certificate_name
+            )
 
         self.logger.debug("Certificate._store_certificate_and_update_order() ended")
         return (result, error)
@@ -1346,6 +1628,31 @@ class Certificate(object):
         if self.config.ca_error_details_forward and raw_error:
             return self.err_msg_dic["serverinternal"], raw_error
         return self.err_msg_dic["serverinternal"], ENROLLMENT_FAILED_DETAIL
+
+    def _resolve_client_revocation_error(
+        self,
+        certificate: str,
+        message: Optional[str],
+        detail: Optional[str],
+    ) -> Tuple[Optional[str], Optional[str]]:
+        """Return ACME type and client-visible detail for a failed CA revocation."""
+        lookup_value = (
+            b64_url_recode(self.logger, certificate) if certificate else None
+        )
+        try:
+            eab_profile = self._eab_cahandler_profile(
+                lookup_value, revocation=True
+            )
+        except EabProfileLookupError:
+            eab_profile = {}
+        if eab_profile_as_bool(
+            eab_profile.get("ca_error_details_forward"),
+            default=bool(self.config.ca_error_details_forward),
+        ):
+            return message, detail
+        if message not in self.err_msg_dic.values():
+            message = self.err_msg_dic["serverinternal"]
+        return message, REVOCATION_FAILED_DETAIL
 
     def _handle_enrollment_error(
         self,
@@ -1453,11 +1760,16 @@ class Certificate(object):
         detail = None
         error = None
 
+        # the same CSR may be stored for other orders and accounts: EAB kid,
+        # profile and CA handler are looked up for this certificate only
+        token = enrollment_certificate_set(certificate_name, self.logger)
         try:
             hook_error = self._execute_pre_enrollment_hooks(
                 certificate_name, order_name, csr
             )
             if hook_error:
+                # pre-hook refused the request, no enrollment - invalidate order
+                self._update_order_status({"name": order_name, "status": "invalid"})
                 return hook_error
 
             # enroll certificate
@@ -1527,6 +1839,8 @@ class Certificate(object):
             return self._handle_enrollment_error(
                 str(err), None, order_name, certificate_name
             )
+        finally:
+            enrollment_certificate_reset(token, self.logger)
 
     def _check_identifier_match(
         self,
@@ -1552,6 +1866,65 @@ class Certificate(object):
 
         self.logger.debug("Certificate._check_identifier_match(%s)", san_is_in)
         return san_is_in
+
+    def _name_identifiers(
+        self, identifiers: List[Dict[str, str]]
+    ) -> List[Dict[str, str]]:
+        """Order identifiers that bind CSR or certificate names."""
+        return [
+            identifier
+            for identifier in identifiers
+            if identifier.get("type", "").lower() in ("dns", "ip", "email")
+        ]
+
+    def _validate_csr_name_binding(
+        self, identifiers: List[Dict[str, str]], csr: str
+    ) -> List[bool]:
+        """Bind CSR names to order identifiers.
+
+        A TNAuthList-only order has no name identifiers. Such a CSR may carry
+        names only when those names are also identifiers of the order, so any
+        bound name fails this check.
+        """
+        self.logger.debug("Certificate._validate_csr_name_binding()")
+
+        if not identifiers:
+            bound_names = csr_bound_names_get(
+                self.logger,
+                csr,
+                email_identifier_rewrite=self.config.email_identifier_rewrite,
+            )
+            if bound_names:
+                self.logger.warning(
+                    "CSR names are not covered by the TNAuthList order: %s",
+                    bound_names,
+                )
+                result = [False]
+            else:
+                result = [True]
+            self.logger.debug(
+                "Certificate._validate_csr_name_binding() ended with %s", result
+            )
+            return result
+
+        if self.config.csr_binding_strict:
+            bound_names = csr_bound_names_get(
+                self.logger,
+                csr,
+                email_identifier_rewrite=self.config.email_identifier_rewrite,
+            )
+            result = self._validate_identifiers_against_sans(
+                identifiers, [], bound_names=bound_names
+            )
+        else:
+            san_list = csr_san_get(self.logger, csr)
+            result = self._validate_identifiers_against_sans(identifiers, san_list)
+            result.append(self._csr_names_in_order(identifiers, csr))
+
+        self.logger.debug(
+            "Certificate._validate_csr_name_binding() ended with %s", result
+        )
+        return result
 
     def _order_identifier_set(
         self, identifiers: List[Dict[str, str]]
@@ -1597,6 +1970,26 @@ class Certificate(object):
             bound_names - order_set,
         )
         return [False]
+
+    def _csr_names_in_order(
+        self, identifiers: List[Dict[str, str]], csr: str
+    ) -> bool:
+        """Legacy mode: no CSR name (SAN, subject CN) outside the order identifiers."""
+        self.logger.debug("Certificate._csr_names_in_order()")
+        bound_names = csr_bound_names_get(
+            self.logger,
+            csr,
+            email_identifier_rewrite=self.config.email_identifier_rewrite,
+        )
+        unbound_names = bound_names - self._order_identifier_set(identifiers)
+        if unbound_names:
+            self.logger.warning(
+                "CSR/order identifier mismatch: bound_only=%s", unbound_names
+            )
+
+        result = not unbound_names
+        self.logger.debug("Certificate._csr_names_in_order() ended with %s", result)
+        return result
 
     def _split_san_entry(self, san: str) -> Tuple[Optional[str], Optional[str]]:
         """Split ``TYPE:value`` SAN; return (None, None) on parse failure."""
@@ -1686,9 +2079,14 @@ class Certificate(object):
             identifier_status.append(False)
         elif identifiers and tnauthlist:
             for identifier in identifiers:
+                identifier_type = identifier.get("type", "").lower()
+                if identifier_type in ("dns", "ip", "email"):
+                    continue
                 identifier_status.append(
                     self._check_tnauth_identifier_match(identifier, tnauthlist)
                 )
+            if not identifier_status:
+                identifier_status.append(False)
         else:
             identifier_status.append(False)
 
@@ -2055,6 +2453,7 @@ class Certificate(object):
         with span("acme.certificate.enroll", attributes=enroll_attrs) as enroll_span:
             outcome = "error"
             outcome_exc: Optional[BaseException] = None
+            enrollment_started = False
             try:
                 # Validate input parameters
                 validation_errors = self._validate_input_parameters(
@@ -2102,6 +2501,7 @@ class Certificate(object):
                     )
 
                 # Process enrollment
+                enrollment_started = True
                 error, detail = self._handle_enrollment_thread_execution(
                     certificate_name, csr, order_name
                 )
@@ -2127,6 +2527,10 @@ class Certificate(object):
                     "Unexpected error during enrollment",
                 )
             finally:
+                if order_name and not enrollment_started:
+                    # we returned without starting an enrollment, so no certificate
+                    # will follow - the order must not stay in status "processing"
+                    self._update_order_status({"name": order_name, "status": "invalid"})
                 set_span_outcome(enroll_span, outcome, outcome_exc)
                 hist_attrs: Dict[str, Any] = {ATTR_OUTCOME: outcome}
                 cahandler = span_attribute(enroll_span, ATTR_CAHANDLER)
@@ -2453,6 +2857,9 @@ class Certificate(object):
                     detail,
                     account_name,
                 )
+                message, detail = self._resolve_client_revocation_error(
+                    payload.get("certificate"), message, detail
+                )
 
             # Log revocation if configured
             if self.config.cert_operations_log:
@@ -2552,6 +2959,14 @@ class Certificate(object):
             result = self._store_certificate_in_database(
                 certificate_name, certificate, certificate_raw, issue_uts, expire_uts
             )
+            if not result:
+                # leave order and poll_identifier untouched so the next poll retries
+                self.logger.critical(
+                    f"{DB_ERROR_MSG}: polled certificate %s of order %s could not be stored",
+                    certificate_name,
+                    order_name,
+                )
+                return None
 
             # Update order status to valid
             try:
@@ -2625,6 +3040,7 @@ class Certificate(object):
             )
 
             # Poll certificate from CA handler
+            token = enrollment_certificate_set(certificate_name, self.logger)
             try:
                 handler_factory = self._resolve_cahandler(
                     csr=csr, order_name=order_name
@@ -2645,6 +3061,8 @@ class Certificate(object):
             except Exception as err:
                 self.logger.error("Error polling certificate from CA handler: %s", err)
                 return None
+            finally:
+                enrollment_certificate_reset(token, self.logger)
 
             # Process poll result
             if certificate:

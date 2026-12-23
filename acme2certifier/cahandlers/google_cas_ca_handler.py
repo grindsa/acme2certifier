@@ -16,6 +16,7 @@ from acme2certifier.acme_srv.helper import (
     b64_url_recode,
     build_pem_file,
     cert_pem2der,
+    cert_raw_equal,
     cert_serial_get,
     config_ca_bundle_load,
     config_eab_profile_load,
@@ -641,6 +642,11 @@ class CAhandler:
             name = matches[0].get("name")
             if not name:
                 raise RuntimeError("Listed certificate missing name")
+            held = matches[0].get("pemCertificate")
+            if not held:
+                held = self._get_certificate(name).get("pemCertificate")
+            if not cert_raw_equal(self.logger, certificate_raw, held):
+                raise RuntimeError("Certificate was not issued by this CA")
             self._revoke_certificate(name, self._revocation_reason(rev_reason))
             code = 200
         except RuntimeError as err:

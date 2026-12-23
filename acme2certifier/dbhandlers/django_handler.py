@@ -30,8 +30,8 @@ def initialize():  # nopep8
 
 DJANGO_VERSION = initialize()
 from django.conf import settings  # nopep8
-from django.db import transaction  # nopep8
-from django.db.models import QuerySet  # nopep8
+from django.db import connections, transaction  # nopep8
+from django.db.models import Q, QuerySet  # nopep8
 from acme2certifier.django_app.models import (
     Account,
     Authorization,
@@ -47,6 +47,16 @@ from acme2certifier.django_app.models import (
 
 if DJANGO_VERSION < 4:  # pragma: no cover
     import acme2certifier.acme_srv.monkey_patches  # nopep8 lgtm [py/unused-import]
+
+
+def close_thread_connections() -> None:
+    """close every database connection owned by the calling thread
+
+    Django only cleans up after the thread which serves a request, once the
+    response is out. Threads acme2certifier starts on its own have to call this
+    before they finish; otherwise the connection lingers until the garbage
+    collector gets to it."""
+    connections.close_all()
 
 
 class DBstore(object):
@@ -399,11 +409,16 @@ class DBstore(object):
         # get order instance for DB insert
         if "order" in data_dic:
             data_dic["order"] = self._order_getinstance(data_dic["order"], "name")
+
         # add certificate/CSR
-        obj, _created = Certificate.objects.update_or_create(
-            name=data_dic["name"], defaults=data_dic
-        )
-        obj.save()
+        def _add_certificate():
+            obj, _created = Certificate.objects.update_or_create(
+                name=data_dic["name"], defaults=data_dic
+            )
+            obj.save()
+            return obj
+
+        obj = self._sqlite_immediate_write(_add_certificate)
         self.logger.debug("DBStore.certificate_add() ended with :%s", obj.id)
         return obj.id
 
@@ -427,10 +442,14 @@ class DBstore(object):
 
         result = None
         certificate_list = self.certificate_lookup(
-            "cert_raw", certificate, ["name", "order__name", "order__account__name"]
+            "cert_raw",
+            certificate,
+            ["name", "cert_raw", "order__name", "order__account__name"],
         )
 
-        if certificate_list:
+        # "=" in the db follows the column collation (MariaDB/MySQL ignore case by
+        # default), so only an identical cert_raw counts as the stored certificate
+        if certificate_list and certificate_list.get("cert_raw") == certificate:
             if account_name:
                 # if there is an acoount name validate it against the account_name from db-query
                 if account_name == certificate_list["order__account__name"]:
@@ -774,6 +793,26 @@ class DBstore(object):
             return obj
 
         self._sqlite_immediate_write(_update_order)
+
+    def orders_cahandler_backfill(self, handler_name: str) -> int:
+        """Pin issued pre-migration orders that have no stored handler name."""
+        self.logger.debug("DBStore.orders_cahandler_backfill(%s)", handler_name)
+
+        def _backfill() -> int:
+            issued_ids = (
+                Certificate.objects.exclude(cert_raw__isnull=True)
+                .exclude(cert_raw="")
+                .values_list("order_id", flat=True)
+            )
+            return (
+                Order.objects.filter(Q(cahandler__isnull=True) | Q(cahandler=""))
+                .filter(id__in=issued_ids)
+                .update(cahandler=handler_name)
+            )
+
+        updated = self._sqlite_immediate_write(_backfill)
+        self.logger.debug("DBStore.orders_cahandler_backfill() ended with: %s", updated)
+        return updated
 
     def order_update_if_status(
         self, name: str, new_status: str, expected_status: str

@@ -83,8 +83,11 @@ class TestACMEHandler(unittest.TestCase):
 
     def test_008_mac_key_get_missing_key_file(self):
         """test mac_key_get with kid but no key_file"""
+        from acme2certifier.eabhandlers.base import EABStoreError
+
         with self.assertLogs("test_a2c", level="WARNING") as lcm:
-            self.assertFalse(self.eabhandler.mac_key_get("kid"))
+            with self.assertRaises(EABStoreError):
+                self.eabhandler.mac_key_get("kid")
         self.assertIn(
             "WARNING:test_a2c:MAC key retrieval failed: key_file is None",
             lcm.output,
@@ -146,8 +149,11 @@ class TestACMEHandler(unittest.TestCase):
         """test mac_key_get json load exception"""
         self.eabhandler.key_file = "file"
         mock_json.side_effect = Exception("ex_json_load")
+        from acme2certifier.eabhandlers.base import EABStoreError
+
         with self.assertLogs("test_a2c", level="INFO") as lcm:
-            self.assertFalse(self.eabhandler.mac_key_get("kid"))
+            with self.assertRaises(EABStoreError):
+                self.eabhandler.mac_key_get("kid")
         self.assertIn(
             "ERROR:test_a2c:Failed to retrieve MAC key for kid=kid: ex_json_load",
             lcm.output,
@@ -446,7 +452,12 @@ class TestACMEHandler(unittest.TestCase):
         }
         modules = {"acme2certifier.acme_srv.db_handler": models_mock}
         patch.dict("sys.modules", modules).start()
-        self.assertFalse(self.eabhandler.eab_profile_get("csr"))
+        # enrollment: a result lacking the eab_kid field does not mean "no eab_kid"
+        from acme2certifier.acme_srv.helpers.eab_profile import EabProfileLookupError
+
+        with self.assertRaises(EabProfileLookupError):
+            self.eabhandler.eab_profile_get("csr")
+        self.assertFalse(self.eabhandler.eab_profile_get("cert", revocation=True))
 
     @patch("acme2certifier.eabhandlers.kid_profile_handler.EABhandler.key_file_load")
     def test_046_eab_profile_get(self, mock_prof):
@@ -461,7 +472,12 @@ class TestACMEHandler(unittest.TestCase):
         }
         modules = {"acme2certifier.acme_srv.db_handler": models_mock}
         patch.dict("sys.modules", modules).start()
-        self.assertFalse(self.eabhandler.eab_profile_get("csr"))
+        from acme2certifier.acme_srv.helpers.eab_profile import EabProfileLookupError
+
+        # the store has no entry for this kid: an error, not an empty profile
+        with self.assertRaises(EabProfileLookupError):
+            self.eabhandler.eab_profile_get("csr")
+        self.assertFalse(self.eabhandler.eab_profile_get("csr", revocation=True))
 
     @patch("acme2certifier.eabhandlers.kid_profile_handler.EABhandler.key_file_load")
     def test_047_eab_profile_get(self, mock_prof):
@@ -473,8 +489,19 @@ class TestACMEHandler(unittest.TestCase):
         models_mock.DBstore().certificate_lookup.side_effect = Exception("ex_db_lookup")
         modules = {"acme2certifier.acme_srv.db_handler": models_mock}
         patch.dict("sys.modules", modules).start()
+        from acme2certifier.acme_srv.helpers.eab_profile import EabProfileLookupError
+
+        # enrollment is refused: a lookup which failed does not mean "no eab_kid"
         with self.assertLogs("test_a2c", level="INFO") as lcm:
-            self.assertFalse(self.eabhandler.eab_profile_get("csr"))
+            with self.assertRaises(EabProfileLookupError):
+                self.eabhandler.eab_profile_get("csr")
+        self.assertIn(
+            "ERROR:test_a2c:Database error while retrieving eab_kid: ex_db_lookup",
+            lcm.output,
+        )
+        # revocation goes on without a profile
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            self.assertFalse(self.eabhandler.eab_profile_get("cert", revocation=True))
         self.assertIn(
             "ERROR:test_a2c:Database error while retrieving eab_kid: ex_db_lookup",
             lcm.output,
@@ -508,6 +535,147 @@ class TestACMEHandler(unittest.TestCase):
         mock_prof.return_value = {"kid1": {"cahandler": {"foo": "bar"}}}
         mock_kid.return_value = "kid1"
         self.assertIsNone(self.eabhandler.cahandler_name_get("csr"))
+
+    def test_051_eab_kid_get_enrollment_certificate(self):
+        """eab_kid_get() returns the kid behind the certificate in enrollment"""
+        from acme2certifier.acme_srv.helpers.config import (
+            enrollment_certificate_reset,
+            enrollment_certificate_set,
+        )
+
+        models_mock = MagicMock()
+        dbstore = models_mock.DBstore.return_value
+        dbstore.certificate_lookup.side_effect = lambda key, _value, vlist=None: {
+            "order__account__eab_kid": f"kid_by_{key}"
+        }
+        with patch.dict(
+            "sys.modules", {"acme2certifier.acme_srv.db_handler": models_mock}
+        ):
+            token = enrollment_certificate_set("certname", self.logger)
+            try:
+                self.assertEqual("kid_by_name", self.eabhandler.eab_kid_get("csr"))
+                self.assertEqual(
+                    ("name", "certname"), dbstore.certificate_lookup.call_args[0]
+                )
+                # a revocation still searches by the certificate it was given
+                self.assertEqual(
+                    "kid_by_cert_raw",
+                    self.eabhandler.eab_kid_get("cert_raw", revocation=True),
+                )
+            finally:
+                enrollment_certificate_reset(token, self.logger)
+            self.assertEqual("kid_by_csr", self.eabhandler.eab_kid_get("csr"))
+
+    def test_052_eab_kid_get_lookup_empty(self):
+        """eab_kid_get() fails closed when the lookup comes back empty"""
+        from acme2certifier.acme_srv.helpers.eab_profile import EabProfileLookupError
+
+        models_mock = MagicMock()
+        modules = {"acme2certifier.acme_srv.db_handler": models_mock}
+        patch.dict("sys.modules", modules).start()
+        # {} from the wsgi handler (a failed query included), None from django
+        for lookup_result in ({}, None):
+            models_mock.DBstore().certificate_lookup.return_value = lookup_result
+            with self.assertRaises(EabProfileLookupError):
+                self.eabhandler.eab_kid_get("csr")
+            self.assertIsNone(self.eabhandler.eab_kid_get("cert", revocation=True))
+
+    def test_053_eab_kid_get_account_without_kid(self):
+        """eab_kid_get() accepts an account which has no eab_kid"""
+        models_mock = MagicMock()
+        modules = {"acme2certifier.acme_srv.db_handler": models_mock}
+        patch.dict("sys.modules", modules).start()
+        for eab_kid in (None, ""):
+            models_mock.DBstore().certificate_lookup.return_value = {
+                "name": "cert_name",
+                "order__account__eab_kid": eab_kid,
+            }
+            self.assertFalse(self.eabhandler.eab_kid_get("csr"))
+
+    @patch("acme2certifier.eabhandlers.kid_profile_handler.EABhandler.key_file_load")
+    def test_054_cahandler_name_get_lookup_failed(self, mock_prof):
+        """cahandler_name_get() does not turn a failed kid lookup into None"""
+        from acme2certifier.acme_srv.helpers.eab_profile import EabProfileLookupError
+
+        mock_prof.return_value = {"kid1": {"cahandler_name": "ejbca"}}
+        models_mock = MagicMock()
+        models_mock.DBstore().certificate_lookup.side_effect = Exception("ex_db_lookup")
+        modules = {"acme2certifier.acme_srv.db_handler": models_mock}
+        patch.dict("sys.modules", modules).start()
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            with self.assertRaises(EabProfileLookupError):
+                self.eabhandler.cahandler_name_get("csr")
+        self.assertIn(
+            "ERROR:test_a2c:Database error while retrieving eab_kid: ex_db_lookup",
+            lcm.output,
+        )
+
+    @patch("acme2certifier.eabhandlers.kid_profile_handler.EABhandler.key_file_load")
+    def test_055_eab_profile_get_hmac_only_kid(self, mock_prof):
+        """A kid that is in the store with only an hmac still has an empty profile"""
+        mock_prof.return_value = {"eab_kid": {"hmac": "mac"}}
+        models_mock = MagicMock()
+        models_mock.DBstore().certificate_lookup.return_value = {
+            "name": "cert_name",
+            "order__account__eab_kid": "eab_kid",
+        }
+        modules = {"acme2certifier.acme_srv.db_handler": models_mock}
+        patch.dict("sys.modules", modules).start()
+        self.assertFalse(self.eabhandler.eab_profile_get("csr"))
+
+    @patch("builtins.open", mock_open(read_data=""), create=True)
+    def test_056_mac_key_get_empty_key_file(self):
+        """mac_key_get raises if the key file is not a kid -> profile mapping"""
+        from acme2certifier.eabhandlers.base import EABStoreError
+
+        self.eabhandler.key_file = "file"
+        with self.assertLogs("test_a2c", level="INFO"):
+            with self.assertRaises(EABStoreError):
+                self.eabhandler.mac_key_get("kid")
+
+    @patch("builtins.open")
+    def test_057_key_file_load_exception(self, mock_file):
+        """key_file_load raises on a load error only if strict is set"""
+        from acme2certifier.eabhandlers.base import EABStoreError
+
+        self.eabhandler.key_file = "file"
+        mock_file.side_effect = Exception("ex_open")
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            self.assertEqual({}, self.eabhandler.key_file_load())
+            with self.assertRaises(EABStoreError):
+                self.eabhandler.key_file_load(strict=True)
+        self.assertIn("ERROR:test_a2c:Failed to load key file: ex_open", lcm.output)
+
+    def test_058_keyfile_content_load_strict(self):
+        """keyfile_content_load raises on unparsable content only if strict is set"""
+        from acme2certifier.eabhandlers.base import EABStoreError
+
+        with self.assertLogs("test_a2c", level="INFO"):
+            self.assertEqual({}, self.eabhandler.keyfile_content_load("{ [ : "))
+            with self.assertRaises(EABStoreError):
+                self.eabhandler.keyfile_content_load("{ [ : ", strict=True)
+
+    @patch("builtins.open", mock_open(read_data="{ [ : "), create=True)
+    def test_059_key_file_load_reraises_parse_error(self):
+        """strict key_file_load re-raises a parse error from keyfile_content_load."""
+        from acme2certifier.eabhandlers.base import EABStoreError
+
+        self.eabhandler.key_file = "file"
+        with self.assertLogs("test_a2c", level="INFO"):
+            with self.assertRaises(EABStoreError):
+                self.eabhandler.key_file_load(strict=True)
+
+    def test_060_key_file_load_strict_without_key_file(self):
+        """strict key_file_load raises when key_file is not configured."""
+        from acme2certifier.eabhandlers.base import EABStoreError
+
+        with self.assertLogs("test_a2c", level="ERROR") as lcm:
+            with self.assertRaises(EABStoreError):
+                self.eabhandler.key_file_load(strict=True)
+        self.assertIn(
+            "ERROR:test_a2c:No key_file specified for EAB profile loading.",
+            lcm.output,
+        )
 
 
 if __name__ == "__main__":

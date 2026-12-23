@@ -16,12 +16,15 @@ from acme2certifier.acme_srv.helper import (
     load_config,
     ca_handler_load,
     config_eab_profile_load,
+    enrollment_certificate_reset,
+    enrollment_certificate_set,
 )
 from acme2certifier.acme_srv.helpers.cahandler_registry import (
     BoundCAHandler,
     CAHandlerRegistry,
     resolve_default_ca_handler,
 )
+from acme2certifier.acme_srv.helpers.eab_profile import EabProfileLookupError
 from acme2certifier.acme_srv.helpers.global_variables import DB_ERROR_MSG
 from acme2certifier.acme_srv.helpers.trigger_auth import (
     TRIGGER_SIGNATURE_HEADER,
@@ -175,7 +178,18 @@ class Trigger(object):
             for cert in cert_list:
                 # extract public key from certificate and compare it with pub from cert
                 if "csr" in cert and cert["csr"]:
-                    csr_pubkey = csr_pubkey_get(self.logger, cert["csr"])
+                    try:
+                        csr_pubkey = csr_pubkey_get(self.logger, cert["csr"])
+                    except Exception as err_:
+                        # a csr whose public key is unreadable can never be the one
+                        # we look for; skip it so it does not stop the other orders
+                        self.logger.warning(
+                            "Skipping certificate %s (order=%s): public key of csr cannot be read: %s",
+                            cert.get("name"),
+                            cert.get("order__name"),
+                            err_,
+                        )
+                        continue
                     if csr_pubkey == cert_pubkey:
                         result_list.append(
                             {
@@ -218,7 +232,7 @@ class Trigger(object):
 
     def _certificate_record_add(
         self, cert_bundle: str, cert_name: str, cert_raw: str
-    ) -> None:
+    ) -> bool:
         """Persist certificate bundle for a processing order."""
         try:
             self.dbstore.certificate_add(
@@ -229,6 +243,8 @@ class Trigger(object):
                 f"{DB_ERROR_MSG}: failed to add certificate during trigger processing: %s",
                 err_,
             )
+            return False
+        return True
 
     def _order_status_valid_set(self, order_name: str) -> None:
         """Mark the matching order as valid after certificate store."""
@@ -242,13 +258,20 @@ class Trigger(object):
 
     def _matched_certificates_store(
         self, cert_name_list: List[Dict[str, str]], cert_bundle: str, cert_raw: str
-    ) -> None:
+    ) -> bool:
         """Store certificates and mark related orders valid."""
+        stored = True
         for cert in cert_name_list:
-            self._certificate_record_add(cert_bundle, cert["cert_name"], cert_raw)
+            if not self._certificate_record_add(
+                cert_bundle, cert["cert_name"], cert_raw
+            ):
+                # do not touch the order: in processing the ca can deliver again
+                stored = False
+                continue
             order_name = cert.get("order_name")
             if order_name:
                 self._order_status_valid_set(order_name)
+        return stored
 
     def _cert_store(
         self, cert_bundle: str, cert_raw: str, cert_pem: str
@@ -278,30 +301,42 @@ class Trigger(object):
             self.logger.debug("Trigger._cert_store() ended")
             return (400, "certificate_name lookup failed", None)
 
-        self._matched_certificates_store(cert_name_list, cert_bundle, cert_raw)
+        stored = self._matched_certificates_store(cert_name_list, cert_bundle, cert_raw)
         self.logger.debug("Trigger._cert_store() ended")
+        if not stored:
+            return (500, "certificate store failed", None)
         return (200, "OK", None)
 
-    def _eab_cahandler_profile(self, csr: Optional[str]) -> dict:
+    def _eab_cahandler_profile(
+        self, csr: Optional[str], certificate_name: Optional[str] = None
+    ) -> dict:
         """Return the per-kid cahandler profile dict, if EAB profiling is on."""
         if not (self.eab_profiling and self.eab_handler_class is not None and csr):
             return {}
+        # resolve the kid through the processing order that was matched
+        token = enrollment_certificate_set(certificate_name, self.logger)
         try:
             with self.eab_handler_class(self.logger) as eab_handler:
                 if hasattr(eab_handler, "eab_profile_get"):
                     return eab_handler.eab_profile_get(csr) or {}
+        except EabProfileLookupError:
+            raise
         except Exception as err:
             self.logger.warning("Failed to look up EAB cahandler profile: %s", err)
+        finally:
+            enrollment_certificate_reset(token, self.logger)
         return {}
 
-    def _eab_processing_csr(self, cert_pem: str) -> Optional[str]:
-        """CSR of the unique processing order matching *cert_pem*, if any."""
+    def _eab_processing_csr(
+        self, cert_pem: str
+    ) -> Tuple[Optional[str], Optional[str]]:
+        """CSR and certificate name of the unique processing order for *cert_pem*."""
         if not (self.eab_profiling and self.eab_handler_class):
-            return None
+            return None, None
         names = self._certname_lookup(cert_pem)
         if len(names) == 1:
-            return names[0].get("csr")
-        return None
+            return names[0].get("csr"), names[0].get("cert_name")
+        return None, None
 
     def _cert_bundle_rewrite(
         self, cert_bundle: str, cert_pem: str
@@ -310,9 +345,13 @@ class Trigger(object):
         if not isinstance(self.cahandler, BoundCAHandler):
             return None, cert_bundle
         factory = self.cahandler
-        csr = self._eab_processing_csr(cert_pem)
+        csr, certificate_name = self._eab_processing_csr(cert_pem)
         if csr:
-            profile = self._eab_cahandler_profile(csr)
+            try:
+                profile = self._eab_cahandler_profile(csr, certificate_name)
+            except EabProfileLookupError as err:
+                self.logger.error("Trigger chain rewrite failed: %s", err)
+                return "EAB profile lookup failed", None
             overlay_error, factory = factory.eab_chain_overlay(self.logger, profile)
             if overlay_error:
                 return overlay_error, None

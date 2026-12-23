@@ -348,16 +348,21 @@ class TestAuthorizationRepository(unittest.TestCase):
 
     def test_023_mark_order_as_ready_success(self):
         """Test successful marking of order as ready"""
+        self.mock_dbstore.order_update_if_status.return_value = 1
         self.repository.mark_order_as_ready("test_order")
-        expected_update = {"name": "test_order", "status": "ready"}
-        self.mock_dbstore.order_update.assert_called_once_with(expected_update)
+        self.mock_dbstore.order_update_if_status.assert_called_once_with(
+            "test_order", "ready", "pending"
+        )
+        self.mock_dbstore.order_update.assert_not_called()
         self.mock_logger.debug.assert_called_with(
             "AuthorizationRepository.mark_order_as_ready(%s)", "test_order"
         )
 
     def test_024_mark_order_as_ready_database_error(self):
         """Test marking order as ready with database error"""
-        self.mock_dbstore.order_update.side_effect = Exception("Order ready failed")
+        self.mock_dbstore.order_update_if_status.side_effect = Exception(
+            "Order ready failed"
+        )
         with self.assertRaises(AuthorizationError) as context:
             self.repository.mark_order_as_ready("test_order")
             self.assertIn(
@@ -367,6 +372,18 @@ class TestAuthorizationRepository(unittest.TestCase):
             self.mock_logger.critical.assert_called()
             log_args = self.mock_logger.critical.call_args[0]
             self.assertIn("Database error: failed to mark order", log_args[0])
+
+    def test_025_mark_order_as_ready_skips_non_pending(self):
+        """A finished order is left unchanged"""
+        self.mock_dbstore.order_update_if_status.return_value = 0
+        self.repository.mark_order_as_ready("test_order")
+        self.mock_dbstore.order_update_if_status.assert_called_once_with(
+            "test_order", "ready", "pending"
+        )
+        self.mock_logger.debug.assert_any_call(
+            "AuthorizationRepository.mark_order_as_ready(%s): order is not pending",
+            "test_order",
+        )
 
 
 class TestAuthorizationBusinessLogic(unittest.TestCase):
@@ -737,6 +754,7 @@ class TestChallengeSetManager(unittest.TestCase):
             "example.com",
             False,
             eab_kid=None,
+            read_only=False,
         )
 
     @patch("acme2certifier.acme_srv.authorization.Challenge")
@@ -768,6 +786,40 @@ class TestChallengeSetManager(unittest.TestCase):
             None,
             False,
             eab_kid=None,
+            read_only=False,
+        )
+
+    @patch("acme2certifier.acme_srv.authorization.Challenge")
+    def test_050_get_challenge_set_for_authorization_read_only(
+        self, mock_challenge_class
+    ):
+        """Test challenge set retrieval passes read_only on"""
+        mock_challenge_instance = Mock()
+        mock_challenge_instance.challengeset_get.return_value = []
+        mock_challenge_class.return_value.__enter__.return_value = (
+            mock_challenge_instance
+        )
+
+        result = self.manager.get_challenge_set_for_authorization(
+            authz_name="test_authz",
+            status="pending",
+            token="test_token",
+            is_tnauth=False,
+            expires=1234567890,
+            read_only=True,
+        )
+
+        self.assertEqual(result, [])
+        mock_challenge_instance.challengeset_get.assert_called_once_with(
+            "test_authz",
+            "pending",
+            "test_token",
+            False,
+            None,
+            None,
+            False,
+            eab_kid=None,
+            read_only=True,
         )
 
 
@@ -1006,7 +1058,7 @@ class TestAuthorization(unittest.TestCase):
 
         mock_repository.find_authorization_by_name.side_effect = [
             {"name": "test_authz"},  # First call (existence check)
-            None,  # Second call (detailed lookup)
+            {"status__name": "pending"},  # Second call (detailed lookup)
         ]
         mock_business_logic.extract_authorization_name_from_url.return_value = (
             "test_authz"
@@ -1015,6 +1067,10 @@ class TestAuthorization(unittest.TestCase):
             "token",
             1234567890,
             True,
+        )
+        mock_business_logic.enrich_authorization_with_identifier_info.return_value = (
+            {"status": "pending"},
+            False,
         )
         mock_business_logic.extract_identifier_info_for_challenge.return_value = (
             None,
@@ -1057,7 +1113,7 @@ class TestAuthorization(unittest.TestCase):
                 "token": "existing_token",
                 "expires": 1234567890,
             },
-            None,
+            {"status__name": "pending"},
         ]
         mock_challenge_manager.get_challenge_set_for_authorization.return_value = []
 
@@ -1087,6 +1143,7 @@ class TestAuthorization(unittest.TestCase):
             None,
             False,
             eab_kid=None,
+            read_only=False,
         )
 
     @patch("acme2certifier.acme_srv.authorization.uts_to_date_utc")
@@ -1150,7 +1207,7 @@ class TestAuthorization(unittest.TestCase):
 
         mock_repository.find_authorization_by_name.side_effect = [
             {"name": "test_authz"},  # First call
-            None,  # Second call
+            {"status__name": "pending", "type": "dns", "value": "example.com"},
         ]
         mock_business_logic.extract_authorization_name_from_url.return_value = (
             "test_authz"
@@ -1159,6 +1216,13 @@ class TestAuthorization(unittest.TestCase):
             "token",
             1234567890,
             True,
+        )
+        mock_business_logic.enrich_authorization_with_identifier_info.return_value = (
+            {
+                "status": "pending",
+                "identifier": {"type": "dns", "value": "example.com"},
+            },
+            False,
         )
         mock_business_logic.extract_identifier_info_for_challenge.return_value = (
             "dns",
@@ -1647,6 +1711,9 @@ class TestAuthorization(unittest.TestCase):
 
         expected = {"code": 200, "header": {}, "data": auth_data}
         self.assertEqual(result, expected)
+        mock_get_details.assert_called_once_with(
+            "http://example.com/authz/test", read_only=True
+        )
 
     def test_076_handle_get_request_not_found(self):
         """Test GET request handling when authorization not found"""
@@ -3304,7 +3371,7 @@ class TestAuthorization(unittest.TestCase):
             )
         )
 
-    def test_150_eab_profile_authorization_cfg_non_dict(self):
+    def test_138_eab_profile_authorization_cfg_non_dict(self):
         """Non-dict authorization entry is treated as empty config"""
         self._mock_eab_profile({"kid": {"authorization": "not-a-dict"}})
         self.authorization.config.prevalidated_domainlist = None
@@ -3312,6 +3379,300 @@ class TestAuthorization(unittest.TestCase):
             "authz", {"order__account__eab_kid": "kid"}
         )
         self.assertIsNone(self.authorization.config.prevalidated_domainlist)
+
+    def test_139_handle_domain_prevalidation_wildcard_not_matched_by_exact_entry(self):
+        """An exact prevalidation entry does not cover the wildcard of that name."""
+        self.authorization.config.prevalidated_domainlist = ["bar.local"]
+        self.authorization.repository.mark_authorization_as_valid = Mock()
+        self.authorization.repository.mark_order_as_ready = Mock()
+
+        # an order for '*.bar.local' reaches the method as 'bar.local' + wildcard flag
+        authz_info = {"status": "pending", "wildcard": True}
+        self.authorization._handle_domain_prevalidation(
+            "authz_1", {"order__name": "order_1"}, "bar.local", authz_info
+        )
+
+        self.assertEqual(authz_info["status"], "pending")
+        self.authorization.repository.mark_authorization_as_valid.assert_not_called()
+        self.authorization.repository.mark_order_as_ready.assert_not_called()
+
+        # the listed name on its own keeps being prevalidated
+        authz_info = {"status": "pending"}
+        self.authorization._handle_domain_prevalidation(
+            "authz_2", {"order__name": "order_2"}, "bar.local", authz_info
+        )
+
+        self.assertEqual(authz_info["status"], "valid")
+        self.authorization.repository.mark_authorization_as_valid.assert_called_once_with(
+            "authz_2"
+        )
+        self.authorization.repository.mark_order_as_ready.assert_called_once_with(
+            "order_2"
+        )
+
+        # a '*.' entry is what prevalidates the wildcard identifier
+        self.authorization.config.prevalidated_domainlist = ["bar.local", "*.bar.local"]
+        authz_info = {"status": "pending", "wildcard": True}
+        self.authorization._handle_domain_prevalidation(
+            "authz_3", {"order__name": "order_3"}, "bar.local", authz_info
+        )
+
+        self.assertEqual(authz_info["status"], "valid")
+        self.authorization.repository.mark_authorization_as_valid.assert_called_with(
+            "authz_3"
+        )
+        self.authorization.repository.mark_order_as_ready.assert_called_with("order_3")
+
+    def test_140_get_authorization_details_details_lookup_empty(self):
+        """Test get_authorization_details raises if the detailed lookup is empty"""
+        mock_repository = Mock()
+        mock_challenge_manager = Mock()
+
+        # what the wsgi handler hands back when the second read hits a locked db
+        mock_repository.find_authorization_by_name.side_effect = [
+            {"name": "test_authz", "token": "existing_token", "expires": 1234567890},
+            None,
+        ]
+
+        self.authorization.server_name = "http://example.com"
+        self.authorization.config.authz_path = "/authz/"
+        self.authorization.repository = mock_repository
+        self.authorization.challenge_manager = mock_challenge_manager
+
+        with self.assertRaises(AuthorizationError):
+            self.authorization.get_authorization_details(
+                "http://example.com/authz/test_authz"
+            )
+
+        # no identifier, so no challenge set may be created or handed out
+        mock_challenge_manager.get_challenge_set_for_authorization.assert_not_called()
+
+    def test_141_authorization_payload_details_lookup_empty(self):
+        """Test POST maps an empty detailed lookup to serverInternal"""
+        mock_repository = Mock()
+        mock_challenge_manager = Mock()
+        mock_repository.find_authorization_by_name.side_effect = [
+            {"name": "test_authz", "token": "existing_token", "expires": 1234567890},
+            None,
+        ]
+
+        self.authorization.server_name = "http://example.com"
+        self.authorization.config.authz_path = "/authz/"
+        self.authorization.repository = mock_repository
+        self.authorization.challenge_manager = mock_challenge_manager
+
+        code, message, detail, payload = (
+            self.authorization._authorization_payload_from_url(
+                "http://example.com/authz/test_authz", 200, None, None
+            )
+        )
+
+        self.assertEqual(code, 500)
+        self.assertEqual(message, "urn:ietf:params:acme:error:serverInternal")
+        self.assertEqual(detail, "Database error")
+        self.assertEqual(payload, {})
+        mock_challenge_manager.get_challenge_set_for_authorization.assert_not_called()
+
+    def test_142_eab_profile_kid_not_in_profile_store(self):
+        """A bound kid without profile entry is not prevalidated by the global list"""
+        from acme2certifier.acme_srv.authorization import AuthorizationError
+
+        self.authorization.config.eab_profiling = True
+        self.authorization.config.prevalidated_domainlist = ["foo.com"]
+        mock_context = Mock()
+        mock_context.key_file_load.return_value = {}
+        mock_context.__enter__ = Mock(return_value=mock_context)
+        mock_context.__exit__ = Mock(return_value=None)
+        self.authorization.config.eab_handler = Mock(return_value=mock_context)
+        auth_details = {"order__account__eab_kid": "kid"}
+        authz_info = {}
+        with self.assertRaises(AuthorizationError):
+            self.authorization._apply_eab_and_prevalidation_whitelist(
+                "authz", auth_details, "dns", "foo.com", authz_info
+            )
+        self.assertEqual({}, authz_info)
+
+    def test_143_eab_profile_empty_lists_override_global(self):
+        """Empty or null prevalidation lists in an EAB profile replace global ones"""
+        self._mock_eab_profile(
+            {
+                "kid": {
+                    "authorization": {
+                        "prevalidated_domainlist": [],
+                        "prevalidated_iplist": [],
+                        "prevalidated_emaillist": None,
+                    }
+                }
+            }
+        )
+        self.authorization.config.prevalidated_domainlist = ["*.example.com"]
+        self.authorization.config.prevalidated_iplist = ["10.0.0.0/8"]
+        self.authorization.config.prevalidated_emaillist = ["foo@example.com"]
+        self.authorization._apply_eab_profile(
+            "authz", {"order__account__eab_kid": "kid"}
+        )
+        self.assertEqual(self.authorization.config.prevalidated_domainlist, [])
+        self.assertEqual(self.authorization.config.prevalidated_iplist, [])
+        self.assertIsNone(self.authorization.config.prevalidated_emaillist)
+        self.mock_logger.error.assert_not_called()
+        self.mock_logger.warning.assert_not_called()
+
+    def test_144_eab_profile_empty_lists_no_prevalidation(self):
+        """A kid with empty lists gets no prevalidation for globally listed names"""
+        self._mock_eab_profile(
+            {
+                "kid": {
+                    "authorization": {
+                        "prevalidated_domainlist": [],
+                        "prevalidated_iplist": [],
+                        "prevalidated_emaillist": [],
+                    }
+                }
+            }
+        )
+        self.authorization.config.prevalidated_domainlist = ["*.example.com"]
+        self.authorization.config.prevalidated_iplist = ["10.0.0.0/8"]
+        self.authorization.config.prevalidated_emaillist = ["foo@example.com"]
+        self.authorization.repository = Mock()
+        auth_details = {"order__account__eab_kid": "kid", "order__name": "order"}
+        for id_type, id_value in [
+            ("dns", "foo.example.com"),
+            ("ip", "10.1.2.3"),
+            ("email", "foo@example.com"),
+        ]:
+            authz_info = {"status": "pending"}
+            self.authorization._apply_eab_and_prevalidation_whitelist(
+                "authz", auth_details, id_type, id_value, authz_info
+            )
+            self.assertEqual(authz_info["status"], "pending")
+        self.authorization.repository.mark_authorization_as_valid.assert_not_called()
+        self.authorization.repository.mark_order_as_ready.assert_not_called()
+
+    def test_145_eab_profile_missing_lists_keep_global(self):
+        """Lists the EAB profile does not mention are inherited from global config"""
+        self._mock_eab_profile(
+            {"kid": {"authorization": {"prevalidated_iplist": ["192.168.0.0/24"]}}}
+        )
+        self.authorization.config.prevalidated_domainlist = ["*.example.com"]
+        self.authorization.config.prevalidated_iplist = ["10.0.0.0/8"]
+        self.authorization.config.prevalidated_emaillist = ["foo@example.com"]
+        self.authorization._apply_eab_profile(
+            "authz", {"order__account__eab_kid": "kid"}
+        )
+        self.assertEqual(
+            self.authorization.config.prevalidated_domainlist, ["*.example.com"]
+        )
+        self.assertEqual(
+            self.authorization.config.prevalidated_iplist, ["192.168.0.0/24"]
+        )
+        self.assertEqual(
+            self.authorization.config.prevalidated_emaillist, ["foo@example.com"]
+        )
+
+    def test_146_get_authorization_details_read_only_without_token(self):
+        """Read-only fetch of an uninitialized authorization writes nothing"""
+        mock_repository = Mock()
+        mock_business_logic = Mock()
+        mock_repository.find_authorization_by_name.return_value = {
+            "name": "test_authz",
+            "token": None,
+            "expires": None,
+        }
+        mock_business_logic.extract_authorization_name_from_url.return_value = (
+            "test_authz"
+        )
+        mock_business_logic.resolve_authorization_token_and_expiry.return_value = (
+            "generated",
+            1234567890,
+            True,
+        )
+        self.authorization.repository = mock_repository
+        self.authorization.business_logic = mock_business_logic
+        self.authorization.challenge_manager = Mock()
+
+        result = self.authorization.get_authorization_details(
+            "http://example.com/authz/test_authz", read_only=True
+        )
+
+        self.assertEqual(result, {})
+        mock_repository.update_authorization_expiry.assert_not_called()
+        self.authorization.challenge_manager.get_challenge_set_for_authorization.assert_not_called()
+
+    @patch("acme2certifier.acme_srv.authorization.uts_to_date_utc")
+    def test_147_get_authorization_details_read_only_skips_writes(
+        self, mock_uts_to_date
+    ):
+        """Read-only fetch reports stored state without JIT or prevalidation"""
+        mock_uts_to_date.return_value = "2021-01-01T00:00:00Z"
+        mock_repository = Mock()
+        mock_business_logic = Mock()
+        mock_challenge_manager = Mock()
+        mock_repository.find_authorization_by_name.side_effect = [
+            {
+                "name": "test_authz",
+                "token": "existing_token",
+                "expires": 1234567890,
+            },
+            {
+                "status__name": "pending",
+                "type": "dns",
+                "value": "intranet.example.com",
+                "order__name": "order_1",
+            },
+        ]
+        mock_business_logic.extract_authorization_name_from_url.return_value = (
+            "test_authz"
+        )
+        mock_business_logic.resolve_authorization_token_and_expiry.return_value = (
+            "existing_token",
+            1234567890,
+            False,
+        )
+        mock_business_logic.enrich_authorization_with_identifier_info.return_value = (
+            {
+                "status": "pending",
+                "identifier": {"type": "dns", "value": "intranet.example.com"},
+            },
+            False,
+        )
+        mock_business_logic.extract_identifier_info_for_challenge.return_value = (
+            "dns",
+            "intranet.example.com",
+            False,
+        )
+        mock_challenge_manager.get_challenge_set_for_authorization.return_value = []
+        self.authorization.repository = mock_repository
+        self.authorization.business_logic = mock_business_logic
+        self.authorization.challenge_manager = mock_challenge_manager
+        self.authorization.config.dns_persist_01_support = True
+        self.authorization.config.dns_persist_jit_validation = True
+        self.authorization.config.prevalidated_domainlist = ["intranet.example.com"]
+
+        with patch.object(
+            self.authorization, "_run_jit_dns_validation"
+        ) as mock_jit, patch.object(
+            self.authorization, "_apply_eab_and_prevalidation_whitelist"
+        ) as mock_prevalidate:
+            result = self.authorization.get_authorization_details(
+                "http://example.com/authz/test_authz", read_only=True
+            )
+
+        self.assertEqual(result["status"], "pending")
+        mock_jit.assert_not_called()
+        mock_prevalidate.assert_not_called()
+        mock_repository.update_authorization_expiry.assert_not_called()
+        mock_challenge_manager.get_challenge_set_for_authorization.assert_called_once_with(
+            "test_authz",
+            "pending",
+            "existing_token",
+            False,
+            1234567890,
+            "dns",
+            "intranet.example.com",
+            False,
+            eab_kid=None,
+            read_only=True,
+        )
 
 
 class TestAuthorizationExceptions(unittest.TestCase):
@@ -3399,7 +3760,7 @@ class TestAuthorizationRepositoryLogging(unittest.TestCase):
         self.assertIn("Database error: failed to update authorization", args[0])
 
     def test_148_order_as_ready_logs_critical(self):
-        self.mock_dbstore.order_update.side_effect = Exception("fail")
+        self.mock_dbstore.order_update_if_status.side_effect = Exception("fail")
         with self.assertRaises(Exception):
             self.repo.mark_order_as_ready("order1")
         self.mock_logger.critical.assert_called()

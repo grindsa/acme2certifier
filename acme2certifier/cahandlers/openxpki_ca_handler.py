@@ -47,6 +47,7 @@ class CAhandler(object):
         self.session = None
         self.cert_profile_name = None
         self.client_cert = None
+        self.client_key = None
         self.cert_passphrase = None
         self.endpoint_name = None
         self.polling_timeout = 0
@@ -180,40 +181,51 @@ class CAhandler(object):
         )
         self.logger.debug("CAhandler._config_passphrase_load() ended")
 
+    def _session_load(self) -> None:
+        """build the requests session from handler attributes"""
+        self.logger.debug("CAhandler._session_load()")
+
+        with requests.Session() as self.session:
+            # client auth via pem files
+            if self.client_cert and self.client_key:
+                self.logger.debug(
+                    "CAhandler._session_load() cert and key in pem format"
+                )
+                client_session_apply(
+                    self.session,
+                    pem_cert=self.client_cert,
+                    pem_key=self.client_key,
+                )
+            elif self.client_cert and self.cert_passphrase:
+                client_session_apply(
+                    self.session,
+                    pkcs12_filename=self.client_cert,
+                    pkcs12_password=self.cert_passphrase,
+                    mount_url=self.host,
+                    pkcs12_adapter_cls=Pkcs12Adapter,
+                )
+            else:
+                self.logger.error(
+                    '%s: missing "client_cert", "client_key", or "client_passphrase variable" in config file.',
+                    CONFIGURATION_ERROR_DETAIL,
+                )
+        self.logger.debug("CAhandler._session_load() ended")
+
     def _config_session_load(self, config_dic: Any):
         """load session"""
         self.logger.debug("CAhandler._config_session_load()")
 
-        with requests.Session() as self.session:
-            # client auth via pem files
-            if (
-                "client_cert" in config_dic["CAhandler"]
-                and "client_key" in config_dic["CAhandler"]
-            ):
-                self.logger.debug(
-                    "CAhandler._config_session_load() cert and key in pem format"
-                )
-                client_session_apply(
-                    self.session,
-                    pem_cert=config_dic.get("CAhandler", "client_cert"),
-                    pem_key=config_dic.get("CAhandler", "client_key"),
-                )
-
-            else:
+        if "CAhandler" in config_dic:
+            self.client_cert = config_dic.get(
+                "CAhandler", "client_cert", fallback=self.client_cert
+            )
+            self.client_key = config_dic.get(
+                "CAhandler", "client_key", fallback=self.client_key
+            )
+            if not self.client_key:
                 self._config_passphrase_load(config_dic)
-                if "client_cert" in config_dic["CAhandler"] and self.cert_passphrase:
-                    client_session_apply(
-                        self.session,
-                        pkcs12_filename=config_dic["CAhandler"]["client_cert"],
-                        pkcs12_password=self.cert_passphrase,
-                        mount_url=self.host,
-                        pkcs12_adapter_cls=Pkcs12Adapter,
-                    )
-                else:
-                    self.logger.error(
-                        '%s: missing "client_cert", "client_key", or "client_passphrase variable" in config file.',
-                        CONFIGURATION_ERROR_DETAIL,
-                    )
+        self._session_load()
+
         self.logger.debug("CAhandler._config_session_load() ended")
 
     def _config_load(self):
@@ -409,6 +421,9 @@ class CAhandler(object):
             error = eab_profile_header_info_check(
                 self.logger, self, csr, self.profile_mapping_field
             )
+            if self.eab_profiling:
+                # client cert may have been replaced by the eab profile
+                self._session_load()
 
             if not error:
                 # prepare the CSR to be signed
@@ -480,6 +495,8 @@ class CAhandler(object):
         # modify handler configuration in case of eab profiling
         if self.eab_profiling:
             eab_profile_revocation_check(self.logger, self, cert)
+            # client cert may have been replaced by the eab profile
+            self._session_load()
 
         cert_raw = b64_url_recode(self.logger, cert)
         cert_identifier = self._cert_identifier_get(cert_raw)

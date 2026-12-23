@@ -19,6 +19,47 @@ from .encoding import (
 # SAN GeneralName types covered by ACME identifier binding (dns / ip / email).
 _ACME_BOUND_SAN_TYPES = (x509.DNSName, x509.IPAddress, x509.RFC822Name)
 
+# Subject DN attributes whose value is an e-mail address: PKCS #9 emailAddress
+# and the RFC 4524 mail (rfc822Mailbox) attribute, which has no NameOID alias.
+_SUBJECT_EMAIL_OIDS = (
+    x509.NameOID.EMAIL_ADDRESS,
+    x509.ObjectIdentifier("0.9.2342.19200300.100.1.3"),
+)
+
+# PKCS#10 attributes and extensions a CSR may hold at finalize besides its
+# subject. An order authorizes names; subjectAltName is compared with the
+# order. The remaining entries are what common ACME clients send. They name
+# no identity, and their values are not checked here. Everything else (AD
+# account SID, certificate template, policies, "SAN:dns=..." attributes)
+# lies outside ACME binding.
+_CSR_EXTENSION_REQUEST_OIDS = (
+    "1.2.840.113549.1.9.14",  # extensionRequest
+    "1.3.6.1.4.1.311.2.1.14",  # szOID_CERT_EXTENSIONS
+)
+_CSR_BOUND_ATTRIBUTE_OIDS = (
+    "1.2.840.113549.1.9.7",  # challengePassword
+    "1.3.6.1.4.1.311.13.2.2",  # szOID_ENROLLMENT_CSP_PROVIDER
+    "1.3.6.1.4.1.311.13.2.3",  # szOID_OS_VERSION
+    "1.3.6.1.4.1.311.21.20",  # szOID_REQUEST_CLIENT_INFO
+)
+_CSR_BOUND_EXTENSION_OIDS = (
+    "2.5.29.17",  # subjectAltName
+    "2.5.29.14",  # subjectKeyIdentifier
+    "2.5.29.15",  # keyUsage
+    "2.5.29.19",  # basicConstraints
+    "2.5.29.37",  # extendedKeyUsage
+    "1.3.6.1.5.5.7.1.24",  # TLS feature (OCSP must-staple)
+    "1.2.840.113549.1.9.15",  # S/MIME capabilities
+)
+_CSR_TNAUTHLIST_EXTENSION_OID = "1.3.6.1.5.5.7.1.26"
+
+# Extended key usages no ACME order can grant: a delegated OCSP responder
+# answers in the name of the issuing CA, and "any" includes that usage.
+_CA_EXTENDED_KEY_USAGES = {
+    x509.ExtendedKeyUsageOID.OCSP_SIGNING: "OCSPSigning",
+    x509.ExtendedKeyUsageOID.ANY_EXTENDED_KEY_USAGE: "anyExtendedKeyUsage",
+}
+
 
 def san_general_names_acme_bound(
     san_extension: x509.SubjectAlternativeName,
@@ -49,6 +90,41 @@ def csr_unbound_san_types(logger: logging.Logger, csr: str) -> List[str]:
         logger.error("Error while checking unbound SAN types: %s", err)
 
     logger.debug("Helper.csr_unbound_san_types() ended with: %s", unbound)
+    return unbound
+
+
+def csr_unbound_content_get(
+    logger: logging.Logger, csr: str, tnauthlist: bool = False
+) -> List[str]:
+    """OIDs of PKCS#10 attributes and extensions outside ACME binding.
+
+    Only the subject and the subjectAltName extension are compared with the
+    order, yet a CA handler that forwards the CSR unchanged passes everything
+    else to the CA too. The TNAuthList extension counts as bound for
+    TNAuthList orders only (tnauthlist=True). A single extension request is
+    read, so any further one is reported as well.
+    Raises when the CSR, its attributes or its extensions cannot be parsed.
+    """
+    logger.debug("Helper.csr_unbound_content_get()")
+
+    csr_obj = csr_load(logger, csr)
+    unbound: List[str] = []
+    extension_request_found = False
+    for attribute in csr_obj.attributes:
+        oid = attribute.oid.dotted_string
+        if oid in _CSR_EXTENSION_REQUEST_OIDS and not extension_request_found:
+            extension_request_found = True
+        elif oid not in _CSR_BOUND_ATTRIBUTE_OIDS:
+            unbound.append(f"attribute:{oid}")
+    for extension in csr_obj.extensions:
+        oid = extension.oid.dotted_string
+        if oid in _CSR_BOUND_EXTENSION_OIDS:
+            continue
+        if tnauthlist and oid == _CSR_TNAUTHLIST_EXTENSION_OID:
+            continue
+        unbound.append(f"extension:{oid}")
+
+    logger.debug("Helper.csr_unbound_content_get() ended with: %s", unbound)
     return unbound
 
 
@@ -115,6 +191,27 @@ def csr_extra_cn_get(logger: logging.Logger, csr: str) -> List[str]:
 
     logger.debug("Helper.csr_extra_cn_get() ended with: %s", extra_cn_list)
     return extra_cn_list
+
+
+def csr_subject_email_get(logger: logging.Logger, csr: str) -> List[str]:
+    """Every e-mail address carried in a CSR subject (emailAddress and mail).
+
+    Identifier binding looks at the SANs and the first subject CN. These
+    attributes are outside both, yet relying parties treat them as an identity
+    and handlers that pass the CSR on unchanged hand them to the CA.
+    Raises if the CSR or its subject cannot be parsed.
+    """
+    logger.debug("Helper.csr_subject_email_get()")
+
+    csr_obj = csr_load(logger, csr)
+    email_list = [
+        attribute.value
+        for attribute in csr_obj.subject
+        if attribute.oid in _SUBJECT_EMAIL_OIDS
+    ]
+
+    logger.debug("Helper.csr_subject_email_get() ended with: %s", email_list)
+    return email_list
 
 
 def csr_subject_cn_only(subject: x509.Name) -> x509.Name:
@@ -347,6 +444,63 @@ def csr_extensions_get(logger: logging.Logger, csr: str) -> List[str]:
     return extension_list
 
 
+def csr_tnauthlist_extension_get(logger: logging.Logger, csr: str) -> Optional[str]:
+    """Base64 value of the TNAuthList extension, or None if the CSR has none.
+
+    Matching a TNAuthList identifier against every extension would let a SAN
+    or keyUsage blob stand in for the telephone-number authorization list.
+    Raises when the CSR cannot be parsed.
+    """
+    logger.debug("Helper.csr_tnauthlist_extension_get()")
+
+    csr_obj = csr_load(logger, csr)
+    try:
+        extension = csr_obj.extensions.get_extension_for_oid(
+            x509.ObjectIdentifier(_CSR_TNAUTHLIST_EXTENSION_OID)
+        )
+    except x509.ExtensionNotFound:
+        logger.debug("Helper.csr_tnauthlist_extension_get() ended with: None")
+        return None
+
+    value = convert_byte_to_string(
+        base64.b64encode(extension.value.public_bytes())
+    )
+    logger.debug("Helper.csr_tnauthlist_extension_get() ended with: %s", value)
+    return value
+
+
+def csr_ca_extensions_get(logger: logging.Logger, csr: str) -> List[str]:
+    """CSR extensions that request CA or OCSP responder signing authority.
+
+    Finalize binds the names of a CSR to the order. Handlers which pass the
+    CSR on untouched can end up at a CA that takes basicConstraints, keyUsage
+    and extendedKeyUsage over from the request. Raises if the CSR or its
+    extensions cannot be parsed.
+    """
+    logger.debug("Helper.csr_ca_extensions_get()")
+
+    ca_extensions: List[str] = []
+    for extension in csr_load(logger, csr).extensions:
+        value = extension.value
+        if isinstance(value, x509.BasicConstraints):
+            if value.ca:
+                ca_extensions.append("basicConstraints:CA")
+        elif isinstance(value, x509.KeyUsage):
+            if value.key_cert_sign:
+                ca_extensions.append("keyUsage:keyCertSign")
+            if value.crl_sign:
+                ca_extensions.append("keyUsage:cRLSign")
+        elif isinstance(value, x509.ExtendedKeyUsage):
+            for usage in value:
+                if usage in _CA_EXTENDED_KEY_USAGES:
+                    ca_extensions.append(
+                        f"extendedKeyUsage:{_CA_EXTENDED_KEY_USAGES[usage]}"
+                    )
+
+    logger.debug("Helper.csr_ca_extensions_get() ended with: %s", ca_extensions)
+    return ca_extensions
+
+
 def csr_subject_get(logger: logging.Logger, csr: str) -> Dict[str, List[str]]:
     """Return every subject attribute value, keyed by RFC 4514 attribute name.
     Repeated attributes are all kept, in subject order.
@@ -381,7 +535,7 @@ def csr_cn_lookup(logger: logging.Logger, csr: str) -> str:
         if san_list and len(san_list) > 0:
             for san in san_list:
                 try:
-                    csr_cn = san.split(":")[1]
+                    csr_cn = san.split(":", 1)[1]
                     break
                 except Exception as err:
                     logger.error("SAN split failed: %s", err)

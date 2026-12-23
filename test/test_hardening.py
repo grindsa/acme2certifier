@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import base64
+import configparser
+import ipaddress
 import json
 import logging
 import os
@@ -49,6 +51,10 @@ def _build_csr_b64(
     email_sans: Optional[Iterable[str]] = None,
     extra_sans: Optional[Iterable[x509.GeneralName]] = None,
     extra_cns: Optional[Iterable[str]] = None,
+    extensions: Optional[Iterable[x509.ExtensionType]] = None,
+    attributes: Optional[Iterable[tuple[str, bytes]]] = None,
+    subject_emails: Optional[Iterable[str]] = None,
+    subject_email_oid: x509.ObjectIdentifier = NameOID.EMAIL_ADDRESS,
 ) -> str:
     """Build a base64 DER CSR for binding regression tests."""
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -57,6 +63,8 @@ def _build_csr_b64(
         subject_attrs.append(x509.NameAttribute(NameOID.COMMON_NAME, cn))
     for extra_cn in extra_cns or ():
         subject_attrs.append(x509.NameAttribute(NameOID.COMMON_NAME, extra_cn))
+    for subject_email in subject_emails or ():
+        subject_attrs.append(x509.NameAttribute(subject_email_oid, subject_email))
     builder = x509.CertificateSigningRequestBuilder().subject_name(
         x509.Name(subject_attrs)
     )
@@ -72,12 +80,44 @@ def _build_csr_b64(
             x509.SubjectAlternativeName(san_entries),
             critical=False,
         )
+    for extension in extensions or ():
+        builder = builder.add_extension(extension, critical=False)
+    for oid, value in attributes or ():
+        builder = builder.add_attribute(x509.ObjectIdentifier(oid), value)
     csr_obj = builder.sign(key, hashes.SHA256())
     return base64.b64encode(csr_obj.public_bytes(serialization.Encoding.DER)).decode()
 
 
+def _csr_spki_der(csr_b64: str) -> bytes:
+    """Return the DER SubjectPublicKeyInfo carried by a base64 DER CSR."""
+    csr_obj = x509.load_der_x509_csr(base64.b64decode(csr_b64))
+    return csr_obj.public_key().public_bytes(
+        serialization.Encoding.DER,
+        serialization.PublicFormat.SubjectPublicKeyInfo,
+    )
+
+
 def _identifiers_json(*pairs: tuple[str, str]) -> str:
     return json.dumps([{"type": t, "value": v} for t, v in pairs])
+
+
+def _key_usage(**usages: bool) -> x509.KeyUsage:
+    """KeyUsage with digitalSignature set, and whichever other bits are named."""
+    bits = dict.fromkeys(
+        (
+            "content_commitment",
+            "key_encipherment",
+            "data_encipherment",
+            "key_agreement",
+            "key_cert_sign",
+            "crl_sign",
+            "encipher_only",
+            "decipher_only",
+        ),
+        False,
+    )
+    bits.update(usages)
+    return x509.KeyUsage(digital_signature=True, **bits)
 
 
 class TestResourceOwnershipHelper:
@@ -598,6 +638,88 @@ class TestAuthorizationResourceOwnership:
         assert result["code"] == 500
 
 
+class TestAuthorizationLegacyGetReadOnly:
+    """legacy_acme_get: an unauthenticated GET has to leave all state untouched."""
+
+    @pytest.fixture
+    def authorization(self):
+        auth = Authorization(debug=True, srv_name="http://srv", logger=MagicMock())
+        auth.config.dns_persist_01_support = True
+        auth.config.dns_persist_jit_validation = True
+        auth.config.prevalidated_domainlist = ["intranet.example.com"]
+        auth.repository = MagicMock()
+        auth.challenge_manager = MagicMock()
+        auth.challenge_manager.get_challenge_set_for_authorization.return_value = []
+        yield auth
+
+    @staticmethod
+    def _authz_rows(token: Optional[str], account: str) -> List[dict]:
+        expires = 1796918240 if token else None
+        return [
+            {"name": "authz1", "token": token, "expires": expires},
+            {
+                "status__name": "pending",
+                "type": "dns",
+                "value": "intranet.example.com",
+                "order__name": "order1",
+                "order__account__name": account,
+                "order__account__eab_kid": None,
+            },
+        ]
+
+    @staticmethod
+    def _assert_no_state_change(authorization) -> None:
+        authorization.repository.update_authorization_expiry.assert_not_called()
+        authorization.repository.mark_authorization_as_valid.assert_not_called()
+        authorization.repository.mark_order_as_ready.assert_not_called()
+
+    def test_001_get_on_uninitialized_authorization(self, authorization) -> None:
+        find_authz = authorization.repository.find_authorization_by_name
+        find_authz.side_effect = self._authz_rows(None, "victim")
+        with patch.object(authorization, "_run_jit_dns_validation") as mock_jit:
+            result = authorization.handle_get_request("http://srv/acme/authz/authz1")
+        assert result["code"] == 404
+        mock_jit.assert_not_called()
+        self._assert_no_state_change(authorization)
+        authorization.challenge_manager.get_challenge_set_for_authorization.assert_not_called()
+
+    def test_002_get_skips_jit_and_prevalidation(self, authorization) -> None:
+        find_authz = authorization.repository.find_authorization_by_name
+        find_authz.side_effect = self._authz_rows("token", "victim")
+        with patch.object(authorization, "_run_jit_dns_validation") as mock_jit:
+            result = authorization.handle_get_request("http://srv/acme/authz/authz1")
+        assert result["code"] == 200
+        assert result["data"]["status"] == "pending"
+        assert result["data"]["challenges"] == []
+        mock_jit.assert_not_called()
+        self._assert_no_state_change(authorization)
+        get_challenge_set = (
+            authorization.challenge_manager.get_challenge_set_for_authorization
+        )
+        assert get_challenge_set.call_args.kwargs["read_only"] is True
+
+    def test_003_owner_post_still_sets_up_authorization(self, authorization) -> None:
+        find_authz = authorization.repository.find_authorization_by_name
+        find_authz.side_effect = self._authz_rows(None, "owner")
+        with patch.object(
+            authorization, "_run_jit_dns_validation", return_value=False
+        ) as mock_jit:
+            result = authorization.get_authorization_details(
+                "http://srv/acme/authz/authz1"
+            )
+        assert result["status"] == "valid"
+        mock_jit.assert_called_once()
+        authorization.repository.update_authorization_expiry.assert_called_once()
+        authorization.repository.mark_authorization_as_valid.assert_called_once_with(
+            "authz1"
+        )
+        authorization.repository.mark_order_as_ready.assert_called_once_with("order1")
+        get_challenge_set = (
+            authorization.challenge_manager.get_challenge_set_for_authorization
+        )
+        assert get_challenge_set.call_args.kwargs["read_only"] is False
+
+
 class TestRenewalinfoResourceOwnership:
     @pytest.fixture
     def renewalinfo(self):
@@ -1029,18 +1151,29 @@ class TestCsrBinding:
 
     def test_046_tnauthlist_order_still_rejects_second_cn(self, certificate) -> None:
         """Extra-CN reject also covers the TNAuthList branch."""
-        from acme2certifier.acme_srv.helpers.csr import csr_extensions_get
+        from acme2certifier.acme_srv.helpers.csr import csr_tnauthlist_extension_get
 
         certificate.config.tnauthlist_support = True
-        csr_one_cn = _build_csr_b64(cn="ok.example", dns_sans=["ok.example"])
+        tnauthlist = x509.UnrecognizedExtension(
+            x509.ObjectIdentifier("1.3.6.1.5.5.7.1.26"),
+            b"\x30\x08\xa0\x06\x16\x04\x31\x32\x33\x34",
+        )
+        csr_one_cn = _build_csr_b64(
+            cn="ok.example", dns_sans=["ok.example"], extensions=[tnauthlist]
+        )
         csr_two_cn = _build_csr_b64(
             cn="ok.example",
             dns_sans=["ok.example"],
             extra_cns=["unbound.example"],
+            extensions=[tnauthlist],
         )
-        # the TNAuthList check matches identifier values against CSR extensions
-        ext_value = csr_extensions_get(certificate.logger, csr_one_cn)[0]
-        identifiers = json.dumps([{"type": "TNAuthList", "value": ext_value}])
+        ext_value = csr_tnauthlist_extension_get(certificate.logger, csr_one_cn)
+        identifiers = json.dumps(
+            [
+                {"type": "dns", "value": "ok.example"},
+                {"type": "TNAuthList", "value": ext_value},
+            ]
+        )
         with patch.object(
             certificate,
             "_get_certificate_info",
@@ -1085,6 +1218,739 @@ class TestCsrBinding:
                     certificate._validate_csr_against_order("cert1", csr_bad) is False
                 )
         assert "Error while reading CSR subject Common Names" in caplog.text
+
+    @pytest.mark.parametrize("strict", [True, False])
+    @pytest.mark.parametrize("dns_sans", [["ok.example", "unbound.example"], []])
+    def test_048_unreadable_extensions_rejected(
+        self, certificate, strict, dns_sans, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A CSR whose extension list cannot be parsed fails closed.
+
+        The binding check cannot see the SANs of such a CSR, yet a CA handler
+        passing the CSR on unchanged still submits them to the CA.
+        """
+        certificate.config.csr_binding_strict = strict
+        # what "openssl req -addext keyUsage=encipherOnly" encodes: cryptography
+        # rejects encipherOnly without keyAgreement, which makes the whole
+        # extension list (SAN included) unreadable
+        csr_bad = _build_csr_b64(
+            cn="ok.example",
+            dns_sans=dns_sans,
+            extensions=[
+                x509.UnrecognizedExtension(
+                    x509.ExtensionOID.KEY_USAGE, b"\x03\x02\x00\x01"
+                )
+            ],
+        )
+        with pytest.raises(ValueError):
+            _ = x509.load_der_x509_csr(base64.b64decode(csr_bad)).extensions
+        identifiers = _identifiers_json(("dns", "ok.example"))
+        with patch.object(
+            certificate,
+            "_get_certificate_info",
+            return_value={"order": "order1"},
+        ):
+            certificate.repository.order_lookup.return_value = {
+                "identifiers": identifiers,
+            }
+            with caplog.at_level(logging.WARNING, logger=certificate.logger.name):
+                assert (
+                    certificate._validate_csr_against_order("cert1", csr_bad) is False
+                )
+        assert "Error while reading CSR extensions" in caplog.text
+
+    def test_049_readable_key_usage_still_allowed(self, certificate) -> None:
+        """Counterpart of test_057: a well-formed keyUsage does not block the CSR."""
+        csr = _build_csr_b64(
+            cn="ok.example",
+            dns_sans=["ok.example"],
+            extensions=[
+                x509.UnrecognizedExtension(
+                    x509.ExtensionOID.KEY_USAGE, b"\x03\x02\x05\xa0"
+                )
+            ],
+        )
+        identifiers = _identifiers_json(("dns", "ok.example"))
+        with patch.object(
+            certificate,
+            "_get_certificate_info",
+            return_value={"order": "order1"},
+        ):
+            certificate.repository.order_lookup.return_value = {
+                "identifiers": identifiers,
+            }
+            assert certificate._validate_csr_against_order("cert1", csr) is True
+
+    def test_050_csr_with_foreign_public_key_not_stored(self, certificate) -> None:
+        """A CSR not signed by the key it carries is neither stored nor named."""
+        csr = _build_csr_b64(cn="example.com", dns_sans=["example.com"])
+        der = base64.b64decode(csr)
+        own_spki = _csr_spki_der(csr)
+        foreign_spki = _csr_spki_der(_build_csr_b64(cn="victim.example"))
+        assert der.count(own_spki) == 1 and len(own_spki) == len(foreign_spki)
+        # swap in another party's public key; the signature is still our key's
+        csr_forged = base64.b64encode(der.replace(own_spki, foreign_spki)).decode()
+
+        certificate.certificate_manager.repository = MagicMock()
+        repository = certificate.certificate_manager.repository
+        assert certificate.store_csr("order1", csr_forged, None) == ""
+        repository.add_certificate.assert_not_called()
+
+        assert certificate.store_csr("order1", csr, None)
+        repository.add_certificate.assert_called_once()
+
+    @pytest.mark.parametrize(
+        "subject_email_oid",
+        [
+            NameOID.EMAIL_ADDRESS,
+            x509.ObjectIdentifier("0.9.2342.19200300.100.1.3"),
+        ],
+        ids=["emailAddress", "mail"],
+    )
+    def test_051_strict_subject_email_rejected(
+        self, certificate, subject_email_oid
+    ) -> None:
+        """An unordered e-mail address in the subject must fail finalize."""
+        csr = _build_csr_b64(
+            cn="ok.example",
+            dns_sans=["ok.example"],
+            subject_emails=["ceo@victim.example"],
+            subject_email_oid=subject_email_oid,
+        )
+        identifiers = _identifiers_json(("dns", "ok.example"))
+        with patch.object(
+            certificate,
+            "_get_certificate_info",
+            return_value={"order": "order1"},
+        ):
+            certificate.repository.order_lookup.return_value = {
+                "identifiers": identifiers,
+            }
+            # SAN and CN match the order, so only the subject e-mail gate can refuse.
+            assert certificate._validate_csr_against_order("cert1", csr) is False
+            with (
+                patch.object(
+                    certificate, "_validate_input_parameters", return_value={}
+                ),
+                patch.object(
+                    certificate,
+                    "_handle_enrollment_thread_execution",
+                    return_value=(None, ""),
+                ) as mock_enroll,
+            ):
+                error, detail = certificate.process_certificate_enrollment_request(
+                    "cert1", csr, "order1"
+                )
+        assert error == "urn:ietf:params:acme:error:badCSR"
+        assert detail == "CSR validation failed"
+        mock_enroll.assert_not_called()
+
+    def test_052_strict_subject_email_without_cn_rejected(self, certificate) -> None:
+        """The subject e-mail reject works for a subject without a CN too."""
+        csr = _build_csr_b64(
+            dns_sans=["ok.example"],
+            subject_emails=["ceo@victim.example"],
+        )
+        identifiers = _identifiers_json(("dns", "ok.example"))
+        with patch.object(
+            certificate,
+            "_get_certificate_info",
+            return_value={"order": "order1"},
+        ):
+            certificate.repository.order_lookup.return_value = {
+                "identifiers": identifiers,
+            }
+            assert certificate._validate_csr_against_order("cert1", csr) is False
+
+    def test_053_legacy_non_strict_still_rejects_subject_email(
+        self, certificate
+    ) -> None:
+        """Subject e-mail reject is independent of csr_binding_strict."""
+        certificate.config.csr_binding_strict = False
+        csr = _build_csr_b64(
+            cn="ok.example",
+            dns_sans=["ok.example"],
+            subject_emails=["ceo@victim.example"],
+        )
+        identifiers = _identifiers_json(("dns", "ok.example"))
+        with patch.object(
+            certificate,
+            "_get_certificate_info",
+            return_value={"order": "order1"},
+        ):
+            certificate.repository.order_lookup.return_value = {
+                "identifiers": identifiers,
+            }
+            assert certificate._validate_csr_against_order("cert1", csr) is False
+
+    def test_054_tnauthlist_order_still_rejects_subject_email(
+        self, certificate
+    ) -> None:
+        """Subject e-mail reject also covers the TNAuthList branch."""
+        from acme2certifier.acme_srv.helpers.csr import csr_tnauthlist_extension_get
+
+        certificate.config.tnauthlist_support = True
+        tnauthlist = x509.UnrecognizedExtension(
+            x509.ObjectIdentifier("1.3.6.1.5.5.7.1.26"),
+            b"\x30\x08\xa0\x06\x16\x04\x31\x32\x33\x34",
+        )
+        csr_no_email = _build_csr_b64(
+            cn="ok.example", dns_sans=["ok.example"], extensions=[tnauthlist]
+        )
+        csr_email = _build_csr_b64(
+            cn="ok.example",
+            dns_sans=["ok.example"],
+            subject_emails=["ceo@victim.example"],
+            extensions=[tnauthlist],
+        )
+        ext_value = csr_tnauthlist_extension_get(certificate.logger, csr_no_email)
+        identifiers = json.dumps(
+            [
+                {"type": "dns", "value": "ok.example"},
+                {"type": "TNAuthList", "value": ext_value},
+            ]
+        )
+        with patch.object(
+            certificate,
+            "_get_certificate_info",
+            return_value={"order": "order1"},
+        ):
+            certificate.repository.order_lookup.return_value = {
+                "identifiers": identifiers,
+            }
+            assert (
+                certificate._validate_csr_against_order("cert1", csr_no_email) is True
+            )
+            assert certificate._validate_csr_against_order("cert1", csr_email) is False
+
+    @pytest.mark.parametrize("strict", [True, False])
+    def test_055_subject_email_of_order_allowed(self, certificate, strict) -> None:
+        """A subject e-mail address the order has as email identifier passes."""
+        certificate.config.csr_binding_strict = strict
+        csr = _build_csr_b64(
+            email_sans=["user@example.com"],
+            subject_emails=["User@Example.com"],
+        )
+        csr_other = _build_csr_b64(
+            email_sans=["user@example.com"],
+            subject_emails=["user@example.com", "ceo@victim.example"],
+        )
+        identifiers = _identifiers_json(("email", "user@example.com"))
+        with patch.object(
+            certificate,
+            "_get_certificate_info",
+            return_value={"order": "order1"},
+        ):
+            certificate.repository.order_lookup.return_value = {
+                "identifiers": identifiers,
+            }
+            assert certificate._validate_csr_against_order("cert1", csr) is True
+            assert certificate._validate_csr_against_order("cert1", csr_other) is False
+
+    def test_056_rewrite_subject_email_of_order_allowed(self, certificate) -> None:
+        """email_identifier_rewrite: a dns:user@host order covers that address."""
+        certificate.config.email_identifier_rewrite = True
+        csr = _build_csr_b64(
+            cn="jum@mailserver.acme",
+            dns_sans=["jum@mailserver.acme"],
+            email_sans=["jum@mailserver.acme"],
+            subject_emails=["jum@mailserver.acme"],
+        )
+        csr_other = _build_csr_b64(
+            cn="jum@mailserver.acme",
+            dns_sans=["jum@mailserver.acme"],
+            email_sans=["jum@mailserver.acme"],
+            subject_emails=["attacker@evil.com"],
+        )
+        identifiers = _identifiers_json(("dns", "jum@mailserver.acme"))
+        with patch.object(
+            certificate,
+            "_get_certificate_info",
+            return_value={"order": "order1"},
+        ):
+            certificate.repository.order_lookup.return_value = {
+                "identifiers": identifiers,
+            }
+            assert certificate._validate_csr_against_order("cert1", csr) is True
+            assert certificate._validate_csr_against_order("cert1", csr_other) is False
+
+    def test_057_subject_email_read_error_rejected(
+        self, certificate, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Subject e-mail addresses that cannot be read fail closed."""
+        csr = _build_csr_b64(cn="ok.example", dns_sans=["ok.example"])
+        identifiers = _identifiers_json(("dns", "ok.example"))
+        with (
+            patch.object(
+                certificate,
+                "_get_certificate_info",
+                return_value={"order": "order1"},
+            ),
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_subject_email_get",
+                side_effect=Exception("fail"),
+            ),
+        ):
+            certificate.repository.order_lookup.return_value = {
+                "identifiers": identifiers,
+            }
+            with caplog.at_level(logging.WARNING, logger=certificate.logger.name):
+                assert certificate._validate_csr_against_order("cert1", csr) is False
+        assert "Error while reading CSR subject e-mail addresses" in caplog.text
+
+    @pytest.mark.parametrize("strict", [True, False])
+    @pytest.mark.parametrize(
+        "content",
+        [
+            {"extensions": [("1.3.6.1.4.1.311.25.2", b"\x30\x00")]},
+            {"extensions": [("1.3.6.1.4.1.311.20.2", b"\x1e\x02\x00\x41")]},
+            {"extensions": [("1.3.6.1.4.1.311.21.10", b"\x30\x00")]},
+            {"extensions": [("2.5.29.32", b"\x30\x06\x30\x04\x06\x02\x2a\x03")]},
+            {"extensions": [("1.3.6.1.5.5.7.1.26", b"\x30\x00")]},
+            {"attributes": [("1.3.6.1.4.1.311.13.2.1", b"SAN:dns=foo")]},
+            {"attributes": [("1.3.6.1.4.1.311.2.1.14", b"foo")]},
+        ],
+    )
+    def test_058_unbound_content_rejected(
+        self, certificate, strict, content
+    ) -> None:
+        """A CSR with extensions or attributes outside binding fails finalize."""
+        certificate.config.csr_binding_strict = strict
+        certificate.config.tnauthlist_support = True
+        csr = _build_csr_b64(
+            cn="ok.example",
+            dns_sans=["ok.example"],
+            extensions=[
+                x509.UnrecognizedExtension(x509.ObjectIdentifier(oid), value)
+                for oid, value in content.get("extensions", ())
+            ],
+            attributes=content.get("attributes"),
+        )
+        identifiers = _identifiers_json(("dns", "ok.example"))
+        with patch.object(
+            certificate,
+            "_get_certificate_info",
+            return_value={"order": "order1"},
+        ):
+            certificate.repository.order_lookup.return_value = {
+                "identifiers": identifiers,
+            }
+            assert certificate._validate_csr_against_order("cert1", csr) is False
+
+    @pytest.mark.parametrize("strict", [True, False])
+    def test_059_bound_content_allowed(self, certificate, strict) -> None:
+        """Extensions and attributes of ordinary ACME clients still pass finalize."""
+        certificate.config.csr_binding_strict = strict
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        csr = _build_csr_b64(
+            cn="ok.example",
+            dns_sans=["ok.example"],
+            extensions=[
+                x509.BasicConstraints(ca=False, path_length=None),
+                x509.ExtendedKeyUsage([x509.ExtendedKeyUsageOID.SERVER_AUTH]),
+                x509.SubjectKeyIdentifier.from_public_key(key.public_key()),
+                x509.TLSFeature([x509.TLSFeatureType.status_request]),
+            ],
+            attributes=[("1.2.840.113549.1.9.7", b"challenge")],
+        )
+        identifiers = _identifiers_json(("dns", "ok.example"))
+        with patch.object(
+            certificate,
+            "_get_certificate_info",
+            return_value={"order": "order1"},
+        ):
+            certificate.repository.order_lookup.return_value = {
+                "identifiers": identifiers,
+            }
+            assert certificate._validate_csr_against_order("cert1", csr) is True
+
+    def test_060_tnauthlist_extension_bound_in_tnauthlist_order_only(
+        self, certificate
+    ) -> None:
+        """A TNAuthList order accepts the TNAuthList extension, but no other content."""
+        from acme2certifier.acme_srv.helpers.csr import csr_tnauthlist_extension_get
+
+        certificate.config.tnauthlist_support = True
+        tnauthlist = x509.UnrecognizedExtension(
+            x509.ObjectIdentifier("1.3.6.1.5.5.7.1.26"),
+            b"\x30\x08\xa0\x06\x16\x04\x31\x32\x33\x34",
+        )
+        csr = _build_csr_b64(extensions=[tnauthlist])
+        csr_sid = _build_csr_b64(
+            extensions=[
+                tnauthlist,
+                x509.UnrecognizedExtension(
+                    x509.ObjectIdentifier("1.3.6.1.4.1.311.25.2"), b"\x30\x00"
+                ),
+            ],
+        )
+        ext_value = csr_tnauthlist_extension_get(certificate.logger, csr)
+        identifiers = json.dumps([{"type": "TNAuthList", "value": ext_value}])
+        with patch.object(
+            certificate,
+            "_get_certificate_info",
+            return_value={"order": "order1"},
+        ):
+            certificate.repository.order_lookup.return_value = {
+                "identifiers": identifiers,
+            }
+            assert certificate._validate_csr_against_order("cert1", csr) is True
+            assert certificate._validate_csr_against_order("cert1", csr_sid) is False
+
+    @pytest.mark.parametrize("strict", [True, False])
+    def test_061_unreadable_csr_content_rejected(
+        self, certificate, strict, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Unreadable CSR attributes or extensions fail closed in the content check."""
+        certificate.config.csr_binding_strict = strict
+        csr = _build_csr_b64(
+            cn="ok.example",
+            extensions=[
+                x509.UnrecognizedExtension(
+                    x509.ObjectIdentifier("2.5.29.15"), b"\x05\x00"
+                )
+            ],
+        )
+        identifiers = _identifiers_json(("dns", "ok.example"))
+        with (
+            patch.object(
+                certificate,
+                "_get_certificate_info",
+                return_value={"order": "order1"},
+            ),
+            patch.object(
+                certificate, "_csr_extensions_unreadable", return_value=False
+            ),
+        ):
+            certificate.repository.order_lookup.return_value = {
+                "identifiers": identifiers,
+            }
+            with caplog.at_level(logging.WARNING, logger=certificate.logger.name):
+                assert certificate._validate_csr_against_order("cert1", csr) is False
+        assert "Error while reading CSR attributes and extensions" in caplog.text
+
+    def test_062_legacy_non_strict_rejects_unbound_cn(self, certificate) -> None:
+        """Legacy mode accepts a subset, but not a subject CN the order lacks."""
+        certificate.config.csr_binding_strict = False
+        identifiers = _identifiers_json(("dns", "ok.example"))
+        with patch.object(
+            certificate,
+            "_get_certificate_info",
+            return_value={"order": "order1"},
+        ):
+            certificate.repository.order_lookup.return_value = {
+                "identifiers": identifiers,
+            }
+            for cn in ("unbound.example", "192.0.2.10", "user@unbound.example"):
+                csr = _build_csr_b64(cn=cn, dns_sans=["ok.example"])
+                assert certificate._validate_csr_against_order("cert1", csr) is False
+            csr = _build_csr_b64(cn="ok.example", dns_sans=["unbound.example"])
+            assert certificate._validate_csr_against_order("cert1", csr) is False
+
+    def test_063_legacy_non_strict_allows_bound_cn(self, certificate) -> None:
+        """Legacy mode: subset CSR enrolls when its CN is any order identifier."""
+        certificate.config.csr_binding_strict = False
+        identifiers = _identifiers_json(
+            ("dns", "a.example.com"),
+            ("dns", "b.example.com"),
+            ("dns", "c.example.com"),
+        )
+        with patch.object(
+            certificate,
+            "_get_certificate_info",
+            return_value={"order": "order1"},
+        ):
+            certificate.repository.order_lookup.return_value = {
+                "identifiers": identifiers,
+            }
+            for cn in ("a.example.com", "B.example.com", None):
+                csr = _build_csr_b64(cn=cn, dns_sans=["a.example.com"])
+                assert certificate._validate_csr_against_order("cert1", csr) is True
+
+    def test_064_legacy_non_strict_rejects_unbound_cn_for_ip_identifier(
+        self, certificate
+    ) -> None:
+        """Legacy mode: a host name in the CN is not covered by an IP order."""
+        import ipaddress
+
+        certificate.config.csr_binding_strict = False
+        ip_san = [x509.IPAddress(ipaddress.ip_address("192.0.2.10"))]
+        identifiers = _identifiers_json(("ip", "192.0.2.10"))
+        with patch.object(
+            certificate,
+            "_get_certificate_info",
+            return_value={"order": "order1"},
+        ):
+            certificate.repository.order_lookup.return_value = {
+                "identifiers": identifiers,
+            }
+            csr = _build_csr_b64(cn="www.victim.example", extra_sans=ip_san)
+            assert certificate._validate_csr_against_order("cert1", csr) is False
+            csr = _build_csr_b64(cn="192.0.2.10", extra_sans=ip_san)
+            assert certificate._validate_csr_against_order("cert1", csr) is True
+
+    @pytest.mark.parametrize("address", ["2001:db8:10::40", "::1", "192.0.2.10"])
+    def test_065_cn_lookup_matches_bound_ip_san(self, certificate, address) -> None:
+        """With no CN in the CSR, the CN lookup yields the IP SAN bound at finalize."""
+        import ipaddress
+
+        from acme2certifier.acme_srv.helpers.csr import (
+            csr_bound_names_get,
+            csr_cn_lookup,
+        )
+
+        csr = _build_csr_b64(
+            extra_sans=[x509.IPAddress(ipaddress.ip_address(address))],
+        )
+        identifiers = _identifiers_json(("ip", address))
+        with patch.object(
+            certificate,
+            "_get_certificate_info",
+            return_value={"order": "order1"},
+        ):
+            certificate.repository.order_lookup.return_value = {
+                "identifiers": identifiers,
+            }
+            assert certificate._validate_csr_against_order("cert1", csr) is True
+        assert csr_cn_lookup(certificate.logger, csr) == address
+        assert csr_bound_names_get(certificate.logger, csr) == {("ip", address)}
+
+    @pytest.mark.parametrize("strict", [True, False])
+    def test_066_mixed_tnauthlist_and_dns_order_binds_names(
+        self, certificate, strict
+    ) -> None:
+        """A mixed TNAuthList+dns order binds the FQDN and the TNAuthList extension."""
+        from acme2certifier.acme_srv.helpers.csr import csr_tnauthlist_extension_get
+
+        certificate.config.tnauthlist_support = True
+        certificate.config.csr_binding_strict = strict
+        tnauthlist = x509.UnrecognizedExtension(
+            x509.ObjectIdentifier("1.3.6.1.5.5.7.1.26"),
+            b"\x30\x08\xa0\x06\x16\x04\x31\x32\x33\x34",
+        )
+        csr = _build_csr_b64(
+            cn="ok.example", dns_sans=["ok.example"], extensions=[tnauthlist]
+        )
+        csr_foreign = _build_csr_b64(
+            cn="payroll.corp.test",
+            dns_sans=["payroll.corp.test"],
+            extensions=[tnauthlist],
+        )
+        ext_value = csr_tnauthlist_extension_get(certificate.logger, csr)
+        identifiers = json.dumps(
+            [
+                {"type": "dns", "value": "ok.example"},
+                {"type": "TNAuthList", "value": ext_value},
+            ]
+        )
+        with patch.object(
+            certificate,
+            "_get_certificate_info",
+            return_value={"order": "order1"},
+        ):
+            certificate.repository.order_lookup.return_value = {
+                "identifiers": identifiers,
+            }
+            assert certificate._validate_csr_against_order("cert1", csr) is True
+            assert (
+                certificate._validate_csr_against_order("cert1", csr_foreign) is False
+            )
+
+    @pytest.mark.parametrize("strict", [True, False])
+    def test_067_tnauthlist_only_order_rejects_unbound_names(
+        self, certificate, strict
+    ) -> None:
+        """A TNAuthList-only order cannot carry names that the order does not list."""
+        from acme2certifier.acme_srv.helpers.csr import csr_tnauthlist_extension_get
+
+        certificate.config.tnauthlist_support = True
+        certificate.config.csr_binding_strict = strict
+        tnauthlist = x509.UnrecognizedExtension(
+            x509.ObjectIdentifier("1.3.6.1.5.5.7.1.26"),
+            b"\x30\x08\xa0\x06\x16\x04\x31\x32\x33\x34",
+        )
+        csr_named = _build_csr_b64(
+            cn="payroll.corp.test",
+            dns_sans=["payroll.corp.test"],
+            extensions=[tnauthlist],
+        )
+        csr_nameless = _build_csr_b64(extensions=[tnauthlist])
+        ext_value = csr_tnauthlist_extension_get(certificate.logger, csr_named)
+        identifiers = json.dumps([{"type": "TNAuthList", "value": ext_value}])
+        with patch.object(
+            certificate,
+            "_get_certificate_info",
+            return_value={"order": "order1"},
+        ):
+            certificate.repository.order_lookup.return_value = {
+                "identifiers": identifiers,
+            }
+            assert (
+                certificate._validate_csr_against_order("cert1", csr_named) is False
+            )
+            assert (
+                certificate._validate_csr_against_order("cert1", csr_nameless) is True
+            )
+
+    def test_068_tnauthlist_identifier_matches_only_tnauthlist_oid(
+        self, certificate
+    ) -> None:
+        """A TNAuthList identifier matches extension 1.3.6.1.5.5.7.1.26 only."""
+        from acme2certifier.acme_srv.helpers.csr import csr_extensions_get
+
+        certificate.config.tnauthlist_support = True
+        csr = _build_csr_b64(cn="ok.example", dns_sans=["ok.example"])
+        san_value = csr_extensions_get(certificate.logger, csr)[0]
+        identifiers = json.dumps(
+            [
+                {"type": "dns", "value": "ok.example"},
+                {"type": "TNAuthList", "value": san_value},
+            ]
+        )
+        with patch.object(
+            certificate,
+            "_get_certificate_info",
+            return_value={"order": "order1"},
+        ):
+            certificate.repository.order_lookup.return_value = {
+                "identifiers": identifiers,
+            }
+            assert certificate._validate_csr_against_order("cert1", csr) is False
+
+    def test_069_ca_basic_constraints_rejected(self, certificate) -> None:
+        """A CSR asking for CA:TRUE fails finalize although its names match."""
+        csr = _build_csr_b64(
+            cn="ok.example",
+            dns_sans=["ok.example"],
+            extensions=[
+                x509.BasicConstraints(ca=True, path_length=None),
+                _key_usage(key_cert_sign=True, crl_sign=True),
+            ],
+        )
+        identifiers = _identifiers_json(("dns", "ok.example"))
+        with patch.object(
+            certificate,
+            "_get_certificate_info",
+            return_value={"order": "order1"},
+        ):
+            certificate.repository.order_lookup.return_value = {
+                "identifiers": identifiers,
+            }
+            assert certificate._validate_csr_against_order("cert1", csr) is False
+            with (
+                patch.object(
+                    certificate, "_validate_input_parameters", return_value={}
+                ),
+                patch.object(
+                    certificate,
+                    "_handle_enrollment_thread_execution",
+                    return_value=(None, ""),
+                ) as mock_enroll,
+            ):
+                error, detail = certificate.process_certificate_enrollment_request(
+                    "cert1", csr, "order1"
+                )
+        assert error == "urn:ietf:params:acme:error:badCSR"
+        assert detail == "CSR validation failed"
+        mock_enroll.assert_not_called()
+
+    @pytest.mark.parametrize("strict", [True, False])
+    @pytest.mark.parametrize(
+        "extension",
+        [
+            x509.BasicConstraints(ca=True, path_length=0),
+            _key_usage(key_cert_sign=True),
+            _key_usage(crl_sign=True),
+            x509.ExtendedKeyUsage([x509.ExtendedKeyUsageOID.OCSP_SIGNING]),
+            x509.ExtendedKeyUsage(
+                [
+                    x509.ExtendedKeyUsageOID.SERVER_AUTH,
+                    x509.ExtendedKeyUsageOID.ANY_EXTENDED_KEY_USAGE,
+                ]
+            ),
+        ],
+    )
+    def test_070_ca_extension_rejected(
+        self, certificate, extension, strict, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Every CA / OCSP responder extension alone fails finalize, in both modes."""
+        certificate.config.csr_binding_strict = strict
+        csr = _build_csr_b64(
+            cn="ok.example",
+            dns_sans=["ok.example"],
+            extensions=[extension],
+        )
+        identifiers = _identifiers_json(("dns", "ok.example"))
+        with patch.object(
+            certificate,
+            "_get_certificate_info",
+            return_value={"order": "order1"},
+        ):
+            certificate.repository.order_lookup.return_value = {
+                "identifiers": identifiers,
+            }
+            with caplog.at_level(logging.WARNING, logger=certificate.logger.name):
+                assert certificate._validate_csr_against_order("cert1", csr) is False
+        assert "CSR requests extensions not covered by an ACME order" in caplog.text
+
+    @pytest.mark.parametrize("strict", [True, False])
+    def test_071_end_entity_extensions_still_allowed(self, certificate, strict) -> None:
+        """Ordinary end-entity extensions still pass finalize."""
+        certificate.config.csr_binding_strict = strict
+        csr = _build_csr_b64(
+            cn="ok.example",
+            dns_sans=["ok.example"],
+            extensions=[
+                x509.BasicConstraints(ca=False, path_length=None),
+                _key_usage(key_encipherment=True),
+                x509.ExtendedKeyUsage(
+                    [
+                        x509.ExtendedKeyUsageOID.SERVER_AUTH,
+                        x509.ExtendedKeyUsageOID.CLIENT_AUTH,
+                    ]
+                ),
+                x509.TLSFeature([x509.TLSFeatureType.status_request]),
+            ],
+        )
+        identifiers = _identifiers_json(("dns", "ok.example"))
+        with patch.object(
+            certificate,
+            "_get_certificate_info",
+            return_value={"order": "order1"},
+        ):
+            certificate.repository.order_lookup.return_value = {
+                "identifiers": identifiers,
+            }
+            assert certificate._validate_csr_against_order("cert1", csr) is True
+
+    def test_072_tnauthlist_order_still_rejects_ca_extension(self, certificate) -> None:
+        """The CA-extension reject is reached for TNAuthList orders too."""
+        from acme2certifier.acme_srv.helpers.csr import csr_tnauthlist_extension_get
+
+        certificate.config.tnauthlist_support = True
+        tnauthlist = x509.UnrecognizedExtension(
+            x509.ObjectIdentifier("1.3.6.1.5.5.7.1.26"),
+            b"\x30\x08\xa0\x06\x16\x04\x31\x32\x33\x34",
+        )
+        csr_plain = _build_csr_b64(extensions=[tnauthlist])
+        csr_ca = _build_csr_b64(
+            extensions=[
+                tnauthlist,
+                x509.BasicConstraints(ca=True, path_length=None),
+            ],
+        )
+        ext_value = csr_tnauthlist_extension_get(certificate.logger, csr_plain)
+        identifiers = json.dumps([{"type": "TNAuthList", "value": ext_value}])
+        with patch.object(
+            certificate,
+            "_get_certificate_info",
+            return_value={"order": "order1"},
+        ):
+            certificate.repository.order_lookup.return_value = {
+                "identifiers": identifiers,
+            }
+            assert certificate._validate_csr_against_order("cert1", csr_plain) is True
+            assert certificate._validate_csr_against_order("cert1", csr_ca) is False
 
 
 class TestClientHeaderParameterGate:
@@ -1183,6 +2049,7 @@ class TestEabProfileDenylist:
         assert eab_profile_attr_denied("acme_sh_script") is True
         assert eab_profile_attr_denied("acme_sh_shell") is True
         assert eab_profile_attr_denied("dns_update_script_variables") is True
+        assert eab_profile_attr_denied("krb5_kinit_path") is True
 
     def test_044_path_under_base(self) -> None:
         from acme2certifier.acme_srv.helpers.security_gate import (
@@ -1650,3 +2517,795 @@ class TestTlsAlpnExtensionCheck:
             "cannot read ACME identifier extension value" in str(c)
             for c in mock_warn.call_args_list
         )
+
+
+class TestEnrollmentCertificateBinding:
+    """CSR keyed lookups resolve to the certificate that is being enrolled."""
+
+    CSR = "shared_csr"
+
+    @pytest.fixture
+    def shared_csr_logger(self, tmp_path) -> Iterable[logging.Logger]:
+        """One CSR stored by two EAB kids; the foreign kid's row is the older one."""
+        from acme2certifier.dbhandlers.wsgi_handler import DBstore
+
+        logger = logging.getLogger("test_hardening_enrollment_binding")
+        db_name = str(tmp_path / "acme_test.db")
+        dbstore = DBstore(False, logger, db_name)
+        for owner in ("foreign", "own"):
+            dbstore.account_add(
+                {
+                    "name": f"{owner}_account",
+                    "alg": "alg",
+                    "jwk": json.dumps({"key": owner}),
+                    "contact": "contact",
+                    "eab_kid": f"{owner}_kid",
+                }
+            )
+            dbstore.order_add(
+                {
+                    "name": f"{owner}_order",
+                    "identifiers": "identifiers",
+                    "account": f"{owner}_account",
+                    "status": 4,
+                    "expires": "25",
+                    "profile": f"{owner}_profile",
+                }
+            )
+            dbstore.order_update({"name": f"{owner}_order", "cahandler": f"{owner}_ca"})
+            dbstore.certificate_add(
+                {
+                    "name": f"{owner}_cert",
+                    "csr": self.CSR,
+                    "order": f"{owner}_order",
+                    "header_info": json.dumps({"owner": owner}),
+                }
+            )
+        db_module = MagicMock()
+        db_module.DBstore.side_effect = lambda *_args, **_kwargs: DBstore(
+            False, logger, db_name
+        )
+        with patch.dict(
+            "sys.modules", {"acme2certifier.acme_srv.db_handler": db_module}
+        ):
+            yield logger
+
+    @staticmethod
+    def _eab_handler(logger: logging.Logger):
+        from acme2certifier.acme_srv.helpers.eab_profile import EabProfileMixin
+
+        class _EabHandler(EabProfileMixin):
+            def key_file_load(self):
+                return {
+                    "foreign_kid": {"cahandler_name": "foreign_ca"},
+                    "own_kid": {
+                        "cahandler_name": "own_ca",
+                        "cahandler": {"subject": {"organizationName": "Own"}},
+                    },
+                }
+
+        handler = _EabHandler()
+        handler.logger = logger
+        return handler
+
+    def test_061_eab_kid_of_enrolled_certificate(self, shared_csr_logger) -> None:
+        """the enrolling account's kid profile is used, not the first CSR match"""
+        from acme2certifier.acme_srv.helpers.config import (
+            enrollment_certificate_reset,
+            enrollment_certificate_set,
+        )
+
+        eab_handler = self._eab_handler(shared_csr_logger)
+        # unbound, the CSR leads to the older row of the other kid
+        assert eab_handler.eab_kid_get(self.CSR) == "foreign_kid"
+
+        token = enrollment_certificate_set("own_cert", shared_csr_logger)
+        try:
+            assert eab_handler.eab_kid_get(self.CSR) == "own_kid"
+            assert eab_handler.eab_profile_get(self.CSR) == {
+                "subject": {"organizationName": "Own"}
+            }
+            assert eab_handler.cahandler_name_get(self.CSR) == "own_ca"
+        finally:
+            enrollment_certificate_reset(token, shared_csr_logger)
+
+    def test_062_order_hints_of_enrolled_certificate(self, shared_csr_logger) -> None:
+        """ACME profile, stored CA handler and header_info are the own order's"""
+        from acme2certifier.acme_srv.helpers.config import (
+            cahandler_lookup,
+            enrollment_certificate_reset,
+            enrollment_certificate_set,
+            profile_lookup,
+        )
+        from acme2certifier.acme_srv.helpers.network import header_info_get
+
+        token = enrollment_certificate_set("own_cert", shared_csr_logger)
+        try:
+            assert profile_lookup(shared_csr_logger, self.CSR) == "own_profile"
+            assert cahandler_lookup(shared_csr_logger, csr=self.CSR) == "own_ca"
+            assert header_info_get(shared_csr_logger, self.CSR) == [
+                {"id": 2, "name": "own_cert", "header_info": '{"owner": "own"}'}
+            ]
+        finally:
+            enrollment_certificate_reset(token, shared_csr_logger)
+
+    def test_063_unknown_enrolled_certificate_is_not_guessed(
+        self, shared_csr_logger
+    ) -> None:
+        """a bound certificate without a row is not replaced by a CSR match"""
+        from acme2certifier.acme_srv.helpers.config import (
+            cahandler_lookup,
+            enrollment_certificate_reset,
+            enrollment_certificate_set,
+            profile_lookup,
+        )
+        from acme2certifier.acme_srv.helpers.network import header_info_get
+
+        token = enrollment_certificate_set("unknown_cert", shared_csr_logger)
+        try:
+            eab_handler = self._eab_handler(shared_csr_logger)
+            from acme2certifier.acme_srv.helpers.eab_profile import (
+                EabProfileLookupError,
+            )
+
+            with pytest.raises(EabProfileLookupError):
+                eab_handler.eab_kid_get(self.CSR)
+            assert profile_lookup(shared_csr_logger, self.CSR) is None
+            assert cahandler_lookup(shared_csr_logger, csr=self.CSR) is None
+            assert header_info_get(shared_csr_logger, self.CSR) == []
+        finally:
+            enrollment_certificate_reset(token, shared_csr_logger)
+
+
+class TestEabStoreLookupFailure:
+    """An unreachable EAB store must not trigger invalid_eabkid_deactivate."""
+
+    @pytest.fixture
+    def message(self):
+        config_dic = configparser.ConfigParser(interpolation=None)
+        config_dic["EABhandler"] = {
+            "eab_handler_module": "acme2certifier.eabhandlers.hashicorp_vault_handler",
+            "invalid_eabkid_deactivate": "True",
+            "vault_url": "http://vault:8200",
+            "vault_token": "token",
+            "request_retries": "0",
+            "cache_ttl": "0",
+        }
+        from acme2certifier.acme_srv.message import Message
+
+        logger = logging.getLogger("test_hardening_eab_store")
+        with (
+            patch("acme2certifier.acme_srv.message.DBstore"),
+            patch("acme2certifier.acme_srv.message.Nonce"),
+            patch(
+                "acme2certifier.eabhandlers.hashicorp_vault_handler.load_config",
+                return_value=config_dic,
+            ),
+        ):
+            message = Message(False, "http://srv", logger, config_dic=config_dic)
+            message.repo = MagicMock()
+            message.repo.account_lookup.return_value = {"eab_kid": "keyid_00"}
+            yield message
+
+    @pytest.mark.parametrize(
+        "vault_response",
+        [
+            (503, {"errors": ["Vault is sealed"]}),
+            (403, {"errors": ["permission denied"]}),
+            (429, {"errors": ["rate limit quota exceeded"]}),
+            (404, {"errors": ["no handler for route"]}),
+            (404, "no json"),
+            (500, "connection refused"),
+        ],
+    )
+    def test_064_store_failure_rejects_without_deactivation(
+        self, message, vault_response
+    ) -> None:
+        assert message.config.invalid_eabkid_deactivate is True
+        with patch(
+            "acme2certifier.eabhandlers.hashicorp_vault_handler.ca_api_request",
+            return_value=vault_response,
+        ):
+            assert message._check_and_handle_invalid_eab_credentials("acct") is None
+        message.repo.account_update.assert_not_called()
+
+    def test_065_removed_kid_still_deactivates(self, message) -> None:
+        with patch(
+            "acme2certifier.eabhandlers.hashicorp_vault_handler.ca_api_request",
+            return_value=(404, {"errors": []}),
+        ):
+            assert message._check_and_handle_invalid_eab_credentials("acct") is None
+        message.repo.account_update.assert_called_once()
+        data_dic = message.repo.account_update.call_args.args[0]
+        assert data_dic["name"] == "acct"
+        assert data_dic["status_id"] == 7
+
+    def test_066_known_kid_is_accepted(self, message) -> None:
+        with patch(
+            "acme2certifier.eabhandlers.hashicorp_vault_handler.ca_api_request",
+            return_value=(200, {"data": {"data": {"value": "bWFjXzAw"}}}),
+        ):
+            assert message._check_and_handle_invalid_eab_credentials("acct") == "acct"
+        message.repo.account_update.assert_not_called()
+
+
+class TestStoredCahandlerLookup:
+    """Revocation reaches the CA handler stored for the certificate, or no handler."""
+
+    @pytest.fixture
+    def certificate(self):
+        logging.basicConfig(level=logging.CRITICAL)
+        logger = logging.getLogger("test_hardening_cahandler_lookup")
+        from acme2certifier.acme_srv.certificate import Certificate
+
+        cert = Certificate(debug=True, srv_name="http://srv", logger=logger)
+        cert.repository = MagicMock()
+        cert.cahandler_registry = MagicMock()
+        cert.cahandler = MagicMock()
+        cert.err_msg_dic = {
+            "serverinternal": "urn:ietf:params:acme:error:serverInternal",
+        }
+        yield cert
+
+    def test_067_revocation_lookup_failure_uses_no_handler(self, certificate) -> None:
+        certificate._validate_revocation_request = MagicMock(return_value=(200, None))
+        models_mock = MagicMock()
+        models_mock.DBstore.return_value.certificates_search.side_effect = Exception(
+            "db fail"
+        )
+        modules = {"acme2certifier.acme_srv.db_handler": models_mock}
+        with patch.dict("sys.modules", modules):
+            result = certificate._process_certificate_revocation(
+                "account1", {"certificate": "certraw"}
+            )
+        assert result == (500, "urn:ietf:params:acme:error:serverInternal", None)
+        certificate.cahandler_registry.resolve.assert_not_called()
+        certificate.cahandler.assert_not_called()
+
+    def test_068_wsgi_large_certificate_stored_handler_found(self, tmp_path) -> None:
+        from acme2certifier.acme_srv.helpers.config import cahandler_lookup
+        from acme2certifier.dbhandlers.wsgi_handler import DBstore
+
+        logger = logging.getLogger("test_hardening_cahandler_lookup")
+        dbstore = DBstore(False, logger, str(tmp_path / "acme_test.db"))
+        dbstore.account_add(
+            {"alg": "alg1", "jwk": '{"key": "val"}', "contact": "c1", "name": "acc1"}
+        )
+        dbstore.order_add(
+            {
+                "name": "order1",
+                "identifiers": "identifiers",
+                "account": "acc1",
+                "status": 1,
+                "expires": "25",
+            }
+        )
+        dbstore.order_update({"name": "order1", "cahandler": "lab"})
+        # longer than the LIKE pattern SQLite is willing to evaluate
+        cert_raw = "A" * 50004
+        dbstore.certificate_add({"name": "cert1", "csr": "csr1", "order": "order1"})
+        dbstore.certificate_add({"name": "cert1", "cert": "cert", "cert_raw": cert_raw})
+
+        models_mock = MagicMock()
+        models_mock.DBstore.return_value = dbstore
+        modules = {"acme2certifier.acme_srv.db_handler": models_mock}
+        with patch.dict("sys.modules", modules):
+            assert cahandler_lookup(logger, cert_raw=cert_raw) == "lab"
+            assert cahandler_lookup(logger, csr="csr1") == "lab"
+            assert cahandler_lookup(logger, csr="CSR_") is None
+
+
+class _NamedListHandler:
+    """CA handler without its own allowed_domainlist."""
+
+    last_enroll_csr = None
+
+    def __init__(self, debug: bool, logger: logging.Logger) -> None:
+        self.debug = debug
+        self.logger = logger
+
+    def __enter__(self) -> "_NamedListHandler":
+        return self
+
+    def __exit__(self, *args: object) -> bool:
+        return False
+
+    def enroll(self, csr: str):
+        type(self).last_enroll_csr = csr
+        return (None, "cert", "raw", None)
+
+
+class _OwnListHandler(_NamedListHandler):
+    """Handler that already applies allowed_domainlist itself."""
+
+    def __init__(self, debug: bool, logger: logging.Logger) -> None:
+        super().__init__(debug, logger)
+        self.allowed_domainlist = []
+
+
+class TestNamedCahandlerAllowedDomainlist:
+    """Named [CAhandler:<name>] allowed_domainlist is enforced at enrollment."""
+
+    SECTION = "CAhandler:corp-est"
+    ALLOWED = '["*.corp.example"]'
+
+    @pytest.fixture
+    def certificate(self):
+        logging.basicConfig(level=logging.CRITICAL)
+        logger = logging.getLogger("test_hardening_named_domainlist")
+        from acme2certifier.acme_srv.certificate import Certificate
+
+        models_mock = MagicMock()
+        with patch.dict(
+            "sys.modules", {"acme2certifier.acme_srv.db_handler": models_mock}
+        ):
+            cert = Certificate(debug=True, srv_name="http://srv", logger=logger)
+        def _passthrough_rewrite(
+            error, certificate, certificate_raw, handler_factory=None, csr=None
+        ):
+            return error, certificate, certificate_raw
+
+        cert._cert_bundle_rewrite = _passthrough_rewrite
+        _NamedListHandler.last_enroll_csr = None
+        yield cert
+
+    def _config(
+        self,
+        allowed_domainlist: Optional[str] = ALLOWED,
+        section: str = SECTION,
+        extra: Optional[dict] = None,
+    ) -> configparser.ConfigParser:
+        parser = configparser.ConfigParser()
+        if allowed_domainlist is not None:
+            parser[section] = {"allowed_domainlist": allowed_domainlist}
+        else:
+            parser[section] = {}
+        if extra:
+            for name, values in extra.items():
+                parser[name] = values
+        return parser
+
+    def _enroll(self, certificate, csr: str, handler_cls, section: str, name: str):
+        from acme2certifier.acme_srv.helpers.cahandler_registry import BoundCAHandler
+
+        factory = BoundCAHandler(handler_cls, section, name)
+        return certificate._enroll_via_cahandler(factory, name, csr, "order1")
+
+    def test_001_name_outside_list_is_refused(self, certificate) -> None:
+        certificate.config_dic = self._config()
+        csr = _build_csr_b64(
+            cn="www.attacker.example", dns_sans=["www.attacker.example"]
+        )
+        error, cert, raw, poll = self._enroll(
+            certificate, csr, _NamedListHandler, self.SECTION, "corp-est"
+        )
+        assert error == "Either CN or SANs are not allowed by configuration"
+        assert (cert, raw, poll) == (None, None, None)
+        assert _NamedListHandler.last_enroll_csr is None
+
+    def test_002_extra_san_outside_list_is_refused(self, certificate) -> None:
+        certificate.config_dic = self._config()
+        csr = _build_csr_b64(
+            cn="host.corp.example",
+            dns_sans=["host.corp.example", "www.attacker.example"],
+        )
+        error, cert, raw, poll = self._enroll(
+            certificate, csr, _NamedListHandler, self.SECTION, "corp-est"
+        )
+        assert error == "Either CN or SANs are not allowed by configuration"
+        assert (cert, raw, poll) == (None, None, None)
+        assert _NamedListHandler.last_enroll_csr is None
+
+    def test_003_allowed_name_is_enrolled(self, certificate) -> None:
+        certificate.config_dic = self._config()
+        csr = _build_csr_b64(cn="host.corp.example", dns_sans=["host.corp.example"])
+        error, cert, raw, poll = self._enroll(
+            certificate, csr, _NamedListHandler, self.SECTION, "corp-est"
+        )
+        assert (error, cert, raw, poll) == (None, "cert", "raw", None)
+        assert _NamedListHandler.last_enroll_csr == csr
+
+    def test_004_unparsable_list_fails_closed(self, certificate) -> None:
+        certificate.config_dic = self._config(allowed_domainlist="not-json")
+        csr = _build_csr_b64(cn="host.corp.example", dns_sans=["host.corp.example"])
+        error, cert, raw, poll = self._enroll(
+            certificate, csr, _NamedListHandler, self.SECTION, "corp-est"
+        )
+        assert error is not None
+        assert "allowed_domainlist" in error
+        assert (cert, raw, poll) == (None, None, None)
+        assert _NamedListHandler.last_enroll_csr is None
+
+    def test_005_section_without_list_is_enrolled(self, certificate) -> None:
+        certificate.config_dic = self._config(allowed_domainlist=None)
+        csr = _build_csr_b64(
+            cn="www.attacker.example", dns_sans=["www.attacker.example"]
+        )
+        error, cert, raw, poll = self._enroll(
+            certificate, csr, _NamedListHandler, self.SECTION, "corp-est"
+        )
+        assert (error, cert, raw, poll) == (None, "cert", "raw", None)
+        assert _NamedListHandler.last_enroll_csr == csr
+
+    def test_006_handler_owning_list_is_not_checked_twice(self, certificate) -> None:
+        certificate.config_dic = self._config()
+        csr = _build_csr_b64(
+            cn="www.attacker.example", dns_sans=["www.attacker.example"]
+        )
+        error, cert, raw, poll = self._enroll(
+            certificate, csr, _OwnListHandler, self.SECTION, "corp-est"
+        )
+        assert (error, cert, raw, poll) == (None, "cert", "raw", None)
+        assert _OwnListHandler.last_enroll_csr == csr
+
+    def test_007_classical_section_is_left_to_order(self, certificate) -> None:
+        certificate.config_dic = self._config(section="CAhandler")
+        csr = _build_csr_b64(
+            cn="www.attacker.example", dns_sans=["www.attacker.example"]
+        )
+        error, cert, raw, poll = self._enroll(
+            certificate, csr, _NamedListHandler, "CAhandler", "default"
+        )
+        assert (error, cert, raw, poll) == (None, "cert", "raw", None)
+        assert _NamedListHandler.last_enroll_csr == csr
+
+    def test_008_shortname_from_fqdn_is_honored(self, certificate) -> None:
+        certificate.config_dic = self._config(
+            extra={"Order": {"allow_shortname_from_fqdn": "True"}}
+        )
+        csr = _build_csr_b64(cn="host", dns_sans=["host", "host.corp.example"])
+        error, cert, raw, poll = self._enroll(
+            certificate, csr, _NamedListHandler, self.SECTION, "corp-est"
+        )
+        assert (error, cert, raw, poll) == (None, "cert", "raw", None)
+        assert _NamedListHandler.last_enroll_csr == csr
+
+    def test_009_ipv6_san_with_allowed_dns_is_enrolled(self, certificate) -> None:
+        certificate.config_dic = self._config()
+        csr = _build_csr_b64(
+            cn="host.corp.example",
+            dns_sans=["host.corp.example"],
+            extra_sans=[x509.IPAddress(ipaddress.IPv6Address("2001:db8::1"))],
+        )
+        error, cert, raw, poll = self._enroll(
+            certificate, csr, _NamedListHandler, self.SECTION, "corp-est"
+        )
+        assert (error, cert, raw, poll) == (None, "cert", "raw", None)
+        assert _NamedListHandler.last_enroll_csr == csr
+
+    def test_010_ipv4_san_with_allowed_dns_is_enrolled(self, certificate) -> None:
+        certificate.config_dic = self._config()
+        csr = _build_csr_b64(
+            cn="host.corp.example",
+            dns_sans=["host.corp.example"],
+            extra_sans=[x509.IPAddress(ipaddress.IPv4Address("192.0.2.10"))],
+        )
+        error, cert, raw, poll = self._enroll(
+            certificate, csr, _NamedListHandler, self.SECTION, "corp-est"
+        )
+        assert (error, cert, raw, poll) == (None, "cert", "raw", None)
+        assert _NamedListHandler.last_enroll_csr == csr
+
+    def test_011_mock_factory_still_enrolls(self, certificate) -> None:
+        certificate.config_dic = self._config()
+        handler_factory = MagicMock()
+        handler_factory.return_value.__enter__.return_value.enroll.return_value = (
+            None,
+            "cert",
+            "raw",
+            None,
+        )
+        handler_factory.return_value.__exit__.return_value = False
+        csr = _build_csr_b64(
+            cn="www.attacker.example", dns_sans=["www.attacker.example"]
+        )
+        error, cert, raw, poll = certificate._enroll_via_cahandler(
+            handler_factory, "testhandler", csr, "order1"
+        )
+        assert (error, cert, raw, poll) == (None, "cert", "raw", None)
+        enroll = handler_factory.return_value.__enter__.return_value.enroll
+        enroll.assert_called_once_with(csr)
+
+    def test_012_missing_config_dic_loads_config(self, certificate) -> None:
+        certificate.config_dic = None
+        csr = _build_csr_b64(
+            cn="www.attacker.example", dns_sans=["www.attacker.example"]
+        )
+        with patch(
+            "acme2certifier.acme_srv.certificate.load_config",
+            return_value=self._config(),
+        ):
+            error, cert, raw, poll = self._enroll(
+                certificate, csr, _NamedListHandler, self.SECTION, "corp-est"
+            )
+        assert error == "Either CN or SANs are not allowed by configuration"
+        assert (cert, raw, poll) == (None, None, None)
+        assert _NamedListHandler.last_enroll_csr is None
+
+    def test_013_shortname_denylist_parse_error_is_ignored(self, certificate) -> None:
+        certificate.config_dic = self._config(
+            extra={
+                "Order": {
+                    "allow_shortname_from_fqdn": "True",
+                    "shortname_denylist": "not-json",
+                }
+            }
+        )
+        csr = _build_csr_b64(cn="host", dns_sans=["host", "host.corp.example"])
+        error, cert, raw, poll = self._enroll(
+            certificate, csr, _NamedListHandler, self.SECTION, "corp-est"
+        )
+        assert (error, cert, raw, poll) == (None, "cert", "raw", None)
+        assert _NamedListHandler.last_enroll_csr == csr
+
+    def test_014_ip_cn_is_left_to_allowed_iplist(self, certificate) -> None:
+        certificate.config_dic = self._config()
+        csr = _build_csr_b64(
+            cn="192.0.2.10",
+            dns_sans=["host.corp.example"],
+            extra_sans=[x509.IPAddress(ipaddress.IPv4Address("192.0.2.10"))],
+        )
+        error, cert, raw, poll = self._enroll(
+            certificate, csr, _NamedListHandler, self.SECTION, "corp-est"
+        )
+        assert (error, cert, raw, poll) == (None, "cert", "raw", None)
+        assert _NamedListHandler.last_enroll_csr == csr
+
+
+class TestEmailIdentifierHostChallenges:
+    """A mail address must not be offered or pass host challenges."""
+
+    @staticmethod
+    def _offered_challenge_types(id_type: str, id_value: str) -> List[str]:
+        from acme2certifier.acme_srv.challenge_business_logic import (
+            ChallengeFactory,
+            ChallengeService,
+        )
+
+        logger = logging.getLogger("test_hardening_email_fallback")
+        repository = MagicMock()
+        repository.find_challenges_by_authorization.return_value = []
+        repository.create_challenge.return_value = "chal1"
+        factory = ChallengeFactory(
+            repository,
+            logger,
+            "http://srv",
+            "/acme/chall/",
+            dns_persist_01_support=True,
+        )
+        service = ChallengeService(repository, MagicMock(), factory, logger)
+        # the state Challenge._load_configuration() ends up in when
+        # [Order] email_identifier_support is on and [DEFAULT] email_address is unset
+        config = Mock(
+            email_identifier_support=False,
+            email_address=None,
+            tnauthlist_support=False,
+            sectigo_sim=False,
+        )
+        challenges = service.get_challenge_set_for_authorization(
+            "authz1", "token", id_type, id_value, config
+        )
+        return [challenge["type"] for challenge in challenges]
+
+    @pytest.mark.parametrize("id_type", ["email", "dns"])
+    def test_001_mail_address_gets_no_standard_challenge(self, id_type: str) -> None:
+        assert self._offered_challenge_types(id_type, "ceo@mail.example.com") == []
+
+    def test_002_dns_name_keeps_standard_challenges(self) -> None:
+        assert self._offered_challenge_types("dns", "mail.example.com") == [
+            "http-01",
+            "dns-01",
+            "tls-alpn-01",
+            "dns-persist-01",
+        ]
+
+    def test_003_dns_01_validator_rejects_email_authorization(self) -> None:
+        from acme2certifier.acme_srv.challenge_validators.dns_validator import (
+            DnsChallengeValidator,
+        )
+
+        context = ChallengeContext(
+            challenge_name="chal1",
+            token="token",
+            jwk_thumbprint="thumbprint",
+            authorization_type="email",
+            authorization_value="ceo@mail.example.com",
+        )
+        validator = DnsChallengeValidator(
+            logging.getLogger("test_hardening_email_fallback")
+        )
+        with patch("acme2certifier.acme_srv.helper.txt_get") as mock_txt_get:
+            result = validator.perform_validation(context)
+        mock_txt_get.assert_not_called()
+        assert result.success is False
+        assert result.invalid is True
+
+    def test_004_dns_01_validator_rejects_rewritten_mailbox(self) -> None:
+        from acme2certifier.acme_srv.challenge_validators.dns_validator import (
+            DnsChallengeValidator,
+        )
+
+        context = ChallengeContext(
+            challenge_name="chal1",
+            token="token",
+            jwk_thumbprint="thumbprint",
+            authorization_type="dns",
+            authorization_value="ceo@mail.example.com",
+        )
+        validator = DnsChallengeValidator(
+            logging.getLogger("test_hardening_email_fallback")
+        )
+        with patch("acme2certifier.acme_srv.helper.txt_get") as mock_txt_get:
+            result = validator.perform_validation(context)
+        mock_txt_get.assert_not_called()
+        assert result.success is False
+        assert result.invalid is True
+
+    def test_005_http_01_validator_rejects_rewritten_mailbox(self) -> None:
+        from acme2certifier.acme_srv.challenge_validators.http_validator import (
+            HttpChallengeValidator,
+        )
+
+        context = ChallengeContext(
+            challenge_name="chal1",
+            token="token",
+            jwk_thumbprint="thumbprint",
+            authorization_type="dns",
+            authorization_value="ceo@mail.example.com",
+        )
+        validator = HttpChallengeValidator(
+            logging.getLogger("test_hardening_email_fallback")
+        )
+        with patch("acme2certifier.acme_srv.helper.fqdn_resolve") as mock_resolve:
+            result = validator.perform_validation(context)
+        mock_resolve.assert_not_called()
+        assert result.success is False
+        assert result.invalid is True
+
+    def test_006_ip_identifier_with_at_does_not_get_email_reply(self) -> None:
+        from acme2certifier.acme_srv.challenge_business_logic import (
+            ChallengeFactory,
+            ChallengeService,
+        )
+
+        logger = logging.getLogger("test_hardening_email_fallback")
+        repository = MagicMock()
+        repository.find_challenges_by_authorization.return_value = []
+        repository.create_challenge.return_value = "chal1"
+        factory = ChallengeFactory(
+            repository,
+            logger,
+            "http://srv",
+            "/acme/chall/",
+            email_address="ca@example.com",
+        )
+        factory.create_email_reply_challenge = MagicMock(
+            return_value={"type": "email-reply-00", "status": "pending"}
+        )
+        service = ChallengeService(repository, MagicMock(), factory, logger)
+        config = Mock(
+            email_identifier_support=True,
+            email_identifier_rewrite=False,
+            email_address="ca@example.com",
+            tnauthlist_support=True,
+            sectigo_sim=False,
+        )
+        offered = service.get_challenge_set_for_authorization(
+            "authz1",
+            "token",
+            "ip",
+            "::1%<alice@corp.example>",
+            config,
+        )
+        factory.create_email_reply_challenge.assert_not_called()
+        assert [challenge["type"] for challenge in offered] == []
+
+    def test_007_tnauthlist_with_at_gets_tkauth_not_email_reply(self) -> None:
+        from acme2certifier.acme_srv.challenge_business_logic import (
+            ChallengeFactory,
+            ChallengeService,
+        )
+
+        logger = logging.getLogger("test_hardening_email_fallback")
+        repository = MagicMock()
+        repository.find_challenges_by_authorization.return_value = []
+        repository.create_challenge.return_value = "chal1"
+        factory = ChallengeFactory(
+            repository,
+            logger,
+            "http://srv",
+            "/acme/chall/",
+            email_address="ca@example.com",
+        )
+        factory.create_email_reply_challenge = MagicMock()
+        service = ChallengeService(repository, MagicMock(), factory, logger)
+        config = Mock(
+            email_identifier_support=True,
+            email_identifier_rewrite=False,
+            email_address="ca@example.com",
+            tnauthlist_support=True,
+            sectigo_sim=False,
+        )
+        offered = service.get_challenge_set_for_authorization(
+            "authz1",
+            "token",
+            "TNAuthList",
+            "mallory@evil.test",
+            config,
+        )
+        factory.create_email_reply_challenge.assert_not_called()
+        assert [challenge["type"] for challenge in offered] == ["tkauth-01"]
+
+
+class TestDomainListTrailingRootDot:
+    """Domain lists treat host.foo.bar. (trailing DNS root dot) as host.foo.bar."""
+
+    @pytest.fixture
+    def cahandler(self):
+        from acme2certifier.cahandlers.openssl_ca_handler import CAhandler
+
+        return CAhandler(False, logging.getLogger("test_a2c"))
+
+    @pytest.mark.parametrize("name", ["vault.secret.foo.bar", "host.foo.bar"])
+    def test_001_blocked_domainlist_not_evaded(self, cahandler, name) -> None:
+        cahandler.blocked_domainlist = ["*.secret.foo.bar", "host\\.foo\\.bar$"]
+        for csr_name in (name, f"{name}."):
+            csr = _build_csr_b64(cn=csr_name, dns_sans=[csr_name])
+            assert cahandler._csr_check(csr)[0] is False
+            csr = _build_csr_b64(dns_sans=["www.foo.bar", csr_name])
+            assert cahandler._csr_check(csr)[0] is False
+
+    def test_002_unblocked_name_still_allowed(self, cahandler) -> None:
+        cahandler.blocked_domainlist = ["*.secret.foo.bar", "host\\.foo\\.bar$"]
+        for csr_name in ("www.foo.bar", "www.foo.bar."):
+            csr = _build_csr_b64(cn=csr_name, dns_sans=[csr_name])
+            assert cahandler._csr_check(csr)[0] is True
+
+    def test_003_allowed_domainlist_same_result_with_root_dot(self, cahandler) -> None:
+        cahandler.allowed_domainlist = ["*.foo.bar", "host\\.bar\\.local$"]
+        for csr_name in ("www.foo.bar.", "host.bar.local."):
+            csr = _build_csr_b64(cn=csr_name, dns_sans=[csr_name])
+            assert cahandler._csr_check(csr)[0] is True
+        for csr_name in ("foo.bar.", "www.bar.local.", "www.foo.bar.evil.example."):
+            csr = _build_csr_b64(cn=csr_name, dns_sans=[csr_name])
+            assert cahandler._csr_check(csr)[0] is False
+
+
+class TestOpensslBlocklistWildcard:
+    """openssl blocked_domainlist must also stop a wildcard covering a blocked host."""
+
+    @pytest.fixture
+    def cahandler(self):
+        from acme2certifier.cahandlers.openssl_ca_handler import CAhandler
+
+        handler = CAhandler(False, logging.getLogger("test_a2c"))
+        handler.allowed_domainlist = ["*.foo.bar", "*.bar.local"]
+        handler.blocked_domainlist = [
+            "*.google.com.foo.bar",
+            r"host\.foo\.bar$",
+            r"www\.foo\.bar$",
+        ]
+        yield handler
+
+    def test_001_blocked_host_rejected(self, cahandler) -> None:
+        csr = _build_csr_b64(dns_sans=["www.foo.bar"])
+        assert cahandler._csr_check(csr)[0] is False
+
+    def test_002_wildcard_covering_blocked_host_rejected(self, cahandler) -> None:
+        csr = _build_csr_b64(dns_sans=["*.foo.bar"])
+        assert cahandler._csr_check(csr)[0] is False
+        csr = _build_csr_b64(cn="*.foo.bar", dns_sans=["app.foo.bar"])
+        assert cahandler._csr_check(csr)[0] is False
+
+    def test_003_wildcard_without_blocked_host_allowed(self, cahandler) -> None:
+        csr = _build_csr_b64(dns_sans=["app.foo.bar", "*.bar.local", "*.sub.foo.bar"])
+        assert cahandler._csr_check(csr)[0] is True
+
+    def test_004_wildcard_rejected_for_unlistable_regex(self, cahandler) -> None:
+        cahandler.blocked_domainlist = [r"(host|www)\.foo\.bar$"]
+        csr = _build_csr_b64(dns_sans=["*.foo.bar"])
+        assert cahandler._csr_check(csr)[0] is False
+        csr = _build_csr_b64(dns_sans=["app.foo.bar"])
+        assert cahandler._csr_check(csr)[0] is True
+
+

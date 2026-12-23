@@ -2,7 +2,7 @@ name: "ejbca_prep"
 description: "ejbca_prep"
 inputs:
   RUNNER_IP:
-    description: "Runner IP (host /etc/hosts for prep curls via published :443)"
+    description: "Runner IP (kept for workflow callers; prep uses Docker DNS ejbca:8443)"
     required: true
   WORKING_DIR:
     description: "Working directory"
@@ -28,13 +28,11 @@ runs:
     run: |
       mkdir -p data/acme_ca
       sudo chmod -R 777 data/acme_ca
-      sudo sh -c "grep -qE '(^|[[:space:]])ejbca($|[[:space:]])' /etc/hosts || echo '$EJBCA_IP ejbca' >> /etc/hosts"
       if ! docker network inspect "$NAME_SPACE" >/dev/null 2>&1; then
         echo "create docker network $NAME_SPACE"
         docker network create "$NAME_SPACE"
       fi
     env:
-      EJBCA_IP: ${{ inputs.RUNNER_IP }}
       NAME_SPACE: ${{ inputs.NAME_SPACE }}
     shell: bash
 
@@ -45,7 +43,7 @@ runs:
 
   - name: "Instanciate ejbca server"
     run: |
-      docker run -id --rm --network "$NAME_SPACE" -p 80:8080 -p 443:8443 \
+      docker run -id --rm --network "$NAME_SPACE" \
         -e TLS_SETUP_ENABLED=true \
         -v "$(pwd)/examples/ejbca:/tmp/data" \
         -v "$WORKING_DIR/data:/tmp/store" \
@@ -118,11 +116,28 @@ runs:
       SAEC: ${{ env.SAEC }}
     shell: bash
 
+  - name: "Pull curl image"
+    uses: ./.github/actions/docker_pull
+    with:
+      IMAGE: curlimages/curl
+
   - name: "Test superadmin  certificate and key"
     working-directory: ${{ inputs.WORKING_DIR }}
     run: |
-      curl https://127.0.0.1/ejbca/ejbca-rest-api/v1/certificate/status --cert-type P12 --cert data/acme_ca/superadmin.p12:$SAEC --insecure
-      curl https://ejbca/ejbca/ejbca-rest-api/v1/certificate/status --cert-type P12 --cert data/acme_ca/superadmin.p12:$SAEC --cacert data/acme_ca/ca_bundle.pem
+      sudo chmod a+r data/acme_ca/superadmin.p12 data/acme_ca/ca_bundle.pem
+      docker run --rm --network "$NAME_SPACE" \
+        -v "$WORKING_DIR/data:/data:ro" \
+        curlimages/curl \
+        https://ejbca:8443/ejbca/ejbca-rest-api/v1/certificate/status \
+        --cert-type P12 --cert /data/acme_ca/superadmin.p12:"$SAEC" --insecure
+      docker run --rm --network "$NAME_SPACE" \
+        -v "$WORKING_DIR/data:/data:ro" \
+        curlimages/curl \
+        https://ejbca:8443/ejbca/ejbca-rest-api/v1/certificate/status \
+        --cert-type P12 --cert /data/acme_ca/superadmin.p12:"$SAEC" \
+        --cacert /data/acme_ca/ca_bundle.pem
     env:
       SAEC: ${{ env.SAEC }}
+      NAME_SPACE: ${{ inputs.NAME_SPACE }}
+      WORKING_DIR: ${{ inputs.WORKING_DIR }}
     shell: bash

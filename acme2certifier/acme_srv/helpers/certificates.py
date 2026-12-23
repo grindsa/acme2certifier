@@ -385,6 +385,37 @@ def cert_extensions_get(logger: logging.Logger, certificate: str, recode: bool =
     return extension_list
 
 
+# id-pe-TNAuthList (RFC 8226)
+_CERT_TNAUTHLIST_EXTENSION_OID = x509.ObjectIdentifier("1.3.6.1.5.5.7.1.26")
+
+
+def cert_tnauthlist_extension_get(
+    logger: logging.Logger, certificate: str, recode: bool = True
+) -> Optional[str]:
+    """Base64 value of the TNAuthList extension, or None if the certificate has none.
+
+    Matching a TNAuthList identifier against every extension would let a SAN
+    or keyUsage blob stand in for the telephone-number authorization list.
+    Raises when the certificate cannot be parsed.
+    """
+    logger.debug("Helper.cert_tnauthlist_extension_get()")
+
+    cert = cert_load(logger, certificate, recode=recode)
+    try:
+        extension = cert.extensions.get_extension_for_oid(
+            _CERT_TNAUTHLIST_EXTENSION_OID
+        )
+    except x509.ExtensionNotFound:
+        logger.debug("Helper.cert_tnauthlist_extension_get() ended with: None")
+        return None
+
+    value = convert_byte_to_string(
+        base64.b64encode(extension.value.public_bytes())
+    )
+    logger.debug("Helper.cert_tnauthlist_extension_get() ended with: %s", value)
+    return value
+
+
 def cert_acme_tls_alpn_extension_ok(
     logger: logging.Logger,
     certificate: str,
@@ -578,6 +609,13 @@ def cert_chain_skip(
     return None, result
 
 
+def _rsa_signature_padding(cert: x509.Certificate):
+    """Padding of the RSA signature on *cert* (PKCS1v15 unless RSASSA-PSS)."""
+    if cert.signature_algorithm_oid == x509.SignatureAlgorithmOID.RSASSA_PSS:
+        return cert.signature_algorithm_parameters
+    return padding.PKCS1v15()
+
+
 def _cert_certifies(issuer: x509.Certificate, subject: x509.Certificate) -> bool:
     """Return True when *issuer* signed *subject* (RFC 8555 chain link)."""
     if subject.issuer != issuer.subject:
@@ -591,7 +629,7 @@ def _cert_certifies(issuer: x509.Certificate, subject: x509.Certificate) -> bool
             public_key.verify(
                 subject.signature,
                 subject.tbs_certificate_bytes,
-                padding.PKCS1v15(),
+                _rsa_signature_padding(subject),
                 hash_alg,
             )
             return True
@@ -619,6 +657,56 @@ def _cert_certifies(issuer: x509.Certificate, subject: x509.Certificate) -> bool
     except Exception:
         return False
     return False
+
+
+def cert_issued_by(
+    logger: logging.Logger, certificate: str, ca_cert: x509.Certificate
+) -> bool:
+    """Return True when *ca_cert* issued *certificate* (DN match and signature)."""
+    logger.debug("Helper.cert_issued_by()")
+    try:
+        result = _cert_certifies(ca_cert, cert_load(logger, certificate, recode=True))
+    except Exception as err:
+        logger.error("Error while checking the issuer of the certificate: %s", err)
+        result = False
+    logger.debug("Helper.cert_issued_by() ended with: %s", result)
+    return result
+
+
+def _cert_der_bytes(logger: logging.Logger, certificate: str) -> Optional[bytes]:
+    """Return DER bytes for a PEM, base64, or base64url certificate."""
+    if not certificate:
+        return None
+    text = (
+        certificate
+        if isinstance(certificate, str)
+        else convert_byte_to_string(certificate)
+    )
+    try:
+        if "BEGIN CERTIFICATE" in text:
+            return cert_load(logger, text, recode=False).public_bytes(
+                serialization.Encoding.DER
+            )
+        return cert_load(logger, text, recode=True).public_bytes(
+            serialization.Encoding.DER
+        )
+    except Exception:
+        try:
+            return cert_pem2der(text)
+        except Exception:
+            return None
+
+
+def cert_raw_equal(
+    logger: logging.Logger, submitted: str, held: Optional[str]
+) -> bool:
+    """Return True when *submitted* and *held* are the same certificate."""
+    logger.debug("Helper.cert_raw_equal()")
+    submitted_der = _cert_der_bytes(logger, submitted)
+    held_der = _cert_der_bytes(logger, held) if held else None
+    result = bool(submitted_der and held_der and submitted_der == held_der)
+    logger.debug("Helper.cert_raw_equal() ended with: %s", result)
+    return result
 
 
 def _certs_from_pems(

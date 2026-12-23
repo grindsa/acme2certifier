@@ -346,7 +346,7 @@ def test_125_helper_dns_server_list_load(mock_load_config: MagicMock) -> None:
     "acme2certifier.acme_srv.helpers.network.load_config",
     return_value=configparser.ConfigParser(),
 )
-def test_152_helper_get_url(_mock_load_config: MagicMock) -> None:
+def test_126_helper_get_url(_mock_load_config: MagicMock) -> None:
     """get_url with xforwarded https"""
     data_dic = {
         "HTTP_X_FORWARDED_PROTO": "https",
@@ -361,7 +361,7 @@ def test_152_helper_get_url(_mock_load_config: MagicMock) -> None:
     "acme2certifier.acme_srv.helpers.network.load_config",
     return_value=configparser.ConfigParser(),
 )
-def test_153_helper_get_url(_mock_load_config: MagicMock) -> None:
+def test_127_helper_get_url(_mock_load_config: MagicMock) -> None:
     """get_url with xforwarded http"""
     data_dic = {
         "HTTP_X_FORWARDED_PROTO": "http",
@@ -373,7 +373,7 @@ def test_153_helper_get_url(_mock_load_config: MagicMock) -> None:
 
 
 @patch("acme2certifier.acme_srv.helpers.network.load_config")
-def test_154_helper_get_url_server_name_override(mock_load_cfg: MagicMock) -> None:
+def test_128_helper_get_url_server_name_override(mock_load_cfg: MagicMock) -> None:
     """get_url uses configured DEFAULT.server_name instead of Host header"""
     cfg = configparser.ConfigParser()
     cfg["DEFAULT"] = {"server_name": "acme.example.com"}
@@ -388,7 +388,7 @@ def test_154_helper_get_url_server_name_override(mock_load_cfg: MagicMock) -> No
     assert "https://acme.example.com/acme/directory" == get_url(data_dic, True)
 
 
-def test_155_server_name_configuration_fallback_warning(
+def test_129_server_name_configuration_fallback_warning(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """startup warning when DEFAULT.server_name is not configured"""
@@ -399,7 +399,7 @@ def test_155_server_name_configuration_fallback_warning(
     assert any(("No [DEFAULT] server_name configured" in line for line in lcm.output))
 
 
-def test_156_server_name_caa_mismatch_warning(
+def test_130_server_name_caa_mismatch_warning(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """startup warning when server_name is not part of caaidentities"""
@@ -413,7 +413,7 @@ def test_156_server_name_caa_mismatch_warning(
     )
 
 
-def test_157_server_name_caa_match_no_warning(
+def test_131_server_name_caa_match_no_warning(
     logger: logging.Logger, capture_no_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """no warning when server_name matches caaidentities"""
@@ -425,7 +425,7 @@ def test_157_server_name_caa_match_no_warning(
 
 
 @patch("dns.resolver.Resolver")
-def test_168_helper_fqdn_resolve(
+def test_132_helper_fqdn_resolve(
     mock_resolve: MagicMock, logger: logging.Logger
 ) -> None:
     """successful dns-query for short hostname with custom nameserver"""
@@ -434,7 +434,7 @@ def test_168_helper_fqdn_resolve(
 
 
 @patch("dns.resolver.Resolver")
-def test_169_helper_fqdn_resolve(
+def test_133_helper_fqdn_resolve(
     mock_resolve: MagicMock, logger: logging.Logger
 ) -> None:
     """successful dns-query returning covering github"""
@@ -445,7 +445,7 @@ def test_169_helper_fqdn_resolve(
 
 
 @patch("dns.resolver.Resolver")
-def test_170_helper_fqdn_resolve(
+def test_134_helper_fqdn_resolve(
     mock_resolve: MagicMock, logger: logging.Logger
 ) -> None:
     """successful dns-query for short hostname returning a single entry"""
@@ -454,7 +454,7 @@ def test_170_helper_fqdn_resolve(
 
 
 @patch("dns.resolver.Resolver")
-def test_171_helper_fqdn_resolve(
+def test_135_helper_fqdn_resolve(
     mock_resolve: MagicMock, logger: logging.Logger
 ) -> None:
     """successful dns-query returning two entries but catch singles"""
@@ -465,7 +465,7 @@ def test_171_helper_fqdn_resolve(
 
 
 @patch("dns.resolver.Resolver")
-def test_172_helper_fqdn_resolve(
+def test_136_helper_fqdn_resolve(
     mock_resolve: MagicMock, logger: logging.Logger
 ) -> None:
     """successful dns-query returning only ipv6 and catchsingle"""
@@ -476,7 +476,7 @@ def test_172_helper_fqdn_resolve(
 
 
 @patch("dns.resolver.Resolver")
-def test_173_helper_fqdn_resolve(
+def test_137_helper_fqdn_resolve(
     mock_resolve: MagicMock, logger: logging.Logger
 ) -> None:
     """successful dns-query returning list and catch_all"""
@@ -487,7 +487,7 @@ def test_173_helper_fqdn_resolve(
 
 
 @patch("dns.resolver.Resolver")
-def test_174_helper_fqdn_resolve(
+def test_138_helper_fqdn_resolve(
     mock_resolve: MagicMock, logger: logging.Logger
 ) -> None:
     """successful dns-query returning covering list but no v4 and catch_all"""
@@ -498,7 +498,7 @@ def test_174_helper_fqdn_resolve(
 
 
 @patch("dns.resolver.Resolver")
-def test_175_helper_fqdn_resolve(
+def test_139_helper_fqdn_resolve(
     mock_resolve: MagicMock, logger: logging.Logger
 ) -> None:
     """successful dns-query returning list v6 only and catch_all"""
@@ -509,7 +509,7 @@ def test_175_helper_fqdn_resolve(
 
 
 @patch("dns.resolver.Resolver")
-def test_176_helper_fqdn_resolve(
+def test_140_helper_fqdn_resolve(
     mock_resolve: MagicMock, logger: logging.Logger
 ) -> None:
     """successful dns-query returning covering list but no v4 and catch_all"""
@@ -520,7 +520,7 @@ def test_176_helper_fqdn_resolve(
 
 
 @patch("dns.resolver.Resolver")
-def test_177_helper_fqdn_resolve(
+def test_141_helper_fqdn_resolve(
     mock_resolve: MagicMock, logger: logging.Logger
 ) -> None:
     """successful dns-query returning list v6 only and catch_all"""
@@ -531,7 +531,7 @@ def test_177_helper_fqdn_resolve(
 
 
 @patch("dns.resolver.Resolver")
-def test_178_helper_fqdn_resolve(
+def test_142_helper_fqdn_resolve(
     mock_resolve: MagicMock, logger: logging.Logger
 ) -> None:
     """successful dns-query returning covering list but no v4 and catch_all"""
@@ -544,7 +544,7 @@ def test_178_helper_fqdn_resolve(
 
 
 @patch("dns.resolver.Resolver")
-def test_179_helper_fqdn_resolve(
+def test_143_helper_fqdn_resolve(
     mock_resolve: MagicMock, logger: logging.Logger
 ) -> None:
     """successful dns-query returning list v6 only and catch_all"""
@@ -557,7 +557,7 @@ def test_179_helper_fqdn_resolve(
 
 
 @patch("dns.resolver.Resolver")
-def test_180_helper_fqdn_resolve(
+def test_144_helper_fqdn_resolve(
     mock_resolve: MagicMock, logger: logging.Logger
 ) -> None:
     """successful dns-query returning covering list but no v4 and catch_all"""
@@ -571,7 +571,7 @@ def test_180_helper_fqdn_resolve(
 
 
 @patch("dns.resolver.Resolver")
-def test_181_helper_fqdn_resolve(
+def test_145_helper_fqdn_resolve(
     mock_resolve: MagicMock, logger: logging.Logger
 ) -> None:
     """successful dns-query returning one value"""
@@ -580,7 +580,7 @@ def test_181_helper_fqdn_resolve(
 
 
 @patch("dns.resolver.Resolver")
-def test_182_helper_fqdn_resolve(
+def test_146_helper_fqdn_resolve(
     mock_resolve: MagicMock, logger: logging.Logger
 ) -> None:
     """successful dns-query returning two values"""
@@ -589,7 +589,7 @@ def test_182_helper_fqdn_resolve(
 
 
 @patch("dns.resolver.Resolver")
-def test_183_helper_fqdn_resolve(
+def test_147_helper_fqdn_resolve(
     mock_resolve: MagicMock, logger: logging.Logger
 ) -> None:
     """catch NXDOMAIN"""
@@ -604,7 +604,7 @@ def test_183_helper_fqdn_resolve(
 
 
 @patch("dns.resolver.Resolver")
-def test_184_helper_fqdn_resolve(
+def test_148_helper_fqdn_resolve(
     mock_resolve: MagicMock, logger: logging.Logger
 ) -> None:
     """catch NoAnswer"""
@@ -616,19 +616,19 @@ def test_184_helper_fqdn_resolve(
 
 
 @patch("dns.resolver.Resolver")
-def test_185_helper_fqdn_resolve(
+def test_149_helper_fqdn_resolve(
     mock_resolve: MagicMock, logger: logging.Logger
 ) -> None:
     """catch other dns related execption"""
     mock_resolve.return_value.resolve.side_effect = Mock(
         side_effect=dns.resolver.NoNameservers
     )
-    err_msg = "A: DNS resolution error: All nameservers failed to answer the query.; AAAA: DNS resolution error: All nameservers failed to answer the query."
+    err_msg = "A: DNS resolution error: NoNameservers; AAAA: DNS resolution error: NoNameservers"
     assert (None, True, err_msg) == fqdn_resolve(logger, "foo.bar.local")
 
 
 @patch("dns.resolver.Resolver")
-def test_186_helper_fqdn_resolve(
+def test_150_helper_fqdn_resolve(
     mock_resolve: MagicMock, logger: logging.Logger
 ) -> None:
     """catch other execption"""
@@ -636,12 +636,12 @@ def test_186_helper_fqdn_resolve(
     assert (
         None,
         True,
-        "A: DNS resolution error: foo; AAAA: DNS resolution error: foo",
+        "A: DNS resolution error: Exception; AAAA: DNS resolution error: Exception",
     ) == fqdn_resolve(logger, "foo.bar.local")
 
 
 @patch("dns.resolver.Resolver")
-def test_187_helper_fqdn_resolve(
+def test_151_helper_fqdn_resolve(
     mock_resolve: MagicMock, logger: logging.Logger
 ) -> None:
     """catch NXDOMAIN on v4 and fine in v6"""
@@ -653,7 +653,7 @@ def test_187_helper_fqdn_resolve(
 
 
 @patch("dns.resolver.Resolver")
-def test_188_helper_fqdn_resolve(
+def test_152_helper_fqdn_resolve(
     mock_resolve: MagicMock, logger: logging.Logger
 ) -> None:
     """catch NoAnswer on v4 and fine in v6"""
@@ -665,7 +665,7 @@ def test_188_helper_fqdn_resolve(
 
 
 @patch("dns.resolver.Resolver")
-def test_189_helper_fqdn_resolve(
+def test_153_helper_fqdn_resolve(
     mock_resolve: MagicMock, logger: logging.Logger
 ) -> None:
     """catch other dns related execption on v4 and fine in v6"""
@@ -674,7 +674,7 @@ def test_189_helper_fqdn_resolve(
 
 
 @patch("dns.resolver.Resolver")
-def test_190_helper_fqdn_resolve(
+def test_154_helper_fqdn_resolve(
     mock_resolve: MagicMock, logger: logging.Logger
 ) -> None:
     """catch other execption when resolving v4 but fine in v6"""
@@ -683,7 +683,7 @@ def test_190_helper_fqdn_resolve(
 
 
 @patch("socket.AF_INET")
-def test_253_allowed_gai_family(mock_sock: MagicMock) -> None:
+def test_155_allowed_gai_family(mock_sock: MagicMock) -> None:
     """test allowed_gai_family"""
     assert allowed_gai_family()
 
@@ -692,7 +692,7 @@ def test_253_allowed_gai_family(mock_sock: MagicMock) -> None:
 @patch("ssl.DER_cert_to_PEM_cert")
 @patch("ssl.SSLContext.wrap_socket")
 @patch("socks.socksocket")
-def test_255_servercert_get(
+def test_156_servercert_get(
     mock_sock: MagicMock,
     mock_context: MagicMock,
     mock_cert: MagicMock,
@@ -715,7 +715,7 @@ def test_255_servercert_get(
 @patch("ssl.SSLContext.wrap_socket")
 @patch("socket.socket")
 @patch("socks.socksocket")
-def test_256_servercert_get(
+def test_157_servercert_get(
     mock_sock: MagicMock,
     mock_ssock: MagicMock,
     mock_context: MagicMock,
@@ -740,7 +740,7 @@ def test_256_servercert_get(
 @patch("ssl.SSLContext.wrap_socket")
 @patch("socket.socket")
 @patch("socks.socksocket")
-def test_257_servercert_get(
+def test_158_servercert_get(
     mock_sock: MagicMock,
     mock_ssock: MagicMock,
     mock_context: MagicMock,
@@ -761,7 +761,7 @@ def test_257_servercert_get(
 @patch("ssl.DER_cert_to_PEM_cert")
 @patch("ssl.SSLContext.wrap_socket")
 @patch("socks.socksocket")
-def test_258_servercert_get(
+def test_159_servercert_get(
     mock_sock: MagicMock,
     mock_context: MagicMock,
     mock_cert: MagicMock,
@@ -786,7 +786,7 @@ def test_258_servercert_get(
 @patch("ssl.DER_cert_to_PEM_cert")
 @patch("ssl.SSLContext.wrap_socket")
 @patch("socks.socksocket")
-def test_259_servercert_get(
+def test_160_servercert_get(
     mock_sock: MagicMock,
     mock_context: MagicMock,
     mock_cert: MagicMock,
@@ -812,7 +812,7 @@ def test_259_servercert_get(
 
 @patch("dns.resolver.Resolver")
 @patch("dns.resolver.resolve")
-def test_260_txt_get(
+def test_161_txt_get(
     mock_resolve: MagicMock, mock_res: MagicMock, logger: logging.Logger
 ) -> None:
     """successful dns-query returning one txt record"""
@@ -824,7 +824,7 @@ def test_260_txt_get(
 
 
 @patch("dns.resolver.resolve")
-def test_261_txt_get(mock_resolve: MagicMock, logger: logging.Logger) -> None:
+def test_162_txt_get(mock_resolve: MagicMock, logger: logging.Logger) -> None:
     """successful dns-query returning one txt record"""
     resp_obj = Mock()
     resp_obj.strings = ["foo", "bar"]
@@ -833,7 +833,7 @@ def test_261_txt_get(mock_resolve: MagicMock, logger: logging.Logger) -> None:
 
 
 @patch("dns.resolver.resolve")
-def test_262_txt_get(mock_resolve: MagicMock, logger: logging.Logger) -> None:
+def test_163_txt_get(mock_resolve: MagicMock, logger: logging.Logger) -> None:
     """successful dns-query returning one txt record"""
     resp_obj1 = Mock()
     resp_obj1.strings = ["foo1", "bar1"]
@@ -844,7 +844,7 @@ def test_262_txt_get(mock_resolve: MagicMock, logger: logging.Logger) -> None:
 
 
 @patch("dns.resolver.resolve")
-def test_263_txt_get(
+def test_164_txt_get(
     mock_resolve: MagicMock,
     logger: logging.Logger,
     capture_logs: Callable[..., AbstractContextManager[Any]],
@@ -856,22 +856,22 @@ def test_263_txt_get(
     assert "ERROR:test_a2c:Could not get TXT record: mock_resolve" in lcm.output
 
 
-def test_264_proxystring_convert(logger: logging.Logger) -> None:
+def test_165_proxystring_convert(logger: logging.Logger) -> None:
     """convert proxy_string http"""
     assert (3, "proxy", 8080) == proxystring_convert(logger, "http://proxy:8080")
 
 
-def test_265_proxystring_convert(logger: logging.Logger) -> None:
+def test_166_proxystring_convert(logger: logging.Logger) -> None:
     """convert proxy_string socks4"""
     assert (1, "proxy", 8080) == proxystring_convert(logger, "socks4://proxy:8080")
 
 
-def test_266_proxystring_convert(logger: logging.Logger) -> None:
+def test_167_proxystring_convert(logger: logging.Logger) -> None:
     """convert proxy_string socks5"""
     assert (2, "proxy", 8080) == proxystring_convert(logger, "socks5://proxy:8080")
 
 
-def test_267_proxystring_convert(
+def test_168_proxystring_convert(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """convert proxy_string unknown protocol"""
@@ -880,7 +880,7 @@ def test_267_proxystring_convert(
     assert "ERROR:test_a2c:Unknown proxy protocol: unk" in lcm.output
 
 
-def test_268_proxystring_convert(
+def test_169_proxystring_convert(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """convert proxy_string unknown protocol"""
@@ -890,7 +890,7 @@ def test_268_proxystring_convert(
     assert "ftp" not in "\n".join(lcm.output)
 
 
-def test_269_proxystring_convert(
+def test_170_proxystring_convert(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """convert proxy_string porxy sting without protocol"""
@@ -900,7 +900,7 @@ def test_269_proxystring_convert(
     assert "ERROR:test_a2c:Proxy protocol, address, or port is missing" in lcm.output
 
 
-def test_270_proxystring_convert(
+def test_171_proxystring_convert(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """convert proxy_string porxy sting without port"""
@@ -911,7 +911,7 @@ def test_270_proxystring_convert(
     assert "http://proxy" not in "\n".join(lcm.output)
 
 
-def test_271_proxystring_convert_redacts_userinfo(
+def test_172_proxystring_convert_redacts_userinfo(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """proxy userinfo must not appear in debug or error logs"""
@@ -925,77 +925,77 @@ def test_271_proxystring_convert_redacts_userinfo(
     assert "http://***@proxy.example" in joined
 
 
-def test_272_proxy_check(logger: logging.Logger) -> None:
+def test_173_proxy_check(logger: logging.Logger) -> None:
     """check proxy for empty list"""
     fqdn = "foo.bar.local"
     proxy_list = {}
     assert not proxy_check(logger, fqdn, proxy_list)
 
 
-def test_273_proxy_check(logger: logging.Logger) -> None:
+def test_174_proxy_check(logger: logging.Logger) -> None:
     """check proxy - no match"""
     fqdn = "foo.bar.local"
     proxy_list = {"foo1.bar.local": "proxy_match"}
     assert not proxy_check(logger, fqdn, proxy_list)
 
 
-def test_274_proxy_check(logger: logging.Logger) -> None:
+def test_175_proxy_check(logger: logging.Logger) -> None:
     """check proxy - single entry"""
     fqdn = "foo.bar.local"
     proxy_list = {"foo.bar.local": "proxy_match"}
     assert "proxy_match" == proxy_check(logger, fqdn, proxy_list)
 
 
-def test_275_proxy_check(logger: logging.Logger) -> None:
+def test_176_proxy_check(logger: logging.Logger) -> None:
     """check proxy  - multiple entry"""
     fqdn = "foo.bar.local"
     proxy_list = {"bar.bar.local": "proxy_nomatch", "foo.bar.local": "proxy_match"}
     assert "proxy_match" == proxy_check(logger, fqdn, proxy_list)
 
 
-def test_276_proxy_check(logger: logging.Logger) -> None:
+def test_177_proxy_check(logger: logging.Logger) -> None:
     """check proxy  -  multiple entrie domain match"""
     fqdn = "foo.bar.local"
     proxy_list = {"bar.bar.local": "proxy_nomatch", "bar.local$": "proxy_match"}
     assert "proxy_match" == proxy_check(logger, fqdn, proxy_list)
 
 
-def test_277_proxy_check(logger: logging.Logger) -> None:
+def test_178_proxy_check(logger: logging.Logger) -> None:
     """check proxy for empty list  multiple entrie domain match"""
     fqdn = "foo.bar.local"
     proxy_list = {"bar.local$": "proxy_nomatch", "foo.bar.local$": "proxy_match"}
     assert "proxy_match" == proxy_check(logger, fqdn, proxy_list)
 
 
-def test_278_proxy_check(logger: logging.Logger) -> None:
+def test_179_proxy_check(logger: logging.Logger) -> None:
     """check proxy - multiple entrie domain match"""
     fqdn = "foo.bar.local"
     proxy_list = {"bar.local$": "proxy_match", "foo1.bar.local$": "proxy_nomatch"}
     assert "proxy_match" == proxy_check(logger, fqdn, proxy_list)
 
 
-def test_279_proxy_check(logger: logging.Logger) -> None:
+def test_180_proxy_check(logger: logging.Logger) -> None:
     """check proxy - wildcard"""
     fqdn = "foo.bar.local"
     proxy_list = {"foo1.bar.local$": "proxy_nomatch", "*.bar.local$": "proxy_match"}
     assert "proxy_match" == proxy_check(logger, fqdn, proxy_list)
 
 
-def test_280_proxy_check(logger: logging.Logger) -> None:
+def test_181_proxy_check(logger: logging.Logger) -> None:
     """check proxy - wildcard"""
     fqdn = "foo.bar.local"
     proxy_list = {".local$": "proxy_nomatch", "*.bar.local$": "proxy_match"}
     assert "proxy_match" == proxy_check(logger, fqdn, proxy_list)
 
 
-def test_281_proxy_check(logger: logging.Logger) -> None:
+def test_182_proxy_check(logger: logging.Logger) -> None:
     """check proxy - wildcard"""
     fqdn = "local"
     proxy_list = {"local$": "proxy_match", "*.bar.local$": "proxy_no_match"}
     assert "proxy_match" == proxy_check(logger, fqdn, proxy_list)
 
 
-def test_282_proxy_check(logger: logging.Logger) -> None:
+def test_183_proxy_check(logger: logging.Logger) -> None:
     """check proxy - wildcard"""
     fqdn = "foo.bar.local"
     proxy_list = {
@@ -1006,7 +1006,7 @@ def test_282_proxy_check(logger: logging.Logger) -> None:
     assert "wildcard" == proxy_check(logger, fqdn, proxy_list)
 
 
-def test_290_proxy_check(logger: logging.Logger) -> None:
+def test_184_proxy_check(logger: logging.Logger) -> None:
     """check proxy - wildcard"""
     fqdn = "foo.bar.local"
     proxy_list = {"*.bar.local$": "proxy_match"}
@@ -1014,7 +1014,7 @@ def test_290_proxy_check(logger: logging.Logger) -> None:
 
 
 @patch("acme2certifier.acme_srv.helpers.network.USER_AGENT", "FOOBAR")
-def test_350_v6_adjust(logger: logging.Logger) -> None:
+def test_185_v6_adjust(logger: logging.Logger) -> None:
     """test v6_adjust()"""
     url = "http://www.foo.bar"
     assert (
@@ -1024,7 +1024,7 @@ def test_350_v6_adjust(logger: logging.Logger) -> None:
 
 
 @patch("acme2certifier.acme_srv.helpers.network.USER_AGENT", "FOOBAR")
-def test_351_v6_adjust(logger: logging.Logger) -> None:
+def test_186_v6_adjust(logger: logging.Logger) -> None:
     """test v6_adjust()"""
     url = "http://192.168.123.10"
     assert (
@@ -1034,7 +1034,7 @@ def test_351_v6_adjust(logger: logging.Logger) -> None:
 
 
 @patch("acme2certifier.acme_srv.helpers.network.USER_AGENT", "FOOBAR")
-def test_352_v6_adjust(logger: logging.Logger) -> None:
+def test_187_v6_adjust(logger: logging.Logger) -> None:
     """test v6_adjust()"""
     url = "http://fe80::215:5dff:fec0:102"
     assert (
@@ -1048,7 +1048,7 @@ def test_352_v6_adjust(logger: logging.Logger) -> None:
     ) == v6_adjust(logger, url)
 
 
-def test_357_header_info_get(logger: logging.Logger) -> None:
+def test_188_header_info_get(logger: logging.Logger) -> None:
     """header_info_get ()"""
     models_mock = MagicMock()
     models_mock.DBstore().certificates_search.return_value = ("foo", "bar")
@@ -1057,7 +1057,7 @@ def test_357_header_info_get(logger: logging.Logger) -> None:
     assert ["foo", "bar"] == header_info_get(logger, "csr")
 
 
-def test_358_header_info_get(
+def test_189_header_info_get(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """header_info_get ()"""
@@ -1073,17 +1073,17 @@ def test_358_header_info_get(
     )
 
 
-def test_359_encode_url(logger: logging.Logger) -> None:
+def test_190_encode_url(logger: logging.Logger) -> None:
     url = "www.example.com"
     assert url == encode_url(logger, url)
 
 
-def test_360_encode_url(logger: logging.Logger) -> None:
+def test_191_encode_url(logger: logging.Logger) -> None:
     url = "www.example.com/hello world"
     assert "www.example.com/hello%20world" == encode_url(logger, url)
 
 
-def test_361_encode_url(logger: logging.Logger) -> None:
+def test_192_encode_url(logger: logging.Logger) -> None:
     url = "www.example.com/hello@world?foo=bar&bar=foo"
     assert "www.example.com/hello%40world%3Ffoo%3Dbar%26bar%3Dfoo" == encode_url(
         logger, url
@@ -1093,7 +1093,7 @@ def test_361_encode_url(logger: logging.Logger) -> None:
 @patch("acme2certifier.acme_srv.helpers.network.requests.put")
 @patch("acme2certifier.acme_srv.helpers.network.requests.post")
 @patch("acme2certifier.acme_srv.helpers.network.requests.get")
-def test_463_request_operation(
+def test_193_request_operation(
     mock_get: MagicMock,
     mock_post: MagicMock,
     mock_put: MagicMock,
@@ -1123,7 +1123,7 @@ def test_463_request_operation(
 @patch("acme2certifier.acme_srv.helpers.network.requests.put")
 @patch("acme2certifier.acme_srv.helpers.network.requests.post")
 @patch("acme2certifier.acme_srv.helpers.network.requests.get")
-def test_464_request_operation(
+def test_194_request_operation(
     mock_get: MagicMock,
     mock_post: MagicMock,
     mock_put: MagicMock,
@@ -1153,7 +1153,7 @@ def test_464_request_operation(
 @patch("acme2certifier.acme_srv.helpers.network.requests.put")
 @patch("acme2certifier.acme_srv.helpers.network.requests.post")
 @patch("acme2certifier.acme_srv.helpers.network.requests.get")
-def test_465_request_operation(
+def test_195_request_operation(
     mock_get: MagicMock,
     mock_post: MagicMock,
     mock_put: MagicMock,
@@ -1183,7 +1183,7 @@ def test_465_request_operation(
 @patch("acme2certifier.acme_srv.helpers.network.requests.put")
 @patch("acme2certifier.acme_srv.helpers.network.requests.post")
 @patch("acme2certifier.acme_srv.helpers.network.requests.get")
-def test_466_request_operation(
+def test_196_request_operation(
     mock_get: MagicMock,
     mock_post: MagicMock,
     mock_put: MagicMock,
@@ -1205,7 +1205,7 @@ def test_466_request_operation(
 @patch("acme2certifier.acme_srv.helpers.network.requests.put")
 @patch("acme2certifier.acme_srv.helpers.network.requests.post")
 @patch("acme2certifier.acme_srv.helpers.network.requests.get")
-def test_467_request_operation(
+def test_197_request_operation(
     mock_get: MagicMock,
     mock_post: MagicMock,
     mock_put: MagicMock,
@@ -1228,7 +1228,7 @@ def test_467_request_operation(
 @patch("acme2certifier.acme_srv.helpers.network.requests.put")
 @patch("acme2certifier.acme_srv.helpers.network.requests.post")
 @patch("acme2certifier.acme_srv.helpers.network.requests.get")
-def test_468_request_operation(
+def test_198_request_operation(
     mock_get: MagicMock,
     mock_post: MagicMock,
     mock_put: MagicMock,
@@ -1251,7 +1251,7 @@ def test_468_request_operation(
     assert not mock_put.called
 
 
-def test_549_fqdn_resolve_successful_a_record_no_catch_all(
+def test_199_fqdn_resolve_successful_a_record_no_catch_all(
     logger: logging.Logger,
 ) -> None:
     """Test successful A record resolution without catch_all"""
@@ -1269,7 +1269,7 @@ def test_549_fqdn_resolve_successful_a_record_no_catch_all(
     mock_resolver.resolve.assert_called_once_with("example.com", "A")
 
 
-def test_550_fqdn_resolve_successful_aaaa_record_no_catch_all(
+def test_200_fqdn_resolve_successful_aaaa_record_no_catch_all(
     logger: logging.Logger,
 ) -> None:
     """Test successful AAAA record resolution when A record fails"""
@@ -1286,7 +1286,7 @@ def test_550_fqdn_resolve_successful_aaaa_record_no_catch_all(
     assert error_msg is None
 
 
-def test_551_fqdn_resolve_successful_catch_all_both_records(
+def test_201_fqdn_resolve_successful_catch_all_both_records(
     logger: logging.Logger,
 ) -> None:
     """Test successful resolution with catch_all returning both A and AAAA"""
@@ -1307,7 +1307,7 @@ def test_551_fqdn_resolve_successful_catch_all_both_records(
     assert error_msg is None
 
 
-def test_552_fqdn_resolve_nxdomain_error(logger: logging.Logger) -> None:
+def test_202_fqdn_resolve_nxdomain_error(logger: logging.Logger) -> None:
     """Test NXDOMAIN error handling"""
     from acme2certifier.acme_srv.helpers.network import _fqdn_resolve
 
@@ -1322,7 +1322,7 @@ def test_552_fqdn_resolve_nxdomain_error(logger: logging.Logger) -> None:
     assert "NXDOMAIN: nonexistent.com does not exist" in error_msg
 
 
-def test_553_fqdn_resolve_no_answer_error(logger: logging.Logger) -> None:
+def test_203_fqdn_resolve_no_answer_error(logger: logging.Logger) -> None:
     """Test NoAnswer error handling"""
     from acme2certifier.acme_srv.helpers.network import _fqdn_resolve
 
@@ -1337,7 +1337,7 @@ def test_553_fqdn_resolve_no_answer_error(logger: logging.Logger) -> None:
     assert "No A record found for example.com" in error_msg
 
 
-def test_554_fqdn_resolve_timeout_error(logger: logging.Logger) -> None:
+def test_204_fqdn_resolve_timeout_error(logger: logging.Logger) -> None:
     """Test timeout error handling"""
     from acme2certifier.acme_srv.helpers.network import _fqdn_resolve
 
@@ -1352,7 +1352,7 @@ def test_554_fqdn_resolve_timeout_error(logger: logging.Logger) -> None:
     assert "DNS query timeout for example.com" in error_msg
 
 
-def test_555_fqdn_resolve_generic_error(logger: logging.Logger) -> None:
+def test_205_fqdn_resolve_generic_error(logger: logging.Logger) -> None:
     """Test generic exception handling"""
     from acme2certifier.acme_srv.helpers.network import _fqdn_resolve
 
@@ -1364,10 +1364,11 @@ def test_555_fqdn_resolve_generic_error(logger: logging.Logger) -> None:
     expected_result = None
     assert result == expected_result
     assert invalid
-    assert "DNS resolution error: Connection refused" in error_msg
+    assert "DNS resolution error: Exception" in error_msg
+    assert "Connection refused" not in error_msg
 
 
-def test_556_fqdn_resolve_mixed_errors_catch_all(logger: logging.Logger) -> None:
+def test_206_fqdn_resolve_mixed_errors_catch_all(logger: logging.Logger) -> None:
     """Test mixed errors across record types with catch_all"""
     from acme2certifier.acme_srv.helpers.network import _fqdn_resolve
 
@@ -1386,7 +1387,7 @@ def test_556_fqdn_resolve_mixed_errors_catch_all(logger: logging.Logger) -> None
     assert "AAAA: DNS query timeout for example.com" in error_msg
 
 
-def test_557_fqdn_resolve_empty_answers_no_catch_all(logger: logging.Logger) -> None:
+def test_207_fqdn_resolve_empty_answers_no_catch_all(logger: logging.Logger) -> None:
     """Test empty answers without catch_all"""
     from acme2certifier.acme_srv.helpers.network import _fqdn_resolve
 
@@ -1402,7 +1403,7 @@ def test_557_fqdn_resolve_empty_answers_no_catch_all(logger: logging.Logger) -> 
     assert error_msg is None
 
 
-def test_558_fqdn_resolve_empty_answers_catch_all(logger: logging.Logger) -> None:
+def test_208_fqdn_resolve_empty_answers_catch_all(logger: logging.Logger) -> None:
     """Test empty answers with catch_all"""
     from acme2certifier.acme_srv.helpers.network import _fqdn_resolve
 
@@ -1418,7 +1419,7 @@ def test_558_fqdn_resolve_empty_answers_catch_all(logger: logging.Logger) -> Non
     assert error_msg is None
 
 
-def test_559_fqdn_resolve_partial_success_catch_all(logger: logging.Logger) -> None:
+def test_209_fqdn_resolve_partial_success_catch_all(logger: logging.Logger) -> None:
     """Test partial success with catch_all (A succeeds, AAAA fails)"""
     from acme2certifier.acme_srv.helpers.network import _fqdn_resolve
 
@@ -1433,7 +1434,7 @@ def test_559_fqdn_resolve_partial_success_catch_all(logger: logging.Logger) -> N
     assert error_msg is None
 
 
-def test_560_fqdn_resolve_multiple_a_records_no_catch_all(
+def test_210_fqdn_resolve_multiple_a_records_no_catch_all(
     logger: logging.Logger,
 ) -> None:
     """Test multiple A records without catch_all (should return first)"""
@@ -1455,7 +1456,7 @@ def test_560_fqdn_resolve_multiple_a_records_no_catch_all(
     mock_resolver.resolve.assert_called_once_with("example.com", "A")
 
 
-def test_561_fqdn_resolve_a_fails_aaaa_succeeds_no_catch_all(
+def test_211_fqdn_resolve_a_fails_aaaa_succeeds_no_catch_all(
     logger: logging.Logger,
 ) -> None:
     """Test A record failure but AAAA success without catch_all"""
@@ -1472,7 +1473,7 @@ def test_561_fqdn_resolve_a_fails_aaaa_succeeds_no_catch_all(
     assert error_msg is None
 
 
-def test_562_fqdn_resolve_logging_verification(
+def test_212_fqdn_resolve_logging_verification(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """Test that appropriate logging occurs"""
@@ -1508,7 +1509,7 @@ def test_562_fqdn_resolve_logging_verification(
     )
 
 
-def test_563_ptr_resolve_successful_resolution(logger: logging.Logger) -> None:
+def test_213_ptr_resolve_successful_resolution(logger: logging.Logger) -> None:
     """Test successful PTR record resolution"""
     from acme2certifier.acme_srv.helpers.network import ptr_resolve
 
@@ -1526,7 +1527,7 @@ def test_563_ptr_resolve_successful_resolution(logger: logging.Logger) -> None:
             mock_resolver.resolve.assert_called_once_with("reversed_ip", "PTR")
 
 
-def test_564_ptr_resolve_successful_with_dns_servers(logger: logging.Logger) -> None:
+def test_214_ptr_resolve_successful_with_dns_servers(logger: logging.Logger) -> None:
     """Test successful PTR resolution with custom DNS servers"""
     from acme2certifier.acme_srv.helpers.network import ptr_resolve
 
@@ -1544,7 +1545,7 @@ def test_564_ptr_resolve_successful_with_dns_servers(logger: logging.Logger) -> 
             assert mock_resolver.nameservers == dns_servers
 
 
-def test_565_ptr_resolve_exception_handling(logger: logging.Logger) -> None:
+def test_215_ptr_resolve_exception_handling(logger: logging.Logger) -> None:
     """Test PTR resolution exception handling"""
     from acme2certifier.acme_srv.helpers.network import ptr_resolve
 
@@ -1559,7 +1560,7 @@ def test_565_ptr_resolve_exception_handling(logger: logging.Logger) -> None:
             assert invalid
 
 
-def test_566_ptr_resolve_nxdomain_error(logger: logging.Logger) -> None:
+def test_216_ptr_resolve_nxdomain_error(logger: logging.Logger) -> None:
     """Test PTR resolution with NXDOMAIN error"""
     from acme2certifier.acme_srv.helpers.network import ptr_resolve
 
@@ -1574,7 +1575,7 @@ def test_566_ptr_resolve_nxdomain_error(logger: logging.Logger) -> None:
             assert invalid
 
 
-def test_567_ptr_resolve_timeout_error(logger: logging.Logger) -> None:
+def test_217_ptr_resolve_timeout_error(logger: logging.Logger) -> None:
     """Test PTR resolution with timeout error"""
     from acme2certifier.acme_srv.helpers.network import ptr_resolve
 
@@ -1589,7 +1590,7 @@ def test_567_ptr_resolve_timeout_error(logger: logging.Logger) -> None:
             assert invalid
 
 
-def test_568_ptr_resolve_invalid_address_format(logger: logging.Logger) -> None:
+def test_218_ptr_resolve_invalid_address_format(logger: logging.Logger) -> None:
     """Test PTR resolution with invalid IP address format"""
     from acme2certifier.acme_srv.helpers.network import ptr_resolve
 
@@ -1603,7 +1604,7 @@ def test_568_ptr_resolve_invalid_address_format(logger: logging.Logger) -> None:
             assert invalid
 
 
-def test_569_ptr_resolve_empty_response(logger: logging.Logger) -> None:
+def test_219_ptr_resolve_empty_response(logger: logging.Logger) -> None:
     """Test PTR resolution with empty response"""
     from acme2certifier.acme_srv.helpers.network import ptr_resolve
 
@@ -1618,7 +1619,7 @@ def test_569_ptr_resolve_empty_response(logger: logging.Logger) -> None:
             assert invalid
 
 
-def test_570_ptr_resolve_logging_verification(
+def test_220_ptr_resolve_logging_verification(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """Test PTR resolution logging behavior"""
@@ -1649,7 +1650,7 @@ def test_570_ptr_resolve_logging_verification(
             )
 
 
-def test_571_ptr_resolve_error_logging_verification(
+def test_221_ptr_resolve_error_logging_verification(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """Test PTR resolution error logging behavior"""
@@ -1674,7 +1675,7 @@ def test_571_ptr_resolve_error_logging_verification(
             )
 
 
-def test_572_ptr_resolve_ipv6_address(logger: logging.Logger) -> None:
+def test_222_ptr_resolve_ipv6_address(logger: logging.Logger) -> None:
     """Test PTR resolution with IPv6 address"""
     from acme2certifier.acme_srv.helpers.network import ptr_resolve
 
@@ -1692,7 +1693,7 @@ def test_572_ptr_resolve_ipv6_address(logger: logging.Logger) -> None:
             mock_resolver.resolve.assert_called_once_with("ipv6_reversed", "PTR")
 
 
-def test_573_url_get_with_default_dns_successful_200(logger: logging.Logger) -> None:
+def test_223_url_get_with_default_dns_successful_200(logger: logging.Logger) -> None:
     """Test successful HTTP request with 200 status code"""
     from acme2certifier.acme_srv.helpers.network import url_get_with_default_dns
 
@@ -1718,7 +1719,7 @@ def test_573_url_get_with_default_dns_successful_200(logger: logging.Logger) -> 
             )
 
 
-def test_574_url_get_with_default_dns_successful_non_200(
+def test_224_url_get_with_default_dns_successful_non_200(
     logger: logging.Logger,
 ) -> None:
     """Test successful HTTP request with non-200 status code"""
@@ -1740,7 +1741,7 @@ def test_574_url_get_with_default_dns_successful_non_200(
             assert error_msg == "http://example.com Not Found"
 
 
-def test_575_url_get_with_default_dns_exception_fallback_success(
+def test_225_url_get_with_default_dns_exception_fallback_success(
     logger: logging.Logger,
 ) -> None:
     """Test exception in first request triggers IPv4 fallback - success"""
@@ -1768,7 +1769,7 @@ def test_575_url_get_with_default_dns_exception_fallback_success(
                 assert mock_urllib3.allowed_gai_family == old_gai_family
 
 
-def test_576_url_get_with_default_dns_fallback_read_timeout(
+def test_226_url_get_with_default_dns_fallback_read_timeout(
     logger: logging.Logger,
 ) -> None:
     """Test ReadTimeout exception in IPv4 fallback"""
@@ -1798,7 +1799,7 @@ def test_576_url_get_with_default_dns_fallback_read_timeout(
                 assert mock_urllib3.allowed_gai_family == old_gai_family
 
 
-def test_577_url_get_with_default_dns_fallback_connection_error(
+def test_227_url_get_with_default_dns_fallback_connection_error(
     logger: logging.Logger,
 ) -> None:
     """Test ConnectionError exception in IPv4 fallback"""
@@ -1828,7 +1829,7 @@ def test_577_url_get_with_default_dns_fallback_connection_error(
                 assert mock_urllib3.allowed_gai_family == old_gai_family
 
 
-def test_578_url_get_with_default_dns_fallback_generic_exception(
+def test_228_url_get_with_default_dns_fallback_generic_exception(
     logger: logging.Logger,
 ) -> None:
     """Test generic exception in IPv4 fallback"""
@@ -1855,7 +1856,7 @@ def test_578_url_get_with_default_dns_fallback_generic_exception(
                 assert mock_urllib3.allowed_gai_family == old_gai_family
 
 
-def test_579_url_get_with_default_dns_fallback_non_200(logger: logging.Logger) -> None:
+def test_229_url_get_with_default_dns_fallback_non_200(logger: logging.Logger) -> None:
     """Test non-200 status in IPv4 fallback"""
     from acme2certifier.acme_srv.helpers.network import url_get_with_default_dns
 
@@ -1881,7 +1882,7 @@ def test_579_url_get_with_default_dns_fallback_non_200(logger: logging.Logger) -
                 assert mock_urllib3.allowed_gai_family == old_gai_family
 
 
-def test_580_url_get_with_default_dns_with_proxy_config(logger: logging.Logger) -> None:
+def test_230_url_get_with_default_dns_with_proxy_config(logger: logging.Logger) -> None:
     """Test request with proxy configuration"""
     from acme2certifier.acme_srv.helpers.network import url_get_with_default_dns
 
@@ -1911,7 +1912,7 @@ def test_580_url_get_with_default_dns_with_proxy_config(logger: logging.Logger) 
             )
 
 
-def test_581_url_get_with_default_dns_logging_verification(
+def test_231_url_get_with_default_dns_logging_verification(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """Test logging behavior in url_get_with_default_dns"""
@@ -1961,7 +1962,7 @@ def test_581_url_get_with_default_dns_logging_verification(
                 )
 
 
-def test_582_allowed_gai_family() -> None:
+def test_232_allowed_gai_family() -> None:
     """Test allowed_gai_family function returns IPv4"""
     from acme2certifier.acme_srv.helpers.network import allowed_gai_family
     import socket
@@ -1970,7 +1971,7 @@ def test_582_allowed_gai_family() -> None:
     assert result == socket.AF_INET
 
 
-def test_629_normalize_resolved_ips() -> None:
+def test_233_normalize_resolved_ips() -> None:
     """normalize_resolved_ips handles str/list/None"""
     from acme2certifier.acme_srv.helpers.network import normalize_resolved_ips
 
@@ -1982,7 +1983,7 @@ def test_629_normalize_resolved_ips() -> None:
     )
 
 
-def test_630_filter_http01_target_ips_permissive(logger: logging.Logger) -> None:
+def test_234_filter_http01_target_ips_permissive(logger: logging.Logger) -> None:
     """Default filter keeps private and public addresses"""
     from acme2certifier.acme_srv.helpers.network import filter_http01_target_ips
 
@@ -1993,7 +1994,7 @@ def test_630_filter_http01_target_ips_permissive(logger: logging.Logger) -> None
     assert ["10.0.0.1", "127.0.0.1", "8.8.8.8"] == allowed
 
 
-def test_631_filter_http01_target_ips_strict(logger: logging.Logger) -> None:
+def test_235_filter_http01_target_ips_strict(logger: logging.Logger) -> None:
     """Strict filter keeps only global addresses and prefers IPv4"""
     from acme2certifier.acme_srv.helpers.network import filter_http01_target_ips
 
@@ -2026,7 +2027,7 @@ def _http01_mock_response(
     is_redirect: bool = False,
     headers: Optional[Dict[str, str]] = None,
 ) -> Mock:
-    """Build a streamed HTTP-01 response mock for requests.get."""
+    """Build a streamed HTTP-01 response mock for HTTP-01 Session.get."""
     resp = Mock()
     resp.status_code = status_code
     resp.reason = reason
@@ -2040,8 +2041,8 @@ def _http01_mock_response(
     return resp
 
 
-@patch("acme2certifier.acme_srv.helpers.network.requests.get")
-def test_632_url_get_dns_pinned_success(
+@patch("acme2certifier.acme_srv.helpers.network.requests.Session.get")
+def test_236_url_get_dns_pinned_success(
     mock_get: MagicMock, logger: logging.Logger
 ) -> None:
     """url_get_dns_pinned dials pinned IP URL with logical Host header"""
@@ -2068,8 +2069,8 @@ def test_632_url_get_dns_pinned_success(
     assert kwargs["stream"] is True
 
 
-@patch("acme2certifier.acme_srv.helpers.network.requests.get")
-def test_633_url_get_dns_pinned_ipv6_host_and_peer(
+@patch("acme2certifier.acme_srv.helpers.network.requests.Session.get")
+def test_237_url_get_dns_pinned_ipv6_host_and_peer(
     mock_get: MagicMock, logger: logging.Logger
 ) -> None:
     """IPv6 pin and identifier are bracketed in URL and Host"""
@@ -2093,7 +2094,7 @@ def test_633_url_get_dns_pinned_ipv6_host_and_peer(
     assert "[2606:4700:4700::1111]" == kwargs["headers"]["Host"]
 
 
-def test_634_http01_redirect_target_validate_rejects_ip_by_default(
+def test_238_http01_redirect_target_validate_rejects_ip_by_default(
     logger: logging.Logger,
 ) -> None:
     """HTTP-01 redirect to IP Location is rejected unless allow_ip"""
@@ -2107,7 +2108,7 @@ def test_634_http01_redirect_target_validate_rejects_ip_by_default(
     assert "IP address is not allowed" in err
 
 
-def test_635_http01_redirect_target_validate_rejects_bad_port(
+def test_239_http01_redirect_target_validate_rejects_bad_port(
     logger: logging.Logger,
 ) -> None:
     """HTTP-01 redirect ports other than 80/443 are rejected"""
@@ -2123,7 +2124,7 @@ def test_635_http01_redirect_target_validate_rejects_bad_port(
     assert "port not allowed" in err
 
 
-def test_636_http01_redirect_target_validate_allows_ip_when_enabled(
+def test_240_http01_redirect_target_validate_allows_ip_when_enabled(
     logger: logging.Logger,
 ) -> None:
     """http01_redirect_allow_ip still applies private-IP filter"""
@@ -2149,10 +2150,8 @@ def test_636_http01_redirect_target_validate_allows_ip_when_enabled(
 
 
 @patch("acme2certifier.acme_srv.helpers.network.fqdn_resolve")
-@patch("acme2certifier.acme_srv.helpers.network.requests.Session")
-@patch("acme2certifier.acme_srv.helpers.network.requests.get")
-def test_637_url_get_dns_pinned_follows_https_redirect(
-    mock_get: MagicMock,
+@patch("acme2certifier.acme_srv.helpers.network._Http01Session")
+def test_241_url_get_dns_pinned_follows_https_redirect(
     mock_session_cls: MagicMock,
     mock_resolve: MagicMock,
     logger: logging.Logger,
@@ -2161,6 +2160,7 @@ def test_637_url_get_dns_pinned_follows_https_redirect(
     from acme2certifier.acme_srv.helpers.network import (
         url_get_dns_pinned,
         _HostHeaderSSLAdapter,
+        _Http01DeadlineAdapter,
     )
 
     mock_resolve.return_value = (["1.1.1.1"], False, None)
@@ -2172,9 +2172,8 @@ def test_637_url_get_dns_pinned_follows_https_redirect(
         headers={"Location": "https://challenge.example.com/tok"},
     )
     final = _http01_mock_response(body=b"token.thumb")
-    mock_get.return_value = redirect
     session = Mock()
-    session.get.return_value = final
+    session.get.side_effect = [redirect, final]
     mock_session_cls.return_value = session
 
     result, status, err = url_get_dns_pinned(
@@ -2190,22 +2189,28 @@ def test_637_url_get_dns_pinned_follows_https_redirect(
     assert "token.thumb" == result
     assert 200 == status
     assert err is None
-    assert 1 == mock_get.call_count
-    assert mock_get.call_args.args[0] == "http://8.8.8.8/tok"
-    assert mock_get.call_args.kwargs["allow_redirects"] is False
-    assert mock_get.call_args.kwargs["stream"] is True
+    assert 2 == session.get.call_count
+    first_get = session.get.call_args_list[0]
+    assert first_get.args[0] == "http://8.8.8.8/tok"
+    assert first_get.kwargs["allow_redirects"] is False
+    assert first_get.kwargs["stream"] is True
     redirect.close.assert_called()
-    session.mount.assert_called_once()
+    assert 2 == session.mount.call_count
+    first_mount = session.mount.call_args_list[0]
+    assert first_mount.args[0] == "http://"
+    assert isinstance(first_mount.args[1], _Http01DeadlineAdapter)
+    assert not isinstance(first_mount.args[1], _HostHeaderSSLAdapter)
     assert session.mount.call_args.args[0] == "https://"
     assert isinstance(session.mount.call_args.args[1], _HostHeaderSSLAdapter)
+    assert 2 == session.close.call_count
     assert session.get.call_args.args[0] == "https://1.1.1.1/tok"
     assert session.get.call_args.kwargs["headers"]["Host"] == "challenge.example.com"
     assert session.get.call_args.kwargs["allow_redirects"] is False
     assert session.get.call_args.kwargs["stream"] is True
 
 
-@patch("acme2certifier.acme_srv.helpers.network.requests.get")
-def test_638_url_get_dns_pinned_rejects_metadata_redirect(
+@patch("acme2certifier.acme_srv.helpers.network.requests.Session.get")
+def test_242_url_get_dns_pinned_rejects_metadata_redirect(
     mock_get: MagicMock, logger: logging.Logger
 ) -> None:
     """Redirect to link-local metadata IP is rejected by default"""
@@ -2238,10 +2243,8 @@ def test_638_url_get_dns_pinned_rejects_metadata_redirect(
 
 
 @patch("acme2certifier.acme_srv.helpers.network.fqdn_resolve")
-@patch("acme2certifier.acme_srv.helpers.network.requests.Session")
-@patch("acme2certifier.acme_srv.helpers.network.requests.get")
-def test_639_url_get_dns_pinned_enforces_max_redirects(
-    mock_get: MagicMock,
+@patch("acme2certifier.acme_srv.helpers.network._Http01Session")
+def test_243_url_get_dns_pinned_enforces_max_redirects(
     mock_session_cls: MagicMock,
     mock_resolve: MagicMock,
     logger: logging.Logger,
@@ -2260,9 +2263,9 @@ def test_639_url_get_dns_pinned_enforces_max_redirects(
             headers={"Location": location},
         )
 
-    mock_get.return_value = _redirect_resp("https://a.example.com/1")
     session = Mock()
     session.get.side_effect = [
+        _redirect_resp("https://a.example.com/1"),
         _redirect_resp("https://b.example.com/2"),
         _redirect_resp("https://c.example.com/3"),
     ]
@@ -2279,11 +2282,10 @@ def test_639_url_get_dns_pinned_enforces_max_redirects(
     assert result is None
     assert 500 == status
     assert "redirect limit exceeded" in err
-    assert 1 == mock_get.call_count
-    assert 2 == session.get.call_count
+    assert 3 == session.get.call_count
 
 
-def test_645_http01_sni_hostname_from_host_header() -> None:
+def test_244_http01_sni_hostname_from_host_header() -> None:
     """SNI helper keeps names and drops literal IP Host values"""
     from acme2certifier.acme_srv.helpers.network import _http01_sni_hostname
 
@@ -2294,7 +2296,7 @@ def test_645_http01_sni_hostname_from_host_header() -> None:
     assert _http01_sni_hostname("") is None
 
 
-def test_646_host_header_ssl_adapter_sets_server_hostname() -> None:
+def test_245_host_header_ssl_adapter_sets_server_hostname() -> None:
     """Adapter copies Host name into urllib3 server_hostname / assert_hostname"""
     from requests.adapters import HTTPAdapter
 
@@ -2316,7 +2318,7 @@ def test_646_host_header_ssl_adapter_sets_server_hostname() -> None:
     mock_super.assert_called_once()
 
 
-def test_647_http01_redirect_structure_errors(logger: logging.Logger) -> None:
+def test_246_http01_redirect_structure_errors(logger: logging.Logger) -> None:
     """Redirect Location scheme/userinfo/host checks"""
     from acme2certifier.acme_srv.helpers.network import http01_redirect_target_validate
 
@@ -2331,7 +2333,7 @@ def test_647_http01_redirect_structure_errors(logger: logging.Logger) -> None:
 
 
 @patch("acme2certifier.acme_srv.helpers.network.fqdn_resolve")
-def test_648_http01_redirect_dns_failure(
+def test_247_http01_redirect_dns_failure(
     mock_resolve: MagicMock, logger: logging.Logger
 ) -> None:
     """Hostname redirect fails closed when DNS resolution is invalid"""
@@ -2344,8 +2346,8 @@ def test_648_http01_redirect_dns_failure(
     assert "NXDOMAIN" in err
 
 
-@patch("acme2certifier.acme_srv.helpers.network.requests.get")
-def test_649_url_get_http01_restrict_redirects_proxy_and_query(
+@patch("acme2certifier.acme_srv.helpers.network.requests.Session.get")
+def test_248_url_get_http01_restrict_redirects_proxy_and_query(
     mock_get: MagicMock, logger: logging.Logger
 ) -> None:
     """url_get(http01_restrict_redirects) uses hostname path; query kept on pins"""
@@ -2384,8 +2386,8 @@ def test_649_url_get_http01_restrict_redirects_proxy_and_query(
     assert mock_get.call_args.args[0] == "http://8.8.8.8/tok?x=1"
 
 
-@patch("acme2certifier.acme_srv.helpers.network.requests.get")
-def test_650_url_get_dns_pinned_missing_location_and_hostname(
+@patch("acme2certifier.acme_srv.helpers.network.requests.Session.get")
+def test_249_url_get_dns_pinned_missing_location_and_hostname(
     mock_get: MagicMock, logger: logging.Logger
 ) -> None:
     """Redirect without Location and URL without host both fail"""
@@ -2417,7 +2419,7 @@ def test_650_url_get_dns_pinned_missing_location_and_hostname(
 
 
 @patch("acme2certifier.acme_srv.helpers.network._http01_single_get")
-def test_651_http01_fetch_via_hostname_custom_dns_and_failure(
+def test_250_http01_fetch_via_hostname_custom_dns_and_failure(
     mock_single: MagicMock, logger: logging.Logger
 ) -> None:
     """Custom DNS flag is set around hostname fetch; connection failure returns error"""
@@ -2463,10 +2465,11 @@ def test_651_http01_fetch_via_hostname_custom_dns_and_failure(
     assert status == 200
     assert err is None
     assert _dns_connect_tls.use_custom_dns is False
+    assert mock_single.call_args.kwargs["deadline"] == deadline
 
 
-@patch("acme2certifier.acme_srv.helpers.network.requests.get")
-def test_652_http01_rejects_oversized_body(
+@patch("acme2certifier.acme_srv.helpers.network.requests.Session.get")
+def test_251_http01_rejects_oversized_body(
     mock_get: MagicMock, logger: logging.Logger
 ) -> None:
     """HTTP-01 fails closed when the response exceeds HTTP01_MAX_RESPONSE_BYTES"""
@@ -2489,8 +2492,8 @@ def test_652_http01_rejects_oversized_body(
     assert f"exceeds {HTTP01_MAX_RESPONSE_BYTES} bytes" in err
 
 
-@patch("acme2certifier.acme_srv.helpers.network.requests.get")
-def test_653_http01_rejects_content_length_over_cap(
+@patch("acme2certifier.acme_srv.helpers.network.requests.Session.get")
+def test_252_http01_rejects_content_length_over_cap(
     mock_get: MagicMock, logger: logging.Logger
 ) -> None:
     """HTTP-01 rejects Content-Length above the cap without reading the body"""
@@ -2517,8 +2520,8 @@ def test_653_http01_rejects_content_length_over_cap(
     resp.iter_content.assert_not_called()
 
 
-@patch("acme2certifier.acme_srv.helpers.network.requests.get")
-def test_654_http01_rejects_compressed_encoding(
+@patch("acme2certifier.acme_srv.helpers.network.requests.Session.get")
+def test_253_http01_rejects_compressed_encoding(
     mock_get: MagicMock, logger: logging.Logger
 ) -> None:
     """HTTP-01 rejects Content-Encoding other than identity"""
@@ -2541,8 +2544,8 @@ def test_654_http01_rejects_compressed_encoding(
 
 
 @patch("acme2certifier.acme_srv.helpers.network.time.monotonic")
-@patch("acme2certifier.acme_srv.helpers.network.requests.get")
-def test_655_http01_shared_wall_clock_timeout(
+@patch("acme2certifier.acme_srv.helpers.network.requests.Session.get")
+def test_254_http01_shared_wall_clock_timeout(
     mock_get: MagicMock, mock_mono: MagicMock, logger: logging.Logger
 ) -> None:
     """Shared wall-clock budget aborts before a hop when the deadline is spent"""
@@ -2565,7 +2568,7 @@ def test_655_http01_shared_wall_clock_timeout(
 
 
 @patch("acme2certifier.acme_srv.helpers.network.socks.socksocket")
-def test_656_servercert_get_sets_socket_timeout(
+def test_255_servercert_get_sets_socket_timeout(
     mock_sock_cls: MagicMock, logger: logging.Logger
 ) -> None:
     """TLS-ALPN socket uses settimeout before connect"""
@@ -2578,7 +2581,7 @@ def test_656_servercert_get_sets_socket_timeout(
     sock.settimeout.assert_called_once_with(7.0)
 
 
-def test_657_http01_decodes_body_without_charset(logger: logging.Logger) -> None:
+def test_256_http01_decodes_body_without_charset(logger: logging.Logger) -> None:
     """HTTP-01 decode must not touch apparent_encoding after stream consume"""
     from acme2certifier.acme_srv.helpers.network import _http01_read_body_capped
 
@@ -2602,7 +2605,7 @@ def test_657_http01_decodes_body_without_charset(logger: logging.Logger) -> None
     assert err is None
 
 
-def test_699_proxy_url_for_log_userinfo_without_scheme() -> None:
+def test_257_proxy_url_for_log_userinfo_without_scheme() -> None:
     """userinfo is stripped when a proxy string has no scheme"""
     from acme2certifier.acme_srv.helpers.network import proxy_url_for_log
 
@@ -2612,7 +2615,7 @@ def test_699_proxy_url_for_log_userinfo_without_scheme() -> None:
     assert proxy_url_for_log(None) is None
 
 
-def test_700_http01_read_body_invalid_content_length(
+def test_258_http01_read_body_invalid_content_length(
     logger: logging.Logger,
 ) -> None:
     """Invalid Content-Length is ignored and the body is still read"""
@@ -2634,7 +2637,7 @@ def test_700_http01_read_body_invalid_content_length(
     assert err is None
 
 
-def test_701_http01_read_body_decode_content_and_empty_chunks(
+def test_259_http01_read_body_decode_content_and_empty_chunks(
     logger: logging.Logger,
 ) -> None:
     """decode_content failures are ignored; empty chunks are skipped"""
@@ -2662,7 +2665,7 @@ def test_701_http01_read_body_decode_content_and_empty_chunks(
     assert err is None
 
 
-def test_702_http01_read_body_iter_exception(
+def test_260_http01_read_body_iter_exception(
     logger: logging.Logger, capture_logs
 ) -> None:
     """iter_content failures become HTTP-01 read errors"""
@@ -2686,7 +2689,7 @@ def test_702_http01_read_body_iter_exception(
     assert any("HTTP-01 response read failed" in line for line in lcm.output)
 
 
-def test_703_http01_read_body_decode_fallback(logger: logging.Logger) -> None:
+def test_261_http01_read_body_decode_fallback(logger: logging.Logger) -> None:
     """Decode failure falls back to utf-8 replace"""
     from acme2certifier.acme_srv.helpers.network import _http01_read_body_capped
 
@@ -2722,7 +2725,7 @@ def test_703_http01_read_body_decode_fallback(logger: logging.Logger) -> None:
     assert err is None
 
 
-def test_704_host_header_ssl_adapter_clears_sni_for_ip() -> None:
+def test_262_host_header_ssl_adapter_clears_sni_for_ip() -> None:
     """Literal IP Host clears server_hostname / assert_hostname"""
     from requests.adapters import HTTPAdapter
 
@@ -2743,7 +2746,7 @@ def test_704_host_header_ssl_adapter_clears_sni_for_ip() -> None:
     mock_super.assert_called_once()
 
 
-def test_705_http01_fetch_via_pins_deadline_expired(
+def test_263_http01_fetch_via_pins_deadline_expired(
     logger: logging.Logger,
 ) -> None:
     """Pinned hop aborts when shared deadline is already spent"""
@@ -2766,7 +2769,7 @@ def test_705_http01_fetch_via_pins_deadline_expired(
     assert "timed out" in err
 
 
-def test_706_http01_fetch_via_hostname_deadline_expired(
+def test_264_http01_fetch_via_hostname_deadline_expired(
     logger: logging.Logger,
 ) -> None:
     """Hostname hop aborts when shared deadline is already spent"""
@@ -2789,7 +2792,7 @@ def test_706_http01_fetch_via_hostname_deadline_expired(
 
 
 @patch("socks.socksocket")
-def test_707_servercert_get_close_exception_ignored(
+def test_265_servercert_get_close_exception_ignored(
     mock_sock_cls: MagicMock, logger: logging.Logger, capture_logs
 ) -> None:
     """sock.close failures during error cleanup are swallowed"""
@@ -2807,7 +2810,7 @@ def test_707_servercert_get_close_exception_ignored(
     assert any("Could not get peer certificate" in line for line in lcm.output)
 
 
-def test_708_http01_body_header_reject_valid_content_length_under_cap(
+def test_266_http01_body_header_reject_valid_content_length_under_cap(
     logger: logging.Logger,
 ) -> None:
     """Valid Content-Length at or under the cap is accepted"""
@@ -2822,3 +2825,628 @@ def test_708_http01_body_header_reject_valid_content_length_under_cap(
     assert (
         _http01_body_header_reject(logger, _Resp(), HTTP01_MAX_RESPONSE_BYTES) is None
     )
+
+
+def test_267_http01_deadline_reader_uses_remaining_budget() -> None:
+    """Each socket read is capped by the time left and refused past the deadline"""
+    import socket
+    import time
+
+    from acme2certifier.acme_srv.helpers.network import _Http01DeadlineReader
+
+    sock = Mock()
+    sock.gettimeout.return_value = 300
+    raw = Mock()
+    raw.readinto.return_value = 1
+    raw.fileno.return_value = 7
+    reader = _Http01DeadlineReader(sock, raw, time.monotonic() + 60)
+    assert reader.readable()
+    assert 7 == reader.fileno()
+    assert 1 == reader.readinto(bytearray(1))
+    assert 0 < sock.settimeout.call_args.args[0] <= 60
+
+    # a socket timeout already below the remaining budget is left alone
+    sock.reset_mock()
+    sock.gettimeout.return_value = 0.5
+    assert 1 == reader.readinto(bytearray(1))
+    sock.settimeout.assert_not_called()
+
+    expired = _Http01DeadlineReader(sock, raw, time.monotonic() - 1)
+    with pytest.raises(socket.timeout):
+        expired.readinto(bytearray(1))
+    assert 2 == raw.readinto.call_count
+    expired.close()
+    raw.close.assert_called_once()
+
+
+def test_268_http01_deadline_adapter_derives_connection_class() -> None:
+    """Pool connection class is replaced exactly once and only if a deadline is set"""
+    from urllib3.connection import HTTPConnection
+
+    from acme2certifier.acme_srv.helpers.network import (
+        _HostHeaderSSLAdapter,
+        _Http01DeadlineAdapter,
+    )
+
+    pool = Mock(ConnectionCls=HTTPConnection)
+    assert _Http01DeadlineAdapter()._http01_deadline_apply(pool) is pool
+    assert pool.ConnectionCls is HTTPConnection
+
+    adapter = _HostHeaderSSLAdapter(123.0)
+    assert adapter._http01_deadline_apply(pool) is pool
+    derived = pool.ConnectionCls
+    assert issubclass(derived, HTTPConnection) and derived is not HTTPConnection
+    assert 123.0 == derived.http01_deadline
+    assert derived.response_class is not HTTPConnection.response_class
+    adapter._http01_deadline_apply(pool)
+    assert pool.ConnectionCls is derived
+
+    # the pool hook of current requests and the one of older releases both apply it
+    for hook in ("get_connection_with_tls_context", "get_connection"):
+        pool = Mock(ConnectionCls=HTTPConnection)
+        with patch(f"requests.adapters.HTTPAdapter.{hook}", return_value=pool):
+            assert getattr(adapter, hook)("http://example.com/tok") is pool
+        assert 123.0 == pool.ConnectionCls.http01_deadline
+
+
+def _http01_dripping_server(head: bytes) -> Any:
+    """Loopback peer that sends *head* and then a byte each 0.1 s, 3 s in all."""
+    import socket
+    import threading
+    import time
+
+    listener = socket.create_server(("127.0.0.1", 0))
+
+    def _serve() -> None:
+        try:
+            conn, _addr = listener.accept()
+            with conn:
+                conn.recv(4096)
+                conn.sendall(head)
+                for _ in range(30):
+                    time.sleep(0.1)
+                    conn.sendall(b"a")
+        except OSError:
+            pass
+
+    threading.Thread(target=_serve, daemon=True).start()
+    return listener
+
+
+@pytest.mark.parametrize(
+    "head, in_header",
+    [
+        (b"HTTP/1.1 200 OK\r\nX-Drip: a", True),
+        (b"HTTP/1.1 200 OK\r\nContent-Length: 5000\r\n\r\n", False),
+    ],
+    ids=["header", "body"],
+)
+def test_269_http01_single_get_deadline_bounds_dripping_peer(
+    head: bytes, in_header: bool, logger: logging.Logger
+) -> None:
+    """A peer trickling header or body bytes is cut off when the deadline passes"""
+    import time
+
+    from acme2certifier.acme_srv.helpers.network import (
+        _http01_read_body_capped,
+        _http01_single_get,
+    )
+
+    listener = _http01_dripping_server(head)
+    started = time.monotonic()
+    try:
+        with patch.dict("os.environ", {"no_proxy": "127.0.0.1"}):
+            req, status, err = _http01_single_get(
+                logger,
+                f"http://127.0.0.1:{listener.getsockname()[1]}/tok",
+                {"Connection": "close", "Host": "example.com"},
+                verify=False,
+                timeout=0.5,
+                proxies={},
+            )
+            if in_header:
+                assert req is None
+                assert 500 == status
+                assert "Read timeout" in err
+            else:
+                assert 200 == status
+                body, err = _http01_read_body_capped(logger, req)
+                assert body is None
+                assert "read failed" in err
+    finally:
+        listener.close()
+    assert time.monotonic() - started < 2
+
+
+@patch("acme2certifier.acme_srv.helpers.network._http01_single_get")
+def test_270_http01_fetch_via_pins_passes_shared_deadline(
+    mock_single: MagicMock, logger: logging.Logger
+) -> None:
+    """Fetch via pinned IPs forwards the shared deadline to the single GET"""
+    import time
+    from urllib.parse import urlparse
+
+    from acme2certifier.acme_srv.helpers.network import _http01_fetch_via_pins
+
+    ok = Mock()
+    ok.reason = "OK"
+    mock_single.return_value = (ok, 200, None)
+    deadline = time.monotonic() + 5
+    req, status, err = _http01_fetch_via_pins(
+        logger,
+        urlparse("http://example.com/tok"),
+        ["8.8.8.8"],
+        {"Host": "example.com"},
+        verify=False,
+        timeout=5,
+        deadline=deadline,
+    )
+    assert req is ok
+    assert 200 == status
+    assert err is None
+    assert mock_single.call_args.kwargs["deadline"] == deadline
+    assert 0 < mock_single.call_args.kwargs["timeout"] <= 5
+
+
+def test_271_http01_single_get_leaves_redirect_body_unread(
+    logger: logging.Logger,
+) -> None:
+    """A redirect response comes back with its body still unread by requests"""
+    import io
+
+    from requests.adapters import HTTPAdapter
+    from urllib3 import HTTPResponse
+
+    from acme2certifier.acme_srv.helpers.network import _http01_single_get
+
+    body = io.BytesIO(b"x" * 4096)
+    raw = HTTPResponse(
+        body=body,
+        status=302,
+        headers={
+            "Location": "http://example.com/next",
+            "Content-Encoding": "gzip",
+            "Content-Length": "4096",
+        },
+        preload_content=False,
+    )
+
+    def _send(adapter: Any, request: Any, **_kwargs: Any) -> Any:
+        return adapter.build_response(request, raw)
+
+    with patch.object(HTTPAdapter, "send", autospec=True, side_effect=_send):
+        req, status, err = _http01_single_get(
+            logger,
+            "http://192.0.2.1/tok",
+            {"Host": "example.com"},
+            verify=False,
+            timeout=5,
+            proxies={},
+        )
+
+    assert err is None
+    assert 302 == status
+    assert req.is_redirect
+    assert "http://example.com/next" == req.headers["Location"]
+    assert 0 == body.tell()
+    assert req.next is None
+    req.close()
+
+
+def test_272_http01_capped_reader_limits_wire_bytes() -> None:
+    """No more than HTTP01_MAX_WIRE_BYTES are taken from the peer of one reply"""
+    import http.client
+    import io
+
+    from acme2certifier.acme_srv.helpers.network import (
+        HTTP01_MAX_RESPONSE_BYTES,
+        HTTP01_MAX_WIRE_BYTES,
+        _Http01CappedReader,
+    )
+
+    # the largest permitted body must fit together with ordinary headers
+    assert HTTP01_MAX_WIRE_BYTES >= HTTP01_MAX_RESPONSE_BYTES + 32 * 1024
+
+    data = b"x" * (HTTP01_MAX_WIRE_BYTES + 1)
+    # exactly the limit passes through unchanged
+    raw = io.BytesIO(data[:-1])
+    reader = io.BufferedReader(_Http01CappedReader(raw, HTTP01_MAX_WIRE_BYTES))
+    assert data[:-1] == reader.read()
+    assert b"" == reader.read()
+    reader.close()
+    assert raw.closed
+
+    # a single byte beyond the limit fails, whichever read call is used
+    for read in (
+        lambda fp: fp.read(),
+        lambda fp: fp.read(len(data)),
+        lambda fp: fp.readline(),
+        lambda fp: [fp.read1(4096) for _ in range(len(data) // 4096 + 1)],
+    ):
+        reader = io.BufferedReader(
+            _Http01CappedReader(io.BytesIO(data), HTTP01_MAX_WIRE_BYTES)
+        )
+        with pytest.raises(http.client.HTTPException) as err:
+            read(reader)
+        assert f"exceeds {HTTP01_MAX_WIRE_BYTES} bytes" in str(err.value)
+
+    with open(__file__, "rb") as this_file:
+        assert this_file.fileno() == _Http01CappedReader(this_file, 1).fileno()
+
+
+def test_273_http01_deadline_response_caps_wire_bytes() -> None:
+    """Deadline adapters install a response class that enforces the wire cap"""
+    import socket
+    import threading
+    import time
+    import warnings
+
+    from urllib3.connection import HTTPConnection
+
+    from acme2certifier.acme_srv.helpers.network import (
+        HTTP01_MAX_WIRE_BYTES,
+        _HostHeaderSSLAdapter,
+        _Http01DeadlineAdapter,
+        _Http01Session,
+    )
+
+    deadline = time.monotonic() + 5
+    adapters = (
+        _Http01DeadlineAdapter(deadline),
+        _HostHeaderSSLAdapter(deadline),
+    )
+    request = requests.Request("GET", "http://192.0.2.1/tok").prepare()
+    for adapter in adapters:
+        pool = adapter.get_connection_with_tls_context(request, False)
+        response_cls = pool.ConnectionCls.response_class
+        assert issubclass(pool.ConnectionCls, HTTPConnection)
+        assert response_cls is not HTTPConnection.response_class
+        cached = adapter.get_connection_with_tls_context(request, False)
+        assert cached.ConnectionCls is pool.ConnectionCls
+
+        def _serve(payload: bytes) -> Any:
+            left, right = socket.socketpair()
+
+            def _send() -> None:
+                try:
+                    right.sendall(payload)
+                finally:
+                    right.close()
+
+            thread = threading.Thread(target=_send, daemon=True)
+            thread.start()
+            return left, thread
+
+        left, thread = _serve(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+        try:
+            resp = response_cls(left, method="GET")
+            resp.begin()
+            assert b"ok" == resp.read()
+            resp.close()
+        finally:
+            left.close()
+            thread.join(5)
+
+        left, thread = _serve(
+            b"HTTP/1.1 200 OK\r\nX: "
+            + b"a" * (HTTP01_MAX_WIRE_BYTES + 1)
+            + b"\r\n\r\n"
+        )
+        try:
+            resp = response_cls(left, method="GET")
+            with pytest.raises(Exception) as err:
+                resp.begin()
+            assert f"exceeds {HTTP01_MAX_WIRE_BYTES} bytes" in str(err.value)
+            resp.close()
+        finally:
+            left.close()
+            thread.join(5)
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            old_pool = adapter.get_connection("http://192.0.2.1/tok", {})
+        assert old_pool.ConnectionCls.response_class is not HTTPConnection.response_class
+        assert hasattr(old_pool.ConnectionCls, "http01_deadline")
+
+    with _Http01Session() as session:
+        assert session.get_redirect_target(Mock(is_redirect=True)) is None
+
+    with requests.Session() as session:
+        pool = session.get_adapter(request.url).get_connection_with_tls_context(
+            request, False
+        )
+        assert pool.ConnectionCls.response_class is HTTPConnection.response_class
+
+
+
+def _http01_serve_once(reply: bytes) -> Any:
+    """Answer one HTTP request on a loopback port with *reply*."""
+    import socket
+    import threading
+
+    listener = socket.create_server(("127.0.0.1", 0))
+
+    def _answer() -> None:
+        conn, _addr = listener.accept()
+        with listener, conn:
+            conn.recv(65536)
+            try:
+                conn.sendall(reply)
+            except OSError:
+                # the client hung up before it had read everything
+                pass
+
+    thread = threading.Thread(target=_answer, daemon=True)
+    thread.start()
+    return listener.getsockname()[1], thread
+
+
+def test_274_http01_single_get_caps_header_section(logger: logging.Logger) -> None:
+    """A reply with an oversized header section is not parsed at all"""
+    from http.cookiejar import CookieJar
+
+    from acme2certifier.acme_srv.helpers.network import (
+        HTTP01_MAX_WIRE_BYTES,
+        _http01_read_body_capped,
+        _http01_single_get,
+    )
+
+    def _get(reply: bytes) -> Any:
+        port, thread = _http01_serve_once(reply)
+        result = _http01_single_get(
+            logger,
+            f"http://127.0.0.1:{port}/tok",
+            {"Host": "example.com", "Connection": "close"},
+            verify=False,
+            timeout=5,
+            proxies={},
+        )
+        thread.join(5)
+        return result
+
+    # well-formed replies of ordinary size still validate
+    for reply in (
+        b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\ntoken.thumb",
+        b"HTTP/1.1 200 OK\r\n\r\ntoken.thumb",
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+        b"5\r\ntoken\r\n6\r\n.thumb\r\n0\r\n\r\n",
+        b"HTTP/1.1 200 OK\r\nX: " + b"a" * 32768 + b"\r\n\r\ntoken.thumb",
+    ):
+        req, status, err = _get(reply)
+        assert err is None
+        assert 200 == status
+        assert ("token.thumb", None) == _http01_read_body_capped(logger, req)
+
+    # 6.4 MB of headers in 98 lines, which http.client lets through; the bare
+    # CRs make the header parser turn each line into 3400 cookies
+    cookies = b"\r".join(b"Set-Cookie:%06d=" % number for number in range(3400))
+    header_lines = (cookies + b"\r\n") * 98
+    assert len(header_lines) > 90 * HTTP01_MAX_WIRE_BYTES
+    with patch.object(CookieJar, "extract_cookies") as mock_extract:
+        req, status, err = _get(
+            b"HTTP/1.1 200 OK\r\n" + header_lines + b"\r\ntoken.thumb"
+        )
+    assert req is None
+    assert 500 == status
+    assert err is not None
+    mock_extract.assert_not_called()
+
+    # chunk framing and trailers are counted like the body itself
+    req, status, err = _get(
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+        b"5\r\ntoken\r\n0\r\n" + b"Trailer: x\r\n" * 8192 + b"\r\n"
+    )
+    if req is None:
+        assert 500 == status
+        assert err is not None
+        assert f"exceeds {HTTP01_MAX_WIRE_BYTES} bytes" in err or "Connection" in err
+    else:
+        assert err is None
+        body, err = _http01_read_body_capped(logger, req)
+        assert body is None
+        assert "HTTP-01 response read failed" in err
+        assert f"exceeds {HTTP01_MAX_WIRE_BYTES} bytes" in err
+
+    # chunk size -1 must not read the rest of the connection in one piece.
+    # urllib3 < 2.8.1 accepts -1 and the wire cap stops the read; 2.8.1 rejects
+    # the size as InvalidChunkLength before any payload is taken.
+    req, status, err = _get(
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+        b"-1\r\n" + b"A" * (HTTP01_MAX_WIRE_BYTES + 1024)
+    )
+    if req is None:
+        assert 500 == status
+        assert err is not None
+        assert f"exceeds {HTTP01_MAX_WIRE_BYTES} bytes" in err or "Connection" in err
+    else:
+        body, err = _http01_read_body_capped(logger, req)
+        assert body is None
+        assert err is not None
+        assert (
+            f"exceeds {HTTP01_MAX_WIRE_BYTES} bytes" in err
+            or "InvalidChunkLength" in err
+            or "Connection broken" in err
+        )
+
+
+def test_275_header_info_get_bound_to_enrollment_certificate(
+    logger: logging.Logger,
+) -> None:
+    """header_info_get() uses the certificate in enrollment, not its CSR"""
+    from acme2certifier.acme_srv.helpers.config import (
+        enrollment_certificate_reset,
+        enrollment_certificate_set,
+    )
+
+    models_mock = MagicMock()
+    dbstore = models_mock.DBstore.return_value
+    dbstore.certificates_search.return_value = [{"header_info": "foreign"}]
+    dbstore.certificate_lookup.return_value = {"header_info": "own"}
+    with patch.dict("sys.modules", {"acme2certifier.acme_srv.db_handler": models_mock}):
+        token = enrollment_certificate_set("certname", logger)
+        try:
+            assert [{"header_info": "own"}] == header_info_get(logger, "csr")
+            dbstore.certificate_lookup.assert_called_with(
+                "name", "certname", ("id", "name", "header_info")
+            )
+            dbstore.certificates_search.assert_not_called()
+            # any other search field goes to the database unchanged
+            assert [{"header_info": "foreign"}] == header_info_get(
+                logger, "cert_raw", field_name="cert_raw"
+            )
+        finally:
+            enrollment_certificate_reset(token, logger)
+        assert [{"header_info": "foreign"}] == header_info_get(logger, "csr")
+
+
+def _serve(handler_cls):
+    """Start a loopback HTTP server and return it with its base URL."""
+    import threading
+    from http.server import HTTPServer
+
+    server = HTTPServer(("127.0.0.1", 0), handler_cls)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, f"http://127.0.0.1:{server.server_port}"
+
+
+def test_276_request_operation_refuses_cross_origin_redirect(
+    logger: logging.Logger,
+) -> None:
+    """A CA 302 to another origin must not be followed."""
+    from http.server import BaseHTTPRequestHandler
+
+    internal_hits = []
+
+    class Internal(BaseHTTPRequestHandler):
+        def do_GET(self):
+            internal_hits.append(self.path)
+            body = b'{"db_password": "secret"}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args):
+            return
+
+    internal, internal_url = _serve(Internal)
+
+    class CA(BaseHTTPRequestHandler):
+        def do_PUT(self):
+            self.send_response(302)
+            self.send_header("Location", f"{internal_url}/config.json")
+            self.end_headers()
+
+        def log_message(self, *_args):
+            return
+
+    ca, ca_url = _serve(CA)
+    try:
+        code, content = request_operation(
+            logger, url=f"{ca_url}/revoke", method="put", payload={}, verify=False
+        )
+        assert internal_hits == []
+        assert code == 500
+        assert "Redirect to another origin refused" in str(content)
+    finally:
+        ca.shutdown()
+        internal.shutdown()
+
+
+def test_277_request_operation_follows_same_origin_redirect(
+    logger: logging.Logger,
+) -> None:
+    """A same-origin CA redirect is still followed."""
+    from http.server import BaseHTTPRequestHandler
+
+    class CA(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/start":
+                self.send_response(302)
+                self.send_header("Location", "/final")
+                self.end_headers()
+                return
+            body = b'{"ok": true}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args):
+            return
+
+    ca, ca_url = _serve(CA)
+    try:
+        assert (200, {"ok": True}) == request_operation(
+            logger, url=f"{ca_url}/start", method="get", verify=False
+        )
+    finally:
+        ca.shutdown()
+
+
+def test_278_request_operation_unfollowed_redirect_is_error(
+    logger: logging.Logger,
+    capture_logs: Callable[..., AbstractContextManager[Any]],
+) -> None:
+    """A 3xx that is not followed is reported as an error, not parsed as JSON."""
+    from http.server import BaseHTTPRequestHandler
+
+    class CA(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(302)
+            self.end_headers()
+
+        def log_message(self, *_args):
+            return
+
+    ca, ca_url = _serve(CA)
+    try:
+        with capture_logs("test_a2c", level="INFO") as lcm:
+            assert (302, "Redirect refused") == request_operation(
+                logger, url=f"{ca_url}/gone", method="get", verify=False
+            )
+        assert (
+            "ERROR:test_a2c:Request_operation refused to follow a redirect (302) to None"
+            in lcm.output
+        )
+    finally:
+        ca.shutdown()
+
+
+def test_279_session_redirect_restores_instance_send() -> None:
+    """A Session with an instance send keeps that send after a same-origin redirect."""
+    from http.server import BaseHTTPRequestHandler
+
+    class CA(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/start":
+                self.send_response(302)
+                self.send_header("Location", "/final")
+                self.end_headers()
+                return
+            body = b"ok"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args):
+            return
+
+    ca, ca_url = _serve(CA)
+    session = requests.Session()
+    original_send = session.send
+    session.send = original_send
+    try:
+        response = session.get(f"{ca_url}/start", verify=False, timeout=5)
+        assert response.status_code == 200
+        assert session.send is original_send
+    finally:
+        session.close()
+        ca.shutdown()
+
+
+

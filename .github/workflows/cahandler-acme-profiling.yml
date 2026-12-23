@@ -293,6 +293,7 @@ jobs:
             acme_account_email: grindsa@foo.bar
             profile: profile_1
             enrollment_config_log: True
+            profile_ignore_unsupported: True
           EXTRA_SECTIONS: |
             [EABhandler]
             eab_handler_module: acme2certifier.eabhandlers.kid_profile_handler
@@ -432,6 +433,7 @@ jobs:
             acme_account_email: grindsa@foo.bar
             profile: profile_1
             enrollment_config_log: True
+            profile_ignore_unsupported: True
           EXTRA_SECTIONS: |
             [EABhandler]
             eab_handler_module: acme2certifier.eabhandlers.kid_profile_handler

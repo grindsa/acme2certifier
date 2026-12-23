@@ -18,6 +18,7 @@ from acme2certifier.acme_srv.helpers.utils import (
     error_dic_get,
     handler_config_check,
     kerberos_kinit_command_resolve,
+    parameter_name_is_secret,
     radomize_parameter_list,
 )
 
@@ -47,7 +48,7 @@ def test_323_error_dic_get(logger: logging.Logger) -> None:
     assert result == error_dic_get(logger)
 
 
-def test_469_enrollment_config_log(
+def test_324_enrollment_config_log(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """test enrollment_config_log()"""
@@ -68,7 +69,7 @@ def test_469_enrollment_config_log(
     )
 
 
-def test_470_enrollment_config_log_sensitive_name_fragment(
+def test_325_enrollment_config_log_sensitive_name_fragment(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """test enrollment_config_log() skips secret-like attribute name fragments"""
@@ -83,14 +84,14 @@ def test_470_enrollment_config_log_sensitive_name_fragment(
     assert "INFO:test_a2c:Enrollment configuration: ['visible: ok']" in lcm.output
 
 
-def test_471_kerberos_kinit_command_resolve_default(logger: logging.Logger) -> None:
+def test_326_kerberos_kinit_command_resolve_default(logger: logging.Logger) -> None:
     """bare/default kinit is allowed for PATH lookup"""
     assert "kinit" == kerberos_kinit_command_resolve(logger, None)
     assert "kinit" == kerberos_kinit_command_resolve(logger, "kinit")
     assert "kinit" == kerberos_kinit_command_resolve(logger, "  kinit  ")
 
 
-def test_472_kerberos_kinit_command_resolve_absolute(logger: logging.Logger) -> None:
+def test_327_kerberos_kinit_command_resolve_absolute(logger: logging.Logger) -> None:
     """absolute path with basename kinit is accepted"""
     with TemporaryDirectory() as tmpdir:
         kinit_bin = os.path.join(tmpdir, "kinit")
@@ -101,7 +102,7 @@ def test_472_kerberos_kinit_command_resolve_absolute(logger: logging.Logger) -> 
         )
 
 
-def test_473_kerberos_kinit_command_resolve_debian_alternatives(
+def test_328_kerberos_kinit_command_resolve_debian_alternatives(
     logger: logging.Logger,
 ) -> None:
     """Debian/Ubuntu kinit -> kinit.mit symlink is accepted"""
@@ -116,7 +117,7 @@ def test_473_kerberos_kinit_command_resolve_debian_alternatives(
         )
 
 
-def test_474_kerberos_kinit_command_resolve_rejects_relative(
+def test_329_kerberos_kinit_command_resolve_rejects_relative(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """relative paths are rejected"""
@@ -125,7 +126,7 @@ def test_474_kerberos_kinit_command_resolve_rejects_relative(
     assert any(("must be absolute" in msg for msg in lcm.output))
 
 
-def test_475_kerberos_kinit_command_resolve_rejects_wrong_basename(
+def test_330_kerberos_kinit_command_resolve_rejects_wrong_basename(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """absolute paths not named kinit are rejected"""
@@ -134,7 +135,7 @@ def test_475_kerberos_kinit_command_resolve_rejects_wrong_basename(
     assert any(("basename must be 'kinit'" in msg for msg in lcm.output))
 
 
-def test_476_kerberos_kinit_command_resolve_rejects_bad_symlink_target(
+def test_331_kerberos_kinit_command_resolve_rejects_bad_symlink_target(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """kinit symlink pointing at a non-kinit binary is rejected"""
@@ -149,7 +150,7 @@ def test_476_kerberos_kinit_command_resolve_rejects_bad_symlink_target(
         assert any(("resolved basename must be one of" in msg for msg in lcm.output))
 
 
-def test_477_enrollment_config_log(
+def test_332_enrollment_config_log(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """test enrollment_config_log()"""
@@ -169,7 +170,7 @@ def test_477_enrollment_config_log(
     )
 
 
-def test_478_enrollment_config_log(
+def test_333_enrollment_config_log(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """test enrollment_config_log()"""
@@ -191,7 +192,7 @@ def test_478_enrollment_config_log(
 
 
 @patch("acme2certifier.acme_srv.helpers.utils.secrets.randbelow")
-def test_510_radomize_parameter_list(
+def test_334_radomize_parameter_list(
     mock_rand: MagicMock, logger: logging.Logger
 ) -> None:
     """test radomize_parameter_list()"""
@@ -207,7 +208,7 @@ def test_510_radomize_parameter_list(
 
 
 @patch("acme2certifier.acme_srv.helpers.utils.secrets.randbelow")
-def test_511_radomize_parameter_list(
+def test_335_radomize_parameter_list(
     mock_rand: MagicMock, logger: logging.Logger
 ) -> None:
     """test radomize_parameter_list()"""
@@ -223,7 +224,7 @@ def test_511_radomize_parameter_list(
 
 
 @patch("acme2certifier.acme_srv.helpers.utils.secrets.randbelow")
-def test_512_radomize_parameter_list(
+def test_336_radomize_parameter_list(
     mock_rand: MagicMock, logger: logging.Logger
 ) -> None:
     """test radomize_parameter_list()"""
@@ -238,7 +239,7 @@ def test_512_radomize_parameter_list(
     assert "bar1" == myclass.bar
 
 
-def test_527_missing_required_keys(
+def test_337_missing_required_keys(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """test handler_config_check() with missing required keys"""
@@ -262,7 +263,7 @@ def test_527_missing_required_keys(
     )
 
 
-def test_528_all_required_keys_present(logger: logging.Logger) -> None:
+def test_338_all_required_keys_present(logger: logging.Logger) -> None:
 
     class DummyHandler(object):
 
@@ -276,7 +277,7 @@ def test_528_all_required_keys_present(logger: logging.Logger) -> None:
     assert not handler_config_check(logger, dummy_handler, required_keys)
 
 
-def test_529_empty_config(logger: logging.Logger) -> None:
+def test_339_empty_config(logger: logging.Logger) -> None:
 
     class DummyHandler(object):
 
@@ -289,10 +290,88 @@ def test_529_empty_config(logger: logging.Logger) -> None:
     assert not handler_config_check(logger, dummy_handler, required_keys)
 
 
-def test_647_kerberos_kinit_command_resolve_rejects_null_byte(
+def test_340_kerberos_kinit_command_resolve_rejects_null_byte(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
     """paths containing a NUL byte are rejected"""
     with capture_logs("test_a2c", level="ERROR") as lcm:
         assert kerberos_kinit_command_resolve(logger, "/usr/bin/kinit\x00evil") is None
     assert any(("null byte in path" in msg for msg in lcm.output))
+
+
+def test_341_enrollment_config_log_handler_credentials(
+    logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
+) -> None:
+    """enrollment_config_log() leaves out credentials of the CA handlers"""
+
+    class myclass:
+        pass
+
+    myclass.visible = "ok"
+    myclass.auth_key = "hidden"
+    myclass.requester_totp_seed = "hidden"
+    myclass.enrollment_code = "hidden"
+    myclass.eab_hmac_key = "hidden"
+    myclass._jwt_token = "hidden"
+    with capture_logs("test_a2c", level="INFO") as lcm:
+        enrollment_config_log(logger, myclass)
+    assert "INFO:test_a2c:Enrollment configuration: ['visible: ok']" in lcm.output
+    assert parameter_name_is_secret("auth_key")
+    assert parameter_name_is_secret("aws_access_key_id")
+    assert not parameter_name_is_secret("cfssl_url")
+
+
+def test_342_enrollment_config_log_dns_script_variables(
+    logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
+) -> None:
+    """enrollment_config_log() leaves out DNS update script variables"""
+
+    class myclass:
+        pass
+
+    myclass.eab_kid = "kid"
+    myclass.eab_hmac_key = "hmac_val"
+    myclass.dns_update_script_variables = {"CF_Token": "token_val"}
+    myclass.key_size = 2048
+    with capture_logs("test_a2c", level="INFO") as lcm:
+        enrollment_config_log(logger, myclass)
+    assert (
+        "INFO:test_a2c:Enrollment configuration: ['eab_kid: kid', 'key_size: 2048']"
+        in lcm.output
+    )
+    assert "hmac_val" not in "".join(lcm.output)
+    assert "token_val" not in "".join(lcm.output)
+
+
+def test_343_enrollment_config_log_url_userinfo(
+    logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
+) -> None:
+    """enrollment_config_log() hides logins in proxy and cfssl_url values"""
+
+    class myclass:
+        pass
+
+    myclass.proxy = {
+        "http": "http://user:proxy_pw@proxy.local:3128",
+        "https": "socks5://proxy.local:1080",
+    }
+    myclass.cfssl_url = "http://cfssluser:cfssl_pw@cfssl.corp.test:8888"
+    with capture_logs("test_a2c", level="INFO") as lcm:
+        enrollment_config_log(logger, myclass)
+    assert (
+        "INFO:test_a2c:Enrollment configuration: ["
+        "\"proxy: {'http': 'http://***@proxy.local:3128', "
+        "'https': 'socks5://proxy.local:1080'}\", "
+        "'cfssl_url: http://***@cfssl.corp.test:8888']"
+        in lcm.output
+    )
+    assert myclass.proxy["http"] == "http://user:proxy_pw@proxy.local:3128"
+    assert myclass.cfssl_url == "http://cfssluser:cfssl_pw@cfssl.corp.test:8888"
+    myclass.proxy = None
+    myclass.cfssl_url = None
+    with capture_logs("test_a2c", level="INFO") as lcm:
+        enrollment_config_log(logger, myclass)
+    assert (
+        "INFO:test_a2c:Enrollment configuration: ['proxy: None', 'cfssl_url: None']"
+        in lcm.output
+    )

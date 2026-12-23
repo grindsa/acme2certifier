@@ -404,6 +404,65 @@ class TestMsWcceRpc(unittest.TestCase):
         mock_dyn.connect.assert_called_once_with()
         mock_dyn.bind.assert_called_once_with(self.interface)
 
+    @patch("impacket.dcerpc.v5.transport.SMBConnection")
+    def test_025_get_dce_rpc_from_string_binding_smb1(self, mock_smb):
+        """named pipe connect is refused before the login when SMB1 is selected"""
+        from acme2certifier.cahandlers.ms_icpr.rpc import (
+            get_dce_rpc_from_string_binding,
+        )
+        from impacket.dcerpc.v5 import rpcrt
+        from impacket.smb import SMB_DIALECT
+
+        mock_smb.return_value.getDialect.return_value = SMB_DIALECT
+        for do_kerberos in (False, True):
+            dce = get_dce_rpc_from_string_binding(
+                "ncacn_np:10.0.0.1[\\pipe\\cert]",
+                self._target(),
+                do_kerberos=do_kerberos,
+            )
+            with self.assertLogs(level="ERROR") as lcm:
+                with self.assertRaises(rpcrt.DCERPCException) as err:
+                    dce.connect()
+            self.assertIn("SMB1 is not supported", str(err.exception))
+            self.assertIn("10.0.0.1 selected SMB1", lcm.output[0])
+        mock_smb.return_value.login.assert_not_called()
+        mock_smb.return_value.kerberosLogin.assert_not_called()
+        mock_smb.return_value.connectTree.assert_not_called()
+        smb_server = mock_smb.return_value.getSMBServer.return_value
+        self.assertEqual(2, smb_server.close_session.call_count)
+
+    @patch("impacket.dcerpc.v5.transport.SMBConnection")
+    def test_026_get_dce_rpc_from_string_binding_smb2(self, mock_smb):
+        """named pipe connect still logs in when SMB2 or SMB3 is selected"""
+        from acme2certifier.cahandlers.ms_icpr.rpc import (
+            get_dce_rpc_from_string_binding,
+        )
+        from impacket.smb3structs import (
+            SMB2_DIALECT_002,
+            SMB2_DIALECT_21,
+            SMB2_DIALECT_30,
+            SMB2_DIALECT_311,
+        )
+
+        for dialect in (
+            SMB2_DIALECT_002,
+            SMB2_DIALECT_21,
+            SMB2_DIALECT_30,
+            SMB2_DIALECT_311,
+        ):
+            mock_smb.reset_mock()
+            mock_smb.return_value.getDialect.return_value = dialect
+            dce = get_dce_rpc_from_string_binding(
+                "ncacn_np:10.0.0.1[\\pipe\\cert]", self._target()
+            )
+            dce.connect()
+            mock_smb.return_value.login.assert_called_once_with(
+                "user", "pass", "DOMAIN", "", ""
+            )
+            mock_smb.return_value.connectTree.assert_called_once_with("IPC$")
+            smb_server = mock_smb.return_value.getSMBServer.return_value
+            smb_server.close_session.assert_not_called()
+
 
 class TestMsWcceRequest(unittest.TestCase):
     """tests for ms_icpr.request"""
@@ -802,6 +861,76 @@ class TestMsWcceRequest(unittest.TestCase):
         self.assertTrue(
             any("no CA certificates could be extracted" in msg for msg in lcm.output)
         )
+
+    def test_043_certtransblob_marshalling(self):
+        """CERTTRANSBLOB packs bytes at once, with the result of impacket's PBYTE"""
+        import random
+        from impacket.dcerpc.v5.dtypes import PBYTE, ULONG
+        from impacket.dcerpc.v5.ndr import NDRCALL, NDRSTRUCT, NDRUniConformantArray
+        from acme2certifier.cahandlers.ms_icpr.request import CERTTRANSBLOB
+
+        class GenericBlob(NDRSTRUCT):
+            structure = (("cb", ULONG), ("pb", PBYTE))
+
+        class GenericCall(NDRCALL):
+            structure = (("first", GenericBlob), ("second", GenericBlob))
+
+        class Call(NDRCALL):
+            structure = (("first", CERTTRANSBLOB), ("second", CERTTRANSBLOB))
+
+        for ndr64 in (False, True):
+            for size in (0, 1, 2, 3, 4, 5, 1000, 1001):
+                data = bytes(i % 251 for i in range(size))
+                # every pointer draws a random referent id when it is created
+                random.seed(size)
+                generic = GenericCall(isNDR64=ndr64)
+                for name in ("first", "second"):
+                    blob = GenericBlob(isNDR64=ndr64)
+                    blob["cb"] = size
+                    blob["pb"] = data
+                    generic[name] = blob
+                expected = generic.getData()
+
+                random.seed(size)
+                call = Call(isNDR64=ndr64)
+                for name in ("first", "second"):
+                    blob = CERTTRANSBLOB(isNDR64=ndr64)
+                    blob["cb"] = size
+                    blob["pb"] = data
+                    call[name] = blob
+                # impacket's own pack() handles one byte per iteration
+                with patch.object(NDRUniConformantArray, "pack") as mock_pack:
+                    self.assertEqual(expected, call.getData())
+                mock_pack.assert_not_called()
+
+    def test_044_certtransblob_unmarshalling(self):
+        """CERTTRANSBLOB of a parsed response keeps its values and packs again"""
+        from acme2certifier.cahandlers.ms_icpr.request import (
+            CertServerRequestResponse,
+            _blob_bytes,
+            _certtransblob,
+        )
+
+        response = CertServerRequestResponse()
+        response["pdwRequestId"] = 11
+        response["pdwDisposition"] = 3
+        response["pctbCert"] = _certtransblob(b"")
+        response["pctbEncodedCert"] = _certtransblob(b"DER-CERT")
+        response["pctbDispositionMessage"] = _certtransblob(
+            "Issued".encode("utf-16le")
+        )
+        data = response.getData()
+
+        parsed = CertServerRequestResponse(data)
+        self.assertEqual(11, parsed["pdwRequestId"])
+        self.assertEqual(3, parsed["pdwDisposition"])
+        self.assertEqual(b"", _blob_bytes(parsed["pctbCert"]))
+        self.assertEqual(b"DER-CERT", _blob_bytes(parsed["pctbEncodedCert"]))
+        self.assertEqual(
+            "Issued", _blob_bytes(parsed["pctbDispositionMessage"]).decode("utf-16le")
+        )
+        # after parsing, the array is a list with one bytes object per byte
+        self.assertEqual(data, parsed.getData())
 
 
 if __name__ == "__main__":

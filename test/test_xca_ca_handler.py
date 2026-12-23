@@ -819,15 +819,15 @@ class TestACMEHandler(unittest.TestCase):
     @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._revocation_search")
     @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._revocation_insert")
     @patch("acme2certifier.cahandlers.xca_ca_handler.cert_serial_get")
-    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._ca_load")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._cert_row_get")
     @patch("acme2certifier.cahandlers.xca_ca_handler.uts_to_date_utc")
     def test_077_revoke(
-        self, mock_date, mock_ca, mock_serial, mock_rev_insert, mock_search
+        self, mock_date, mock_row, mock_serial, mock_rev_insert, mock_search
     ):
         """CAhandler.revocation no serial"""
         self.cahandler.xdb_file = self.dir_path + "/ca/acme2certifier.xdb"
         mock_date.return_value = "foo"
-        mock_ca.return_value = ("key", "cert", 2)
+        mock_row.return_value = {"issuer": 2, "serial": "3E8"}
         mock_search.return_value = None
         mock_rev_insert.return_value = None
         mock_serial.return_value = 1000
@@ -843,15 +843,15 @@ class TestACMEHandler(unittest.TestCase):
     @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._revocation_search")
     @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._revocation_insert")
     @patch("acme2certifier.cahandlers.xca_ca_handler.cert_serial_get")
-    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._ca_load")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._cert_row_get")
     @patch("acme2certifier.cahandlers.xca_ca_handler.uts_to_date_utc")
     def test_078_revoke(
-        self, mock_date, mock_ca, mock_serial, mock_rev_insert, mock_search
+        self, mock_date, mock_row, mock_serial, mock_rev_insert, mock_search
     ):
         """CAhandler.revocation no serial"""
         self.cahandler.xdb_file = self.dir_path + "/ca/acme2certifier.xdb"
         mock_date.return_value = "foo"
-        mock_ca.return_value = ("key", "cert", 2)
+        mock_row.return_value = {"issuer": 2, "serial": "3E8"}
         mock_search.return_value = "foo"
         mock_rev_insert.return_value = 20
         mock_serial.return_value = 1000
@@ -868,15 +868,15 @@ class TestACMEHandler(unittest.TestCase):
     @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._revocation_search")
     @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._revocation_insert")
     @patch("acme2certifier.cahandlers.xca_ca_handler.cert_serial_get")
-    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._ca_load")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._cert_row_get")
     @patch("acme2certifier.cahandlers.xca_ca_handler.uts_to_date_utc")
     def test_079_revoke(
-        self, mock_date, mock_ca, mock_serial, mock_rev_insert, mock_search, mock_eab
+        self, mock_date, mock_row, mock_serial, mock_rev_insert, mock_search, mock_eab
     ):
         """CAhandler.revocation no serial"""
         self.cahandler.xdb_file = self.dir_path + "/ca/acme2certifier.xdb"
         mock_date.return_value = "foo"
-        mock_ca.return_value = ("key", "cert", 2)
+        mock_row.return_value = {"issuer": 2, "serial": "3E8"}
         mock_search.return_value = None
         mock_rev_insert.return_value = 20
         mock_serial.return_value = 1000
@@ -889,16 +889,16 @@ class TestACMEHandler(unittest.TestCase):
     @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._revocation_search")
     @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._revocation_insert")
     @patch("acme2certifier.cahandlers.xca_ca_handler.cert_serial_get")
-    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._ca_load")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._cert_row_get")
     @patch("acme2certifier.cahandlers.xca_ca_handler.uts_to_date_utc")
     def test_080_revoke(
-        self, mock_date, mock_ca, mock_serial, mock_rev_insert, mock_search, mock_eab
+        self, mock_date, mock_row, mock_serial, mock_rev_insert, mock_search, mock_eab
     ):
         """CAhandler.revocation no serial"""
         self.cahandler.xdb_file = self.dir_path + "/ca/acme2certifier.xdb"
         self.cahandler.eab_profiling = True
         mock_date.return_value = "foo"
-        mock_ca.return_value = ("key", "cert", 2)
+        mock_row.return_value = {"issuer": 2, "serial": "3E8"}
         mock_search.return_value = None
         mock_rev_insert.return_value = 20
         mock_serial.return_value = 1000
@@ -4267,6 +4267,216 @@ class TestACMEHandler(unittest.TestCase):
             "WARNING:test_a2c:Dropped unbound SAN GeneralNames from CSR; none remain",
             lcm.output,
         )
+
+    @patch("acme2certifier.cahandlers.xca_ca_handler.csr_san_get")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.csr_cn_get")
+    def test_274_requestname_get_ipv6_san(self, mock_cn, mock_san):
+        """CAhandler._requestname_get no cn, first san is an ipv6 address"""
+        mock_cn.return_value = None
+        mock_san.return_value = ["IP:fdca:10::40"]
+        self.assertEqual("fdca:10::40", self.cahandler._requestname_get("csr"))
+
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._revocation_check")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._cert_row_get")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.cert_serial_get")
+    def test_275_revoke_unknown_certificate(
+        self, mock_serial, mock_row, mock_rev_check
+    ):
+        """revoke fails when the submitted certificate is not in the XCA database"""
+        self.cahandler.xdb_file = self.dir_path + "/ca/acme2certifier.xdb"
+        mock_serial.return_value = 1000
+        mock_row.return_value = {}
+        self.assertEqual(
+            (
+                500,
+                "urn:ietf:params:acme:error:serverInternal",
+                "certificate lookup failed",
+            ),
+            self.cahandler.revoke("cert", "reason", None),
+        )
+        self.assertFalse(mock_rev_check.called)
+
+    def test_276_revoke_uses_stored_issuer(self):
+        """revoke files the row under the CA that issued the stored certificate"""
+        self.cahandler.xdb_file = self.dir_path + "/ca/acme2certifier.xdb"
+        cert = self.cahandler._cert_search("name", "client")["cert"]
+        serial = None
+        from acme2certifier.acme_srv.helper import cert_serial_get
+
+        serial = f"{cert_serial_get(self.cahandler.logger, cert):X}"
+        cert_dic = self.cahandler._cert_row_get(cert, serial)
+        issuer = cert_dic.get("issuer")
+        self.assertTrue(issuer)
+        self.assertEqual("0BCC30C544EF26A4", cert_dic.get("serial"))
+        self.cahandler.issuing_ca_name = "root-ca"
+        with patch(
+            "acme2certifier.cahandlers.xca_ca_handler.CAhandler._revocation_check",
+            return_value=(200, None, None),
+        ) as mock_check:
+            self.assertEqual(
+                (200, None, None), self.cahandler.revoke(cert, "reason", None)
+            )
+        mock_check.assert_called_once()
+        self.assertEqual(issuer, mock_check.call_args[0][1])
+
+    def test_277_serial_lookup_values_strips_leading_zeros(self):
+        """serial lookup also tries the value without leading zeros."""
+        self.assertEqual(
+            ["0ABC", "ABC"],
+            self.cahandler._serial_lookup_values("0abc"),
+        )
+
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._db_close")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._db_open")
+    def test_278_cert_row_get_fetchall_error(self, mock_open, mock_close):
+        """_cert_row_get logs a fetchall failure and returns no match."""
+        self.cahandler.cursor = Mock()
+        self.cahandler.cursor.fetchall.side_effect = Exception("fetch failed")
+        with self.assertLogs("test_a2c", level="ERROR") as lcm:
+            self.assertEqual({}, self.cahandler._cert_row_get("cert", "0ABC"))
+        self.assertIn(
+            "ERROR:test_a2c:Certificate search in database failed: fetch failed",
+            lcm.output,
+        )
+        self.assertTrue(mock_open.called)
+        self.assertTrue(mock_close.called)
+
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._db_close")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._db_open")
+    def test_279_cert_row_get_decode_error(self, mock_open, mock_close):
+        """_cert_row_get logs a decode failure and returns no match."""
+        self.cahandler.cursor = Mock()
+        self.cahandler.cursor.fetchall.return_value = []
+        with patch(
+            "acme2certifier.cahandlers.xca_ca_handler.b64_url_recode",
+            side_effect=Exception("decode failed"),
+        ):
+            with self.assertLogs("test_a2c", level="ERROR") as lcm:
+                self.assertEqual({}, self.cahandler._cert_row_get("cert", "ABC"))
+        self.assertIn(
+            "ERROR:test_a2c:Certificate issuer lookup in database failed: decode failed",
+            lcm.output,
+        )
+        self.assertTrue(mock_open.called)
+        self.assertTrue(mock_close.called)
+
+    def test_280_cert_issuer_get_from_stored_row(self):
+        """_cert_issuer_get returns the issuer of the matching stored certificate."""
+        self.cahandler.xdb_file = self.dir_path + "/ca/acme2certifier.xdb"
+        cert = self.cahandler._cert_search("name", "client")["cert"]
+        from acme2certifier.acme_srv.helper import cert_serial_get
+
+        serial = f"{cert_serial_get(self.cahandler.logger, cert):X}"
+        issuer = self.cahandler._cert_issuer_get(cert, serial)
+        self.assertTrue(issuer)
+        self.assertIsNone(self.cahandler._cert_issuer_get("not-a-cert", serial))
+
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._identifier_check")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.dict_from_row")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._db_close")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._db_open")
+    def test_281_revocation_search_filters_by_ca_id(
+        self, mock_open, mock_close, mock_dicfrow, mock_id_check
+    ):
+        """revocation search can restrict the query to one CA id."""
+        mock_id_check.return_value = True
+        mock_dicfrow.return_value = {"foo": "bar"}
+        self.cahandler.cursor = Mock()
+        self.assertEqual(
+            {"foo": "bar"},
+            self.cahandler._revocation_search("serial", "0ABC", 4),
+        )
+        self.assertEqual(["0ABC", 4], self.cahandler.cursor.execute.call_args[0][1])
+        self.assertTrue(mock_open.called)
+        self.assertTrue(mock_close.called)
+
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._template_load")
+    def test_282_template_check(self, mock_load):
+        """CAhandler._template_check() template without DN attributes is accepted"""
+        self.cahandler.template_name = "template"
+        mock_load.return_value = ({}, {"validity": 30})
+        self.assertFalse(self.cahandler._template_check())
+
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._template_load")
+    def test_283_template_check(self, mock_load):
+        """CAhandler._template_check() nothing loaded for the requested template"""
+        self.cahandler.template_name = "notexist"
+        mock_load.return_value = ({}, {})
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            self.assertEqual(
+                "template lookup failed", self.cahandler._template_check()
+            )
+        self.assertIn(
+            "ERROR:test_a2c:template lookup failed: template 'notexist' not found or not readable",
+            lcm.output,
+        )
+
+    @patch("acme2certifier.cahandlers.xca_ca_handler.eab_profile_header_info_check")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._cert_sign")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._ca_load")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._csr_import")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._requestname_get")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._db_check")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._config_check")
+    def test_284_enroll_template_not_found(
+        self,
+        mock_chk,
+        mock_dbchk,
+        mock_reqname,
+        mock_csr,
+        mock_ca,
+        mock_sign,
+        mock_prof,
+    ):
+        """CAhandler.enroll() template missing in database - no import, no signing"""
+        self.cahandler.xdb_file = self.dir_path + "/ca/acme2certifier.xdb"
+        self.cahandler.template_name = "notexist"
+        mock_chk.return_value = None
+        mock_dbchk.return_value = None
+        mock_prof.return_value = None
+        with self.assertLogs("test_a2c", level="INFO"):
+            self.assertEqual(
+                ("template lookup failed", None, None, None),
+                self.cahandler.enroll("csr"),
+            )
+        self.assertFalse(mock_reqname.called)
+        self.assertFalse(mock_csr.called)
+        self.assertFalse(mock_ca.called)
+        self.assertFalse(mock_sign.called)
+
+    @patch("acme2certifier.cahandlers.xca_ca_handler.eab_profile_header_info_check")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._cert_sign")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._ca_load")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.build_pem_file")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.b64_url_recode")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._csr_import")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._requestname_get")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._db_check")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._config_check")
+    def test_285_enroll_template_found(
+        self,
+        mock_chk,
+        mock_dbchk,
+        mock_reqname,
+        mock_csr,
+        mock_b64,
+        mock_build,
+        mock_ca,
+        mock_sign,
+        mock_prof,
+    ):
+        """CAhandler.enroll() template present in database - import and signing go on"""
+        self.cahandler.xdb_file = self.dir_path + "/ca/acme2certifier.xdb"
+        self.cahandler.template_name = "template"
+        mock_chk.return_value = None
+        mock_dbchk.return_value = None
+        mock_prof.return_value = None
+        mock_reqname.return_value = "client.example"
+        mock_ca.return_value = ("key", "cert", 1)
+        mock_sign.return_value = ("bundle", "raw")
+        self.assertEqual((None, "bundle", "raw", None), self.cahandler.enroll("csr"))
+        self.assertTrue(mock_csr.called)
+        self.assertTrue(mock_sign.called)
 
 
 if __name__ == "__main__":

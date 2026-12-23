@@ -251,6 +251,7 @@ jobs:
             acme_account_email: grindsa@foo.bar
             allowed_domainlist: ["bar.local", "*.acme"]
             enrollment_config_log: True
+            profile_ignore_unsupported: True
 
       - uses: ./.github/actions/wf_specific/acme_ca_handler/post_cfg_common
         with:
@@ -365,6 +366,7 @@ jobs:
             acme_account_email: grindsa@foo.bar
             allowed_domainlist: ["bar.local", "*.acme"]
             enrollment_config_log: True
+            profile_ignore_unsupported: True
 
       - uses: ./.github/actions/wf_specific/acme_ca_handler/post_cfg_common
         with:

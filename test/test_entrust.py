@@ -1720,6 +1720,27 @@ class TestACMEHandler(unittest.TestCase):
         self.assertFalse(mock_root.called)
         self.assertTrue(self.cahandler.allow_shortname_from_fqdn)
 
+    @patch("acme2certifier.cahandlers.entrust_ca_handler.eab_profile_header_info_check")
+    def test_100_enroll_check_rebuilds_session_from_profile(self, mock_eab):
+        """_enroll_check rebuilds the client-cert session from profile attributes"""
+
+        def _apply_profile(_logger, cahandler, _csr, _field):
+            cahandler.client_cert = "kid-cert"
+            cahandler.client_key = "kid-key"
+            cahandler.username = "kid"
+            cahandler.password = "kid-password"
+            return "stop"
+
+        mock_eab.side_effect = _apply_profile
+        self.cahandler.eab_profiling = True
+        self.cahandler.client_cert = "server-cert"
+        self.cahandler.client_key = "server-key"
+        self.cahandler.username = "admin"
+        self.cahandler.password = "admin-password"
+        self.assertEqual("stop", self.cahandler._enroll_check("csr"))
+        self.assertEqual(("kid-cert", "kid-key"), self.cahandler.session.cert)
+        self.assertEqual(("kid", "kid-password"), self.cahandler.session.auth)
+
 
 if __name__ == "__main__":
 

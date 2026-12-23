@@ -41,6 +41,7 @@ class CAhandler(object):
         self.api_host = None
         self.ca_bundle = True
         self.ca_name = None
+        self.cert_file = None
         self.cert_passphrase = None
         self.cert_profile_name = None
         self.eab_handler = None
@@ -198,6 +199,28 @@ class CAhandler(object):
 
         self.logger.debug("CAhandler._config_enrollmentcode_load() ended")
 
+    def _session_load(self) -> None:
+        """build the requests session from handler attributes"""
+        self.logger.debug("CAhandler._session_load()")
+
+        if self.cert_file and self.cert_passphrase:
+            with requests.Session() as self.session:
+                client_session_apply(
+                    self.session,
+                    pkcs12_filename=self.cert_file,
+                    pkcs12_password=self.cert_passphrase,
+                    mount_url=self.api_host,
+                    pkcs12_adapter_cls=Pkcs12Adapter,
+                )
+        else:
+            self.session = None
+            self.logger.error(
+                '%s: "cert_file"/"cert_passphrase" parameter is missing in configuration file',
+                CONFIGURATION_ERROR_DETAIL,
+            )
+
+        self.logger.debug("CAhandler._session_load() ended")
+
     def _config_session_load(self, config_dic: Any):
         self.logger.debug("CAhandler._config_session_load()")
 
@@ -209,24 +232,10 @@ class CAhandler(object):
                 self.logger, config_dic, "cert_passphrase", current=self.cert_passphrase
             )
 
-        if (
-            config_dic
-            and "cert_file" in config_dic["CAhandler"]
-            and self.cert_passphrase
-        ):
-            with requests.Session() as self.session:
-                client_session_apply(
-                    self.session,
-                    pkcs12_filename=config_dic["CAhandler"]["cert_file"],
-                    pkcs12_password=self.cert_passphrase,
-                    mount_url=self.api_host,
-                    pkcs12_adapter_cls=Pkcs12Adapter,
-                )
-        else:
-            self.logger.error(
-                '%s: "cert_file"/"cert_passphrase" parameter is missing in configuration file',
-                CONFIGURATION_ERROR_DETAIL,
-            )
+        if config_dic and "cert_file" in config_dic["CAhandler"]:
+            self.cert_file = config_dic["CAhandler"]["cert_file"]
+
+        self._session_load()
 
         self.logger.debug("CAhandler._config_session_load() ended")
 
@@ -447,6 +456,9 @@ class CAhandler(object):
             error = eab_profile_header_info_check(
                 self.logger, self, csr, self.profile_mapping_field
             )
+            if self.eab_profiling:
+                # cert_file/cert_passphrase may have been replaced by the eab profile
+                self._session_load()
 
             if not error:
                 # cnroll certificate
@@ -501,6 +513,8 @@ class CAhandler(object):
         # modify handler configuration in case of eab profiling
         if self.eab_profiling:
             eab_profile_revocation_check(self.logger, self, cert)
+            # cert_file/cert_passphrase may have been replaced by the eab profile
+            self._session_load()
 
         # get cert serial number and issuerdn
         cert_serial = cert_serial_get(self.logger, cert, hexformat=True)

@@ -2,7 +2,6 @@
 """ca handler for Insta Certifier via REST-API class"""
 
 from __future__ import print_function
-import textwrap
 import math
 import time
 from typing import Any, List, Tuple, Dict, Optional
@@ -14,7 +13,9 @@ from requests.auth import HTTPBasicAuth
 from acme2certifier.acme_srv.helper import (
     b64_decode,
     b64_encode,
+    b64_wrap,
     cert_pem2der,
+    cert_raw_equal,
     cert_serial_get,
     config_eab_profile_load,
     config_enroll_config_log_load,
@@ -254,7 +255,12 @@ class CAhandler(object):
         return api_response
 
     def _certificate_revoke(
-        self, serial: str, ca_dic: Dict[str, str], rev_reason: str, rev_date: str
+        self,
+        serial: str,
+        ca_dic: Dict[str, str],
+        rev_reason: str,
+        rev_date: str,
+        cert: str,
     ) -> Tuple[int, str, str]:
         self.logger.debug("CAhandler._certificate_revoke()")
 
@@ -272,15 +278,51 @@ class CAhandler(object):
                 len(cert_dic["certificates"]) > 0
                 and "href" in cert_dic["certificates"][0]
             ):
+                href = cert_dic["certificates"][0]["href"]
+                _err, held_dic = self._api_get_json(href)
+                held = None
+                if isinstance(held_dic, dict):
+                    held = (
+                        held_dic.get("certificate")
+                        or held_dic.get("pem")
+                        or held_dic.get("cert")
+                    )
+                if not cert_raw_equal(self.logger, cert, held):
+                    self.logger.error("Certificate was not issued by this CA")
+                    return (
+                        400,
+                        err_dic["serverinternal"],
+                        "Certificate was not issued by this CA",
+                    )
+                status_url = href + "/status"
+                if not self._api_url_allowed(status_url):
+                    # api credentials ride on the session - do not post outside api_host
+                    self.logger.warning(
+                        "Rejecting CA-provided URL %s (api_host=%s)",
+                        status_url,
+                        self.api_host,
+                    )
+                    return (
+                        500,
+                        err_dic["serverinternal"],
+                        "CA-provided URL host does not match configured api_host",
+                    )
                 # revoke the cert
                 data = {
                     "newStatus": "revoked",
                     "crlReason": rev_reason,
                     "invalidityDate": rev_date,
                 }
-                cert_dic = self._api_post(
-                    cert_dic["certificates"][0]["href"] + "/status", data
-                )
+                cert_dic = self._api_post(status_url, data)
+                if not isinstance(cert_dic, dict):
+                    self.logger.error(
+                        "CA revocation returned an unexpected response"
+                    )
+                    return (
+                        500,
+                        err_dic["serverinternal"],
+                        "CA revocation failed",
+                    )
                 if "status" in cert_dic:
                     code = 400
                     message = err_dic["alreadyrevoked"]
@@ -454,6 +496,9 @@ class CAhandler(object):
         error = eab_profile_header_info_check(
             self.logger, self, csr, self.profile_mapping_field
         )
+        if self.eab_profiling:
+            # api_user/api_password may have been replaced by the eab profile
+            self._auth_set()
 
         self.logger.debug("CAhandler._csr_check() ended with: %s", error)
         return error
@@ -646,7 +691,7 @@ class CAhandler(object):
         if pem_list:
             pem_file = ""
             for cert in pem_list:
-                pem_file = f"{pem_file}-----BEGIN CERTIFICATE-----\n{textwrap.fill(cert, 64)}\n-----END CERTIFICATE-----\n"
+                pem_file = f"{pem_file}-----BEGIN CERTIFICATE-----\n{b64_wrap(cert)}\n-----END CERTIFICATE-----\n"
         else:
             pem_file = None
 
@@ -788,13 +833,16 @@ class CAhandler(object):
         rejected = False
 
         if poll_identifier:
-            (
-                error,
-                cert_bundle,
-                cert_raw,
-                poll_identifier,
-                rejected,
-            ) = self._request_poll(poll_identifier)
+            if self.eab_profiling:
+                error = self._csr_check(_csr)
+            if not error:
+                (
+                    error,
+                    cert_bundle,
+                    cert_raw,
+                    poll_identifier,
+                    rejected,
+                ) = self._request_poll(poll_identifier)
         else:
             self.logger.debug(
                 "skipping cert: %s as there is no poll_identifier", cert_name
@@ -817,6 +865,8 @@ class CAhandler(object):
         # modify handler configuration in case of eab profiling
         if self.eab_profiling:
             eab_profile_revocation_check(self.logger, self, cert)
+            # api_user/api_password may have been replaced by the eab profile
+            self._auth_set()
 
         # lookup REST-PATH of issuing CA
         ca_dic = self._ca_get_properties("name", self.ca_name)
@@ -825,7 +875,7 @@ class CAhandler(object):
             serial = cert_serial_get(self.logger, cert)
             if serial:
                 code, message, detail = self._certificate_revoke(
-                    serial, ca_dic, rev_reason, rev_date
+                    serial, ca_dic, rev_reason, rev_date, cert
                 )
             else:
                 code = 404
@@ -855,6 +905,11 @@ class CAhandler(object):
             except Exception:
                 # cert is a binary der encoded object
                 cert_raw = b64_encode(self.logger, cert)
+
+            if self.eab_profiling:
+                eab_profile_revocation_check(self.logger, self, cert_raw)
+                # api_user/api_password may have been replaced by the eab profile
+                self._auth_set()
 
             # lookup REST-PATH of issuing CA
             ca_dic = self._ca_get_properties("name", self.ca_name)

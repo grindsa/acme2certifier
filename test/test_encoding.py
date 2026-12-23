@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import base64
 import logging
+import textwrap
 
 import pytest
 
@@ -15,6 +16,7 @@ from acme2certifier.acme_srv.helpers.encoding import (
     b64_url_decode,
     b64_url_encode,
     b64_url_recode,
+    b64_wrap,
     b64decode_pad,
     build_pem_file,
     convert_byte_to_string,
@@ -264,3 +266,41 @@ class TestEncoding:
         assert "thisisateststring" == b64_url_decode(
             logger, "dGhpc2lzYXRlc3RzdHJpbmc    "
         )
+
+    def test_048_b64_wrap(self) -> None:
+        """test b64_wrap() with empty, one-line, full-line and multi-line input"""
+        assert "" == b64_wrap("")
+        assert "a" * 63 == b64_wrap("a" * 63)
+        assert "a" * 64 == b64_wrap("a" * 64)
+        assert f"{'a' * 64}\n{'a' * 64}\naaa" == b64_wrap("a" * 131)
+
+    def test_049_b64_wrap(self) -> None:
+        """test b64_wrap() with bytes and with a width other than 64"""
+        assert f"{'a' * 64}\na" == b64_wrap(b"a" * 65)
+        assert "aaaa\naaaa\na" == b64_wrap("a" * 9, 4)
+
+    def test_050_b64_wrap(self) -> None:
+        """test b64_wrap() with input that contains line breaks already"""
+        assert f"{'a' * 64}\n{'b' * 64}\ncc" == b64_wrap(
+            f"{'a' * 64}\n{'b' * 64}\ncc\n"
+        )
+        assert f"{'a' * 64}\n{'a' * 12}{'b' * 52}\n{'b' * 24}" == b64_wrap(
+            f"{'a' * 76}\r\n{'b' * 76}\r\n"
+        )
+
+    def test_051_build_pem_file(
+        self, logger: logging.Logger, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """test build_pem_file with a very long CSR, folded without textwrap.fill()"""
+
+        def _fill(*_args, **_kwargs):
+            raise AssertionError("base64 must not be folded with textwrap.fill()")
+
+        monkeypatch.setattr(textwrap, "fill", _fill)
+        csr = "A" * 1000000
+        result = build_pem_file(logger, None, csr, True, True).split("\n")
+        assert "-----BEGIN CERTIFICATE REQUEST-----" == result[0]
+        assert ["-----END CERTIFICATE REQUEST-----", ""] == result[-2:]
+        assert 15625 == len(result[1:-2])
+        assert {64} == {len(line) for line in result[1:-2]}
+        assert csr == "".join(result[1:-2])

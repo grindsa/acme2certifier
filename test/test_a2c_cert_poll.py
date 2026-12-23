@@ -80,7 +80,7 @@ class TestA2CCertPoll(unittest.TestCase):
 
         mock_cert.poll.assert_not_called()
 
-    def test_004_main_skips_missing_poll_identifier(self):
+    def test_003_main_skips_missing_poll_identifier(self):
         """main() skips processing certs without poll_identifier"""
         mock_cert_cm = MagicMock()
         mock_cert = MagicMock()
@@ -126,7 +126,7 @@ class TestA2CCertPoll(unittest.TestCase):
         mock_cert.poll.assert_called_once_with("c1", "p1", "csr1", "o1")
         self.assertEqual(mock_logger.warning.call_count, 2)
 
-    def test_005_module_main_entrypoint(self):
+    def test_004_module_main_entrypoint(self):
         """``__main__`` guard calls main()"""
         import runpy
 

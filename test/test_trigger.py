@@ -425,12 +425,16 @@ class TestACMEHandler(unittest.TestCase):
         self.trigger.dbstore.certificate_add.side_effect = Exception(
             "exc_trigger_order_add"
         )
-        with self.assertLogs("test_a2c", level="INFO") as lcm:
-            self.trigger._payload_process("payload")
+        with patch.object(self.trigger, "_order_status_valid_set") as mock_valid:
+            with self.assertLogs("test_a2c", level="INFO") as lcm:
+                result = self.trigger._payload_process("payload")
         self.assertIn(
             "CRITICAL:test_a2c:Database error: failed to add certificate during trigger processing: exc_trigger_order_add",
             lcm.output,
         )
+        # no certificate in the database, so no valid order and no OK for the ca
+        self.assertEqual((500, "certificate store failed", None), result)
+        mock_valid.assert_not_called()
 
     @patch("acme2certifier.acme_srv.trigger.load_config")
     def test_023_config_load(self, mock_load_cfg):
@@ -1318,7 +1322,9 @@ class TestACMEHandler(unittest.TestCase):
         self.trigger.eab_profiling = True
         self.trigger.eab_handler_class = Mock()
         with (
-            patch.object(self.trigger, "_eab_processing_csr", return_value="csr"),
+            patch.object(
+                self.trigger, "_eab_processing_csr", return_value=("csr", "certname")
+            ),
             patch.object(
                 self.trigger,
                 "_eab_cahandler_profile",
@@ -1402,16 +1408,18 @@ class TestACMEHandler(unittest.TestCase):
         """profiling off does not look up a processing CSR"""
         self.trigger.eab_profiling = False
         self.trigger.eab_handler_class = Mock()
-        self.assertIsNone(self.trigger._eab_processing_csr("pem"))
+        self.assertEqual((None, None), self.trigger._eab_processing_csr("pem"))
 
     def test_070_eab_processing_csr_unique(self):
-        """a unique processing-order match returns its CSR"""
+        """a unique processing-order match returns its CSR and certificate name"""
         self.trigger.eab_profiling = True
         self.trigger.eab_handler_class = Mock()
         with patch.object(
-            self.trigger, "_certname_lookup", return_value=[{"csr": "csr1"}]
+            self.trigger,
+            "_certname_lookup",
+            return_value=[{"csr": "csr1", "cert_name": "cert1"}],
         ):
-            self.assertEqual("csr1", self.trigger._eab_processing_csr("pem"))
+            self.assertEqual(("csr1", "cert1"), self.trigger._eab_processing_csr("pem"))
 
     def test_071_eab_processing_csr_ambiguous(self):
         """non-unique matches do not return a CSR"""
@@ -1422,7 +1430,160 @@ class TestACMEHandler(unittest.TestCase):
             "_certname_lookup",
             return_value=[{"csr": "a"}, {"csr": "b"}],
         ):
-            self.assertIsNone(self.trigger._eab_processing_csr("pem"))
+            self.assertEqual((None, None), self.trigger._eab_processing_csr("pem"))
+
+    @patch("importlib.import_module")
+    @patch("acme2certifier.acme_srv.trigger.csr_pubkey_get")
+    @patch("acme2certifier.acme_srv.certificate.Certificate.certlist_search")
+    @patch("acme2certifier.acme_srv.trigger.cert_pubkey_get")
+    def test_072_trigger__certname_lookup(
+        self, mock_cert_pub, mock_search_list, mock_csr_pub, mock_import
+    ) -> None:
+        """trigger._certname_lookup() skips a csr whose public key cannot be read"""
+        mock_cert_pub.return_value = "foo"
+        mock_csr_pub.side_effect = [Exception("Unknown key type"), "foo"]
+        mock_search_list.return_value = [
+            {"csr": "badcsr", "name": "bad_name", "order__name": "bad_order"},
+            {"csr": "csr", "name": "cert_name", "order__name": "order_name"},
+        ]
+        mock_import.return_value = importlib.import_module(
+            "acme2certifier.share.skeletons.ca_handler.skeleton_ca_handler"
+        )
+        with self.assertLogs("test_a2c", level="WARNING") as lcm:
+            self.assertEqual(
+                [
+                    {
+                        "cert_name": "cert_name",
+                        "order_name": "order_name",
+                        "csr": "csr",
+                    }
+                ],
+                self.trigger._certname_lookup("cert_pem"),
+            )
+        self.assertIn(
+            "WARNING:test_a2c:Skipping certificate bad_name (order=bad_order): public key of csr cannot be read: Unknown key type",
+            lcm.output,
+        )
+
+    @patch("importlib.import_module")
+    @patch("acme2certifier.acme_srv.certificate.Certificate.certlist_search")
+    @patch("acme2certifier.acme_srv.trigger.cert_pubkey_get")
+    def test_073_trigger__certname_lookup(
+        self, mock_cert_pub, mock_search_list, mock_import
+    ) -> None:
+        """trigger._certname_lookup() skips a genuine csr carrying an unknown key type"""
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from acme2certifier.acme_srv.helper import b64_encode, csr_pubkey_get
+
+        key = ec.generate_private_key(ec.SECP256R1())
+        csr_der = (
+            x509.CertificateSigningRequestBuilder()
+            .subject_name(x509.Name([]))
+            .sign(key, hashes.SHA256())
+            .public_bytes(serialization.Encoding.DER)
+        )
+        csr = b64_encode(self.logger, csr_der)
+        # same request, key algorithm id-ecPublicKey (1.2.840.10045.2.1)
+        # swapped for the unassigned 1.2.840.10045.2.9
+        badcsr = b64_encode(
+            self.logger,
+            csr_der.replace(
+                bytes.fromhex("06072a8648ce3d0201"),
+                bytes.fromhex("06072a8648ce3d0209"),
+            ),
+        )
+        mock_cert_pub.return_value = csr_pubkey_get(self.logger, csr)
+        mock_search_list.return_value = [
+            {"csr": badcsr, "name": "bad_name", "order__name": "bad_order"},
+            {"csr": csr, "name": "cert_name", "order__name": "order_name"},
+        ]
+        mock_import.return_value = importlib.import_module(
+            "acme2certifier.share.skeletons.ca_handler.skeleton_ca_handler"
+        )
+        with self.assertLogs("test_a2c", level="WARNING") as lcm:
+            self.assertEqual(
+                [
+                    {
+                        "cert_name": "cert_name",
+                        "order_name": "order_name",
+                        "csr": csr,
+                    }
+                ],
+                self.trigger._certname_lookup("cert_pem"),
+            )
+        self.assertIn(
+            "WARNING:test_a2c:Skipping certificate bad_name (order=bad_order): public key of csr cannot be read: Unknown key type: 1.2.840.10045.2.9",
+            lcm.output,
+        )
+
+    def test_074_eab_cahandler_profile_certificate_bound(self):
+        """the kid lookup runs bound to the matched certificate name"""
+        from acme2certifier.acme_srv.helpers.config import enrollment_certificate_get
+
+        handler = MagicMock()
+        handler.eab_profile_get.side_effect = lambda _csr: {
+            "bound": enrollment_certificate_get()
+        }
+        eab_cls = MagicMock()
+        eab_cls.return_value.__enter__.return_value = handler
+        self.trigger.eab_profiling = True
+        self.trigger.eab_handler_class = eab_cls
+        self.assertEqual(
+            {"bound": "cert1"}, self.trigger._eab_cahandler_profile("csr", "cert1")
+        )
+        self.assertIsNone(enrollment_certificate_get())
+
+    def test_075_eab_cahandler_profile_lookup_failed(self):
+        """A failed kid lookup is not turned into an empty chain profile."""
+        from acme2certifier.acme_srv.helpers.eab_profile import EabProfileLookupError
+
+        handler = MagicMock()
+        handler.eab_profile_get.side_effect = EabProfileLookupError(
+            "eab_kid lookup failed for csr"
+        )
+        eab_cls = MagicMock()
+        eab_cls.return_value.__enter__.return_value = handler
+        self.trigger.eab_profiling = True
+        self.trigger.eab_handler_class = eab_cls
+        with self.assertRaises(EabProfileLookupError):
+            self.trigger._eab_cahandler_profile("csr", "cert1")
+        from acme2certifier.acme_srv.helpers.config import enrollment_certificate_get
+
+        self.assertIsNone(enrollment_certificate_get())
+
+    def test_076_cert_bundle_rewrite_eab_lookup_failed(self):
+        """EAB profile lookup failure fails trigger chain rewrite closed."""
+        from acme2certifier.acme_srv.helpers.cahandler_registry import BoundCAHandler
+        from acme2certifier.acme_srv.helpers.eab_profile import EabProfileLookupError
+
+        ca_handler_module = importlib.import_module(
+            "acme2certifier.share.skeletons.ca_handler.skeleton_ca_handler"
+        )
+        self.trigger.cahandler = BoundCAHandler(
+            ca_handler_module.CAhandler,
+            "CAhandler",
+            "default",
+        )
+        with (
+            patch.object(
+                self.trigger, "_eab_processing_csr", return_value=("csr", "certname")
+            ),
+            patch.object(
+                self.trigger,
+                "_eab_cahandler_profile",
+                side_effect=EabProfileLookupError("kid missing"),
+            ),
+            self.assertLogs("test_a2c", level="ERROR") as lcm,
+        ):
+            error, bundle = self.trigger._cert_bundle_rewrite("bundle", "pem")
+        self.assertEqual("EAB profile lookup failed", error)
+        self.assertIsNone(bundle)
+        self.assertIn(
+            "ERROR:test_a2c:Trigger chain rewrite failed: kid missing",
+            lcm.output,
+        )
 
 
 if __name__ == "__main__":

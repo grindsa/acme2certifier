@@ -2,7 +2,6 @@
 """Encoding and base64 utilities for acme2certifier"""
 
 import base64
-import textwrap
 import logging
 
 B64_DECODE_ERROR = "ERR: b64 decoding error"
@@ -62,20 +61,28 @@ def b64_url_decode(logger: logging.Logger, string: str) -> str:
     return convert_byte_to_string(base64.urlsafe_b64decode(string_padded))
 
 
+def b64_wrap(string: str, width: int = 64) -> str:
+    """break a base64 string into lines of <width> characters"""
+    # never fold with textwrap.fill(): it sees base64 as one overlong word and
+    # copies the rest of it for every line it emits (quadratic in the length)
+    string = "".join(convert_byte_to_string(string).split())
+    return "\n".join(string[pos : pos + width] for pos in range(0, len(string), width))
+
+
 def build_pem_file(logger: logging.Logger, existing, certificate, wrap, csr=False):
     """construct pem_file"""
     logger.debug("Helper.build_pem_file()")
     if csr:
-        pem_file = f"-----BEGIN CERTIFICATE REQUEST-----\n{textwrap.fill(convert_byte_to_string(certificate), 64)}\n-----END CERTIFICATE REQUEST-----\n"
+        pem_file = f"-----BEGIN CERTIFICATE REQUEST-----\n{b64_wrap(certificate)}\n-----END CERTIFICATE REQUEST-----\n"
     else:
         if existing:
             if wrap:
-                pem_file = f"{existing}-----BEGIN CERTIFICATE-----\n{textwrap.fill(convert_byte_to_string(certificate), 64)}\n-----END CERTIFICATE-----\n"
+                pem_file = f"{existing}-----BEGIN CERTIFICATE-----\n{b64_wrap(certificate)}\n-----END CERTIFICATE-----\n"
             else:
                 pem_file = f"{convert_byte_to_string(existing)}-----BEGIN CERTIFICATE-----\n{convert_byte_to_string(certificate)}\n-----END CERTIFICATE-----\n"
         else:
             if wrap:
-                pem_file = f"-----BEGIN CERTIFICATE-----\n{textwrap.fill(convert_byte_to_string(certificate), 64)}\n-----END CERTIFICATE-----\n"
+                pem_file = f"-----BEGIN CERTIFICATE-----\n{b64_wrap(certificate)}\n-----END CERTIFICATE-----\n"
             else:
                 pem_file = f"-----BEGIN CERTIFICATE-----\n{convert_byte_to_string(certificate)}\n-----END CERTIFICATE-----\n"
     return pem_file

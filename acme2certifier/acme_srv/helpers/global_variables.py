@@ -12,6 +12,9 @@ DRYRUN_ENROLLMENT_SKIPPED_DETAIL = (
 # Generic client-visible detail for enrollment failures when CA errors are not forwarded.
 ENROLLMENT_FAILED_DETAIL = "enrollment failed"
 
+# Generic client-visible detail for revocation failures when CA errors are not forwarded.
+REVOCATION_FAILED_DETAIL = "revocation failed"
+
 # Generic client-visible detail for database failures (ACME problem / API error payloads).
 DB_ERROR_MSG = "Database error"
 

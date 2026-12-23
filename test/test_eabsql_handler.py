@@ -203,7 +203,12 @@ class TestEABHandler(unittest.TestCase):
         }
         modules = {"acme2certifier.acme_srv.db_handler": models_mock}
         patch.dict("sys.modules", modules).start()
-        self.assertFalse(self.eabhandler.eab_profile_get("csr"))
+        from acme2certifier.acme_srv.helpers.eab_profile import EabProfileLookupError
+
+        # enrollment: a result lacking the eab_kid field does not mean "no eab_kid"
+        with self.assertRaises(EabProfileLookupError):
+            self.eabhandler.eab_profile_get("csr")
+        self.assertFalse(self.eabhandler.eab_profile_get("cert", revocation=True))
 
     @patch("acme2certifier.eabhandlers.sql_handler.EABhandler.key_file_load")
     def test_015_eab_profile_get(self, mock_key_file_load):
@@ -218,7 +223,12 @@ class TestEABHandler(unittest.TestCase):
         }
         modules = {"acme2certifier.acme_srv.db_handler": models_mock}
         patch.dict("sys.modules", modules).start()
-        self.assertFalse(self.eabhandler.eab_profile_get("csr"))
+        from acme2certifier.acme_srv.helpers.eab_profile import EabProfileLookupError
+
+        # the store has no entry for this kid: an error, not an empty profile
+        with self.assertRaises(EabProfileLookupError):
+            self.eabhandler.eab_profile_get("csr")
+        self.assertFalse(self.eabhandler.eab_profile_get("csr", revocation=True))
 
     @patch("acme2certifier.eabhandlers.sql_handler.EABhandler.key_file_load")
     def test_016_eab_profile_get(self, mock_prof):
@@ -230,8 +240,19 @@ class TestEABHandler(unittest.TestCase):
         models_mock.DBstore().certificate_lookup.side_effect = Exception("ex_db_lookup")
         modules = {"acme2certifier.acme_srv.db_handler": models_mock}
         patch.dict("sys.modules", modules).start()
+        from acme2certifier.acme_srv.helpers.eab_profile import EabProfileLookupError
+
+        # enrollment is refused: a lookup which failed does not mean "no eab_kid"
         with self.assertLogs("test_a2c", level="INFO") as lcm:
-            self.assertFalse(self.eabhandler.eab_profile_get("csr"))
+            with self.assertRaises(EabProfileLookupError):
+                self.eabhandler.eab_profile_get("csr")
+        self.assertIn(
+            "ERROR:test_a2c:Database error while retrieving eab_kid: ex_db_lookup",
+            lcm.output,
+        )
+        # revocation goes on without a profile
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            self.assertFalse(self.eabhandler.eab_profile_get("cert", revocation=True))
         self.assertIn(
             "ERROR:test_a2c:Database error while retrieving eab_kid: ex_db_lookup",
             lcm.output,
@@ -585,32 +606,38 @@ class TestEABHandler(unittest.TestCase):
         self.assertIsNone(result)
 
     def test_045_mac_key_get_missing_db_params(self):
-        """Missing DB params: should return None and log error"""
+        """Missing DB params: should raise and log error"""
+        from acme2certifier.eabhandlers.base import EABStoreError
+
         self.eabhandler.db_host = None
         self.eabhandler.db_name = None
         self.eabhandler.db_user = None
         self.eabhandler.db_password = None
         self.eabhandler.db_system = None
         with self.assertLogs("test_a2c", level="ERROR") as lcm:
-            result = self.eabhandler.mac_key_get("key1")
-        self.assertIsNone(result)
+            with self.assertRaises(EABStoreError):
+                self.eabhandler.mac_key_get("key1")
         self.assertTrue(any("error" in msg.lower() for msg in lcm.output))
 
     @patch("acme2certifier.eabhandlers.sql_handler.EABhandler.key_file_load")
     def test_046_mac_key_get_exception(self, mock_key_file_load):
-        """Exception: should return None and log error"""
+        """Exception: should raise and log error"""
         self.eabhandler.db_host = "host"
         self.eabhandler.db_name = "name"
         self.eabhandler.db_user = "user"
         self.eabhandler.db_password = "pass"
         mock_key_file_load.side_effect = Exception("lookup error")
+        from acme2certifier.eabhandlers.base import EABStoreError
+
         with self.assertLogs("test_a2c", level="ERROR") as lcm:
-            result = self.eabhandler.mac_key_get("key1")
-        self.assertIsNone(result)
+            with self.assertRaises(EABStoreError):
+                self.eabhandler.mac_key_get("key1")
         self.assertTrue(any("error" in msg.lower() for msg in lcm.output))
 
     def test_047_eab_kid_get_exception(self):
-        """Exception branch: should log error and return None"""
+        """Exception branch: should log error and fail closed for enrollment"""
+        from acme2certifier.acme_srv.helpers.eab_profile import EabProfileLookupError
+
         self.eabhandler.db_host = "host"
         self.eabhandler.db_name = "name"
         self.eabhandler.db_user = "user"
@@ -621,7 +648,13 @@ class TestEABHandler(unittest.TestCase):
             DBstore=dbstore_mock
         )
         with self.assertLogs("test_a2c", level="ERROR") as lcm:
-            result = self.eabhandler.eab_kid_get("csr")
+            with self.assertRaises(EabProfileLookupError):
+                self.eabhandler.eab_kid_get("csr")
+        self.assertTrue(
+            any("Database error while retrieving eab_kid" in msg for msg in lcm.output)
+        )
+        with self.assertLogs("test_a2c", level="ERROR") as lcm:
+            result = self.eabhandler.eab_kid_get("cert", revocation=True)
         self.assertIsNone(result)
         self.assertTrue(
             any("Database error while retrieving eab_kid" in msg for msg in lcm.output)
@@ -894,6 +927,49 @@ class TestEABHandler(unittest.TestCase):
         patterns = ["*.foo.bar"]
         self.assertFalse(self.eabhandler._list_regex_check("*.notfoo.bar", patterns))
         self.assertTrue(self.eabhandler._list_regex_check("*.a.foo.bar", patterns))
+
+    @patch("acme2certifier.eabhandlers.sql_handler.EABhandler.key_file_load")
+    def test_067_eab_profile_get_hmac_only_kid(self, mock_key_file_load):
+        """A kid that is in the store with only an hmac still has an empty profile"""
+        mock_key_file_load.return_value = {"eab_kid": {"hmac": "mac"}}
+        models_mock = MagicMock()
+        models_mock.DBstore().certificate_lookup.return_value = {
+            "name": "cert_name",
+            "order__account__eab_kid": "eab_kid",
+        }
+        modules = {"acme2certifier.acme_srv.db_handler": models_mock}
+        patch.dict("sys.modules", modules).start()
+        self.assertFalse(self.eabhandler.eab_profile_get("csr"))
+
+    @patch("acme2certifier.eabhandlers.sql_handler.EABhandler._mssql_connect")
+    @patch("acme2certifier.eabhandlers.sql_handler.EABhandler._postgres_connect")
+    def test_068_mac_key_get_database_error(self, mock_postgres, mock_mssql):
+        """mac_key_get raises when the database does not answer the query"""
+        from acme2certifier.eabhandlers.base import EABStoreError
+
+        self.eabhandler.db_host = "host"
+        self.eabhandler.db_name = "name"
+        self.eabhandler.db_user = "user"
+        self.eabhandler.db_password = "pass"
+        mock_postgres.side_effect = Exception("connection error")
+        mock_mssql.side_effect = Exception("connection error")
+        for db_system in ("postgres", "mssql", "unknown"):
+            self.eabhandler.db_system = db_system
+            with self.assertLogs("test_a2c", level="ERROR") as lcm:
+                self.assertEqual({}, self.eabhandler.key_file_load())
+                with self.assertRaises(EABStoreError):
+                    self.eabhandler.mac_key_get("key1")
+            self.assertTrue(
+                any("Failed to retrieve MAC key" in msg for msg in lcm.output)
+            )
+
+    def test_069_list_regex_check_trailing_root_dot(self):
+        """a trailing DNS root dot on the name gives the same result as no dot"""
+        patterns = ["*.foo.bar", "host\\.bar\\.local$"]
+        self.assertTrue(self.eabhandler._list_regex_check("www.foo.bar.", patterns))
+        self.assertTrue(self.eabhandler._list_regex_check("host.bar.local.", patterns))
+        self.assertFalse(self.eabhandler._list_regex_check("foo.bar.", patterns))
+        self.assertFalse(self.eabhandler._list_regex_check("www.bar.local.", patterns))
 
 
 if __name__ == "__main__":

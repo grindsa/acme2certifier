@@ -9,8 +9,13 @@ from cryptography.hazmat.primitives.serialization.pkcs7 import (
     load_der_pkcs7_certificates,
 )
 from impacket.dcerpc.v5 import rpcrt
-from impacket.dcerpc.v5.dtypes import DWORD, LPWSTR, PBYTE, ULONG
-from impacket.dcerpc.v5.ndr import NDRCALL, NDRSTRUCT
+from impacket.dcerpc.v5.dtypes import DWORD, LPWSTR, ULONG
+from impacket.dcerpc.v5.ndr import (
+    NDRCALL,
+    NDRPOINTER,
+    NDRSTRUCT,
+    NDRUniConformantArray,
+)
 from impacket.dcerpc.v5.nrpc import checkNullString
 from impacket.uuid import uuidtup_to_bin
 
@@ -74,6 +79,30 @@ class DCERPCSessionError(rpcrt.DCERPCException):
         self.error_code &= 0xFFFFFFFF
         error_msg = translate_error_code(self.error_code)
         return "RequestSessionError: %s" % error_msg
+
+
+class ByteArray(NDRUniConformantArray):
+    """conformant byte array"""
+
+    # pylint: disable=c0103
+    def pack(self, fieldName: str, fieldTypeOrClass: Any, soFar: int = 0) -> bytes:
+        """pack a bytes value as a whole
+
+        NDRArray.pack() builds its result by appending every item to an
+        immutable bytes object, so its cost grows with the square of the
+        array length, and the array may be a CSR of any size. Single bytes
+        are neither converted nor aligned and can be handed over as they are."""
+        data = self.fields[fieldName]
+        if isinstance(data, (bytes, bytearray)):
+            self.setArraySize(len(data))
+            return bytes(data)
+        return NDRUniConformantArray.pack(self, fieldName, fieldTypeOrClass, soFar)
+
+
+class PBYTE(NDRPOINTER):
+    """pointer to a conformant byte array"""
+
+    referent = (("Data", ByteArray),)
 
 
 # https://docs.microsoft.com/en-us/openspecs/windows_protocols/ms-wcce/d6bee093-d862-4122-8f2b-7b49102097dc

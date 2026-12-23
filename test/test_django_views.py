@@ -694,6 +694,38 @@ class TestDjangoViews(unittest.TestCase):
         self.assertTrue(inst.get.called)
         self.assertTrue(mock_log.called)
 
+    @patch(f"{_VIEWS}.get_url", return_value="http://srv")
+    def test_046_jws_post_content_type(self, mock_url) -> None:
+        """JWS POST with a media type other than application/jose+json gets a 415"""
+        for view in (
+            self.views.acct,
+            self.views.authz,
+            self.views.cert,
+            self.views.chall,
+            self.views.newaccount,
+            self.views.neworders,
+            self.views.order,
+            self.views.renewalinfo,
+            self.views.revokecert,
+        ):
+            for content_type in (
+                "",
+                "text/plain",
+                "application/json",
+                "application/x-www-form-urlencoded",
+                "multipart/form-data; boundary=application/jose+json",
+            ):
+                with self.subTest(view=view.__name__, content_type=content_type):
+                    resp = view(
+                        self._meta(
+                            self.rf.post("/acme", data=b"{}", content_type=content_type)
+                        )
+                    )
+                    self.assertEqual(415, resp.status_code)
+                    self.assertEqual("application/problem+json", resp["Content-Type"])
+                    self.assertIn(b"application/jose+json", resp.content)
+        self.assertFalse(mock_url.called)
+
 
 if __name__ == "__main__":
     unittest.main()

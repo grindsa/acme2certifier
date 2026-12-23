@@ -38,6 +38,7 @@ _EAB_PROFILE_DENY_EXACT = frozenset(
         "eab_handler",
         "eab_profiling",
         "err_msg_dic",
+        "krb5_kinit_path",
     }
 )
 

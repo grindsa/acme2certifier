@@ -20,6 +20,7 @@ from acme2certifier.acme_srv.helper import (
     b64_url_recode,
     build_pem_file,
     cert_pem2der,
+    cert_raw_equal,
     cert_serial_get,
     config_eab_profile_load,
     config_enroll_config_log_load,
@@ -31,6 +32,7 @@ from acme2certifier.acme_srv.helper import (
     csr_cn_lookup,
     csr_san_get,
     eab_profile_header_info_check,
+    eab_profile_revocation_check,
     enrollment_config_log,
     error_dic_get,
     handler_config_check,
@@ -416,16 +418,24 @@ class CAhandler(object):
             if "*" in dom:
                 wildcard_bases.add(dom.replace("*.", ""))
         for dom in domains:
-            base_domain = dom.replace("www.", "")
-            if base_domain in processed_domains:
+            if dom in processed_domains:
                 continue
-            if "*" not in dom and base_domain in wildcard_bases:
+            # names go out exactly as ordered: "www.<name>" gets no entry of its
+            # own only if <name> (includeWWW) or "*.<name>" is in the request too
+            parent = dom[4:] if dom.startswith("www.") else None
+            if parent and (
+                parent in wildcard_bases
+                or (parent in domains and not parent.startswith("www."))
+            ):
                 continue
+            if "*" not in dom and dom in wildcard_bases:
+                continue
+            include_www = not dom.startswith("www.") and f"www.{dom}" in domains
             domains_info.append(
                 {
                     "isWildcard": "*" in dom,
-                    "domain": base_domain,
-                    "includeWWW": f"www.{base_domain}" in domains,
+                    "domain": dom,
+                    "includeWWW": include_www,
                     "isPrevalidated": True,
                     "isValid": True,
                     "isFreeDomain": True,
@@ -437,7 +447,7 @@ class CAhandler(object):
                     "warningMessage": "",
                 }
             )
-            processed_domains.add(base_domain)
+            processed_domains.add(dom)
         return domains_info
 
     def _organization_dn_build(self, organization: Dict[str, str]) -> str:
@@ -1089,6 +1099,10 @@ class CAhandler(object):
         if not poll_identifier:
             return "Missing poll_identifier", None, None, poll_identifier, rejected
 
+        error = self._csr_check(_csr)
+        if error:
+            return error, None, None, poll_identifier, rejected
+
         try:
             self._login(
                 self.requester_email,
@@ -1139,6 +1153,8 @@ class CAhandler(object):
             return 400, message, detail
 
         try:
+            if self.eab_profiling:
+                eab_profile_revocation_check(self.logger, self, certificate_raw)
             error = self._config_check()
             if error:
                 detail = error
@@ -1154,6 +1170,17 @@ class CAhandler(object):
             if not transaction_id:
                 detail = f"No HARICA transaction found for serial {cert_serial}"
                 return 404, message, detail
+            cert_data = self._certificate_fetch(transaction_id)
+            _bundle, leaf = (
+                self._certificate_parse(cert_data) if cert_data else (None, None)
+            )
+            if not cert_raw_equal(self.logger, certificate_raw, leaf):
+                self.logger.error("Certificate was not issued by this CA")
+                return (
+                    400,
+                    message,
+                    "Certificate was not issued by this CA",
+                )
             payload = {
                 "transactionId": transaction_id,
                 "name": "4.9.1.1.1.1",

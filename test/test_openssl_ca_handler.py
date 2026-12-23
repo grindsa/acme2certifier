@@ -577,11 +577,11 @@ class TestACMEHandler(unittest.TestCase):
         )
 
     def test_054_string_wlbl_check(self):
-        """CAhandler._string_wlbl_check successful wildcard in entry not n bl"""
+        """CAhandler._string_wlbl_check wildcard in entry covers host in bl"""
         white_list = ["foo.foo", "bar.foo$"]
         black_list = ["host.bar.foo"]
         entry = "*.bar.foo"
-        self.assertTrue(
+        self.assertFalse(
             self.cahandler._string_wlbl_check(entry, white_list, black_list)
         )
 
@@ -2126,6 +2126,10 @@ class TestACMEHandler(unittest.TestCase):
         self.assertTrue(mock_name.called)
         self.assertTrue(mock_nameattr.called)
 
+    @patch(
+        "acme2certifier.cahandlers.openssl_ca_handler.cert_issued_by",
+        return_value=True,
+    )
     @patch("builtins.open", mock_open(read_data="test"), create=True)
     @patch("datetime.datetime")
     @patch("os.path.exists")
@@ -2151,6 +2155,7 @@ class TestACMEHandler(unittest.TestCase):
         mock_revoke,
         mock_file,
         mock_datetime,
+        mock_issued,
     ):
         """test revoke)()"""
         self.cahandler.issuer_dict = {"issuing_ca_crl": "issuing_ca_crl"}
@@ -2173,7 +2178,12 @@ class TestACMEHandler(unittest.TestCase):
         self.assertTrue(mock_revoke.called)
         self.assertTrue(mock_file.called)
         self.assertTrue(mock_now.called)
+        mock_issued.assert_called_with(self.logger, "cert", "ca_cert")
 
+    @patch(
+        "acme2certifier.cahandlers.openssl_ca_handler.cert_issued_by",
+        return_value=True,
+    )
     @patch("builtins.open", mock_open(read_data="test"), create=True)
     @patch("datetime.datetime")
     @patch("os.path.exists")
@@ -2199,6 +2209,7 @@ class TestACMEHandler(unittest.TestCase):
         mock_revoke,
         mock_file,
         mock_datetime,
+        mock_issued,
     ):
         """test revoke)()"""
         self.cahandler.issuer_dict = {"issuing_ca_crl": "issuing_ca_crl"}
@@ -2222,6 +2233,10 @@ class TestACMEHandler(unittest.TestCase):
         self.assertTrue(mock_file.called)
         self.assertTrue(mock_now.called)
 
+    @patch(
+        "acme2certifier.cahandlers.openssl_ca_handler.cert_issued_by",
+        return_value=True,
+    )
     @patch("builtins.open", mock_open(read_data="test"), create=True)
     @patch("acme2certifier.cahandlers.openssl_ca_handler.isinstance", return_value=True)
     @patch("datetime.datetime")
@@ -2249,6 +2264,7 @@ class TestACMEHandler(unittest.TestCase):
         mock_file,
         mock_datetime,
         mock_instance,
+        mock_issued,
     ):
         """test revoke)()"""
         self.cahandler.issuer_dict = {"issuing_ca_crl": "issuing_ca_crl"}
@@ -2753,6 +2769,172 @@ class TestACMEHandler(unittest.TestCase):
         )
         self.assertEqual(
             leaf.public_bytes(serialization.Encoding.DER), base64.b64decode(raw)
+        )
+
+    @patch("acme2certifier.cahandlers.openssl_ca_handler.CAhandler._crlobject_build")
+    @patch("acme2certifier.cahandlers.openssl_ca_handler.cert_issued_by")
+    @patch("acme2certifier.cahandlers.openssl_ca_handler.cert_serial_get")
+    @patch("acme2certifier.cahandlers.openssl_ca_handler.CAhandler._ca_load")
+    def test_179_revoke_not_issued_by_ca(
+        self, mock_ca_load, mock_serial, mock_issued, mock_crl
+    ):
+        """revoke() rejects a certificate which issuing_ca_cert did not issue"""
+        self.cahandler.issuer_dict = {"issuing_ca_crl": "issuing_ca_crl"}
+        mock_ca_load.return_value = ("ca_key", "ca_cert")
+        mock_serial.return_value = 42
+        mock_issued.return_value = False
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            self.assertEqual(
+                (
+                    400,
+                    "urn:ietf:params:acme:error:serverInternal",
+                    "Certificate was not issued by this CA",
+                ),
+                self.cahandler.revoke("cert"),
+            )
+        self.assertIn(
+            "WARNING:test_a2c:Certificate revoke failed: certificate was not issued by issuing_ca_cert",
+            lcm.output,
+        )
+        mock_issued.assert_called_with(self.logger, "cert", "ca_cert")
+        self.assertFalse(mock_crl.called)
+
+    def test_180_revoke_cert_of_other_ca(self):
+        """revoke() does not create a crl for a certificate issued by another ca"""
+        self.cahandler.issuer_dict = {
+            "issuing_ca_key": self.dir_path + "/ca/sub-ca-key.pem",
+            "passphrase": b"Test1234",
+            "issuing_ca_cert": self.dir_path + "/ca/sub-ca-cert.pem",
+            "issuing_ca_crl": self.dir_path + "/ca/foo-ca-crl.pem",
+        }
+        with open(self.dir_path + "/ca/root-ca-client.txt", "r") as fso:
+            cert = fso.read().strip()
+        self.assertEqual(
+            (
+                400,
+                "urn:ietf:params:acme:error:serverInternal",
+                "Certificate was not issued by this CA",
+            ),
+            self.cahandler.revoke(cert),
+        )
+        self.assertFalse(os.path.exists(self.dir_path + "/ca/foo-ca-crl.pem"))
+
+    def test_181_string_wlbl_check_trailing_root_dot(self):
+        """blocked_domainlist also stops a name written with a trailing root dot"""
+        white_list = []
+        black_list = ["*.google.com.foo.bar", "host\\.foo\\.bar$"]
+        for entry in ("host.foo.bar.", "www.google.com.foo.bar."):
+            self.assertFalse(
+                self.cahandler._string_wlbl_check(entry, white_list, black_list)
+            )
+        self.assertTrue(
+            self.cahandler._string_wlbl_check("www.foo.bar.", white_list, black_list)
+        )
+        self.assertTrue(
+            self.cahandler._string_wlbl_check("www.foo.bar.", ["*.foo.bar"], black_list)
+        )
+
+    def test_182_string_wlbl_check_wildcard_covers_blocked_regex_host(self):
+        """CAhandler._string_wlbl_check wildcard covers a host blocked by regex"""
+        white_list = ["*.foo.bar", "*.bar.local"]
+        black_list = ["*.google.com.foo.bar", r"host\.foo\.bar$", r"www\.foo\.bar$"]
+        for entry in ("www.foo.bar", "*.foo.bar"):
+            self.assertFalse(
+                self.cahandler._string_wlbl_check(entry, white_list, black_list)
+            )
+
+    def test_183_string_wlbl_check_wildcard_not_covering_blocked_host(self):
+        """CAhandler._string_wlbl_check wildcard not covering a blocked host"""
+        white_list = ["*.foo.bar", "*.bar.local"]
+        black_list = ["*.google.com.foo.bar", r"host\.foo\.bar$", r"www\.foo\.bar$"]
+        for entry in ("app.foo.bar", "*.bar.local", "*.sub.foo.bar"):
+            self.assertTrue(
+                self.cahandler._string_wlbl_check(entry, white_list, black_list)
+            )
+
+    def test_184_string_wlbl_check_wildcard_and_blocked_wildcard_entries(self):
+        """CAhandler._string_wlbl_check wildcard and blocked wildcard entries"""
+        white_list = ["*.foo.bar", "*.bar.local"]
+        black_list = [r"\*\.foo\.bar$", r"^.*\.int\.bar\.local$"]
+        self.assertFalse(
+            self.cahandler._string_wlbl_check("*.foo.bar", white_list, black_list)
+        )
+        self.assertTrue(
+            self.cahandler._string_wlbl_check("*.bar.local", white_list, black_list)
+        )
+
+    def test_185_string_wlbl_check_wildcard_unlistable_regex(self):
+        """CAhandler._string_wlbl_check wildcard with a regex which is not a hostname"""
+        white_list = ["*.foo.bar", "*.bar.local"]
+        black_list = [r"www[0-9]+\.foo\.bar$"]
+        self.assertTrue(
+            self.cahandler._string_wlbl_check("www.foo.bar", white_list, black_list)
+        )
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            self.assertFalse(
+                self.cahandler._string_wlbl_check("*.foo.bar", white_list, black_list)
+            )
+        self.assertIn(
+            "WARNING:test_a2c:Wildcard *.foo.bar refused: blocklist entry www[0-9]+\\.foo\\.bar$ cannot be checked against wildcards",
+            lcm.output,
+        )
+
+    @patch("acme2certifier.cahandlers.openssl_ca_handler.csr_cn_get")
+    @patch("acme2certifier.acme_srv.helpers.domain_utils.csr_san_get")
+    def test_186_csr_check_wildcard_covers_blocked_host(self, mock_san, mock_cn):
+        """CAhandler._csr_check wildcard san covering a blocked host"""
+        self.cahandler.allowed_domainlist = ["*.foo.bar", "*.bar.local"]
+        self.cahandler.blocked_domainlist = [r"www\.foo\.bar$"]
+        mock_san.return_value = ["DNS:*.foo.bar"]
+        mock_cn.return_value = None
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            self.assertEqual((False, "*.foo.bar"), self.cahandler._csr_check("csr"))
+        self.assertIn(
+            "WARNING:test_a2c:CSR check failed: domain not allowed by allowed_domainlist/blocked_domainlist",
+            lcm.output,
+        )
+        mock_san.return_value = ["DNS:*.bar.local"]
+        self.assertEqual((True, "*.bar.local"), self.cahandler._csr_check("csr"))
+
+    def test_187_string_wlbl_check_wildcard_trailing_root_dot(self):
+        """a trailing root dot on the wildcard does not hide a blocked host below it"""
+        white_list = ["*.foo.bar"]
+        black_list = [r"www\.foo\.bar$"]
+        self.assertFalse(
+            self.cahandler._string_wlbl_check("*.foo.bar.", white_list, black_list)
+        )
+
+    @patch("acme2certifier.cahandlers.openssl_ca_handler.csr_cn_get")
+    @patch("acme2certifier.acme_srv.helpers.domain_utils.csr_san_get")
+    def test_188_csr_check_shortname_blocked_domainlist_rejects(
+        self, mock_san, mock_cn
+    ):
+        """CSR check fails for a blocked shortname even if its sibling FQDN is fine"""
+        self.cahandler.allowed_domainlist = []
+        self.cahandler.blocked_domainlist = ["^vpn$"]
+        self.cahandler.allow_shortname_from_fqdn = True
+        mock_cn.return_value = None
+        mock_san.return_value = ["DNS:vpn.intra.net", "DNS:vpn"]
+        self.assertEqual((False, "vpn.intra.net"), self.cahandler._csr_check("csr"))
+        # same result when the shortname already fails the handler allowed_domainlist
+        self.cahandler.allowed_domainlist = [r".*\.intra\.net$"]
+        self.assertEqual((False, "vpn.intra.net"), self.cahandler._csr_check("csr"))
+        # shortnames not matching the blocked_domainlist keep the sibling exception
+        mock_san.return_value = ["DNS:host.intra.net", "DNS:host"]
+        self.assertEqual((True, "host.intra.net"), self.cahandler._csr_check("csr"))
+
+    def test_189_shortname_allowed_rejects_blocked_domainlist(self):
+        """shortname helper refuses a blocked name and accepts an unblocked one"""
+        self.cahandler.allow_shortname_from_fqdn = True
+        self.cahandler.allowed_domainlist = [r".*\.intra\.net$"]
+        self.cahandler.blocked_domainlist = ["^vpn$"]
+        self.assertFalse(
+            self.cahandler._shortname_allowed_for_san("VPN", ["vpn", "vpn.intra.net"])
+        )
+        self.assertTrue(
+            self.cahandler._shortname_allowed_for_san(
+                "host", ["host", "host.intra.net"]
+            )
         )
 
 

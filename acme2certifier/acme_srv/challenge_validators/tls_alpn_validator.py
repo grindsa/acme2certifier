@@ -163,6 +163,30 @@ class TlsAlpnChallengeValidator(ChallengeValidator):
     ) -> Tuple[Optional[str], Optional[str], Optional[ValidationResult]]:
         """Return (sni, connect_host, early_failure)."""
         if context.authorization_type == "dns":
+            if "@" in (context.authorization_value or ""):
+                detail = "TLS-ALPN-01 identifier is not a DNS name"
+                self.logger.warning(
+                    TLS_ALPN_VALIDATION_FAILED_LOG,
+                    context.challenge_name,
+                    context.authorization_value,
+                    detail,
+                )
+                return (
+                    None,
+                    None,
+                    ValidationResult(
+                        success=False,
+                        invalid=True,
+                        error_message=json.dumps(
+                            {
+                                "status": 400,
+                                "type": "urn:ietf:params:acme:error:malformed",
+                                "detail": detail,
+                            }
+                        ),
+                        details={"fqdn": context.authorization_value},
+                    ),
+                )
             resolved, invalid, error_msg = fqdn_resolve(
                 self.logger, context.authorization_value, context.dns_servers
             )

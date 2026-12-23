@@ -361,6 +361,86 @@ class TestDomainUtils:
         assert is_email_whitelisted(logger, " user@example.com ", email_list)
         assert is_email_whitelisted(logger, "ADMIN@FOO.COM", email_list)
 
+    @patch("acme2certifier.acme_srv.helpers.domain_utils.csr_cn_get")
+    @patch("acme2certifier.acme_srv.helpers.domain_utils.csr_san_get")
+    def test_043_allowed_domainlist_check_ipv6_san_fails_by_default(
+        self, mock_san: MagicMock, mock_cn: MagicMock, logger: logging.Logger
+    ) -> None:
+        """IPv6 SANs still fail the default allowed_domainlist parser."""
+        allowed_domainlist = ["*.foo.bar"]
+        mock_san.return_value = ["DNS:host.foo.bar", "IP:2001:db8::1"]
+        mock_cn.return_value = "host.foo.bar"
+        assert (
+            "SAN list parsing failed ['IP:2001:db8::1']"
+            == allowed_domainlist_check(logger, "csr", allowed_domainlist)
+        )
+
+    @patch("acme2certifier.acme_srv.helpers.domain_utils.csr_cn_get")
+    @patch("acme2certifier.acme_srv.helpers.domain_utils.csr_san_get")
+    def test_044_allowed_domainlist_check_dns_only_skips_ipv6(
+        self, mock_san: MagicMock, mock_cn: MagicMock, logger: logging.Logger
+    ) -> None:
+        """dns_only skips IPv6 SANs and still checks DNS names."""
+        allowed_domainlist = ["*.foo.bar"]
+        mock_san.return_value = ["DNS:host.foo.bar", "IP:2001:db8::1"]
+        mock_cn.return_value = "host.foo.bar"
+        assert not allowed_domainlist_check(
+            logger, "csr", allowed_domainlist, dns_only=True
+        )
+
+    @patch("acme2certifier.acme_srv.helpers.domain_utils.csr_cn_get")
+    @patch("acme2certifier.acme_srv.helpers.domain_utils.csr_san_get")
+    def test_045_allowed_domainlist_check_dns_only_refuses_outside_name(
+        self, mock_san: MagicMock, mock_cn: MagicMock, logger: logging.Logger
+    ) -> None:
+        """dns_only still refuses a DNS name outside the list."""
+        allowed_domainlist = ["*.foo.bar"]
+        mock_san.return_value = ["DNS:www.attacker.example", "IP:192.0.2.10"]
+        mock_cn.return_value = "www.attacker.example"
+        assert (
+            "Either CN or SANs are not allowed by configuration"
+            == allowed_domainlist_check(logger, "csr", allowed_domainlist, dns_only=True)
+        )
+
+    @patch("acme2certifier.acme_srv.helpers.domain_utils.csr_cn_get")
+    @patch("acme2certifier.acme_srv.helpers.domain_utils.csr_san_get")
+    def test_046_allowed_domainlist_check_dns_only_skips_ip_cn(
+        self, mock_san: MagicMock, mock_cn: MagicMock, logger: logging.Logger
+    ) -> None:
+        """dns_only skips an IP common name and checks the remaining DNS SAN."""
+        allowed_domainlist = ["*.foo.bar"]
+        mock_san.return_value = ["DNS:host.foo.bar", "IP:192.0.2.10"]
+        mock_cn.return_value = "192.0.2.10"
+        assert not allowed_domainlist_check(
+            logger, "csr", allowed_domainlist, dns_only=True
+        )
+
+    def test_047_is_domain_whitelisted_domain_not_encodable(
+        self, logger: logging.Logger
+    ) -> None:
+        """A domain idna refuses to encode is not whitelisted and does not raise."""
+        list_ = ["example.com", "*.example.com"]
+        for entry in ("a_b.example.com", "ab--cd.example.com", "a..example.com"):
+            assert not is_domain_whitelisted(logger, entry, list_)
+        assert is_domain_whitelisted(logger, "ab-cd.example.com", list_)
+
+    def test_048_is_domain_whitelisted_trailing_root_dot(
+        self, logger: logging.Logger
+    ) -> None:
+        """A trailing DNS root dot on a name or a list entry leaves the match as is."""
+        from acme2certifier.acme_srv.helpers.domain_utils import pattern_check
+
+        list_ = ["*.example.com", "host.bar.foo"]
+        assert is_domain_whitelisted(logger, "www.example.com.", list_)
+        assert is_domain_whitelisted(logger, "*.foo.example.com.", list_)
+        assert is_domain_whitelisted(logger, "host.bar.foo.", list_)
+        assert not is_domain_whitelisted(logger, "example.com.", list_)
+        assert not is_domain_whitelisted(logger, "www.notexample.com.", list_)
+        assert is_domain_whitelisted(logger, "www.example.com", ["*.example.com."])
+        assert is_domain_whitelisted(logger, "host.bar.foo", ["host.bar.foo."])
+        assert pattern_check(logger, "www.example.com.", "*.example.com")
+        assert not pattern_check(logger, "example.com.", "*.example.com")
+
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v", "--no-cov"]))

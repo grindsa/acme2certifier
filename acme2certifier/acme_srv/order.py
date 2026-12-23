@@ -4,7 +4,7 @@
 from __future__ import print_function
 import json
 import copy
-from typing import Any, List, Tuple, Dict, Optional
+from typing import Any, List, Tuple, Dict, Optional, Union
 from dataclasses import dataclass, field
 from acme2certifier.acme_srv.helper import (
     b64_url_recode,
@@ -35,6 +35,7 @@ from acme2certifier.acme_srv.helper import (
 )
 from acme2certifier.acme_srv.certificate import Certificate
 from acme2certifier.acme_srv.db_handler import DBstore
+from acme2certifier.acme_srv.helpers.cahandler_registry import CAHandlerRegistry
 from acme2certifier.acme_srv.helpers.global_variables import (
     DRYRUN_ENROLLMENT_SKIPPED_DETAIL,
     ENROLLMENT_FAILED_DETAIL,
@@ -216,11 +217,15 @@ class OrderConfiguration:
     shortname_denylist: List[str] = field(default_factory=list)
     eab_profiling: bool = False
     eab_handler: Optional[Any] = None
-    profile_mapping_field: Optional[str] = None
+    # one field name (single handler) or a list of them (multi-handler mode)
+    profile_mapping_field: Union[str, List[str], None] = None
+    multi_handler: bool = False
+    eab_profile_mapping_applied: bool = False
     dryrun_profilename: Optional[str] = None
     wildcard_certificate_disable: bool = False
     ca_error_details_forward: bool = False
     p256_account_key_deny: bool = False
+    legacy_acme_get: bool = False
 
 
 class Order(object):
@@ -396,7 +401,11 @@ class Order(object):
                 )
                 # cover cornercase, where we have only one profile configured, and the submitted profile is not valid
                 # in this case we overwrite the submitted profile silently
-                if len(self.config.profiles.keys()) == 1:
+                # multi-handler EAB lists must not rewrite: the new name can route to another CA
+                if (
+                    len(self.config.profiles.keys()) == 1
+                    and not self._eab_mapping_blocks_profile_rewrite()
+                ):
                     self.logger.info(
                         "Only one profile configured. Overwriting submitted profile '%s' with '%s'.",
                         profile,
@@ -458,6 +467,7 @@ class Order(object):
                         and self.config.dryrun_profilename == profile
                     )
                     and len(self.config.profiles.keys()) == 1
+                    and not self._eab_mapping_blocks_profile_rewrite()
                 ):
                     profile = next(iter(self.config.profiles.keys()))
                     self.logger.info(
@@ -483,15 +493,21 @@ class Order(object):
         self.logger.debug("Order.add_profile_to_order() ended with %s", error)
         return error, data_dic
 
-    def _apply_eab_profile(self, account_name: str) -> None:
-        """Apply EAB profile settings to the order configuration."""
+    def _apply_eab_profile(self, account_name: str) -> Optional[str]:
+        """Apply EAB profile settings to the order configuration.
+
+        An account which cannot be read yields an error: its eab_kid is not
+        known, which differs from having none, so the global settings must
+        not be applied in its place.
+        """
         self.logger.debug(
             "Order._apply_eab_profile() - apply eab profile setting for account %s",
             account_name,
         )
+        self.config.eab_profile_mapping_applied = False
 
         if not self.config.eab_profiling:
-            return
+            return None
 
         try:
             account_dic = self.repository.account_lookup("name", account_name)
@@ -501,14 +517,24 @@ class Order(object):
             )
             account_dic = {}
 
-        eab_kid = account_dic.get("eab_kid") if account_dic else None
+        if not account_dic:
+            self.logger.error("EAB kid lookup for account %s failed.", account_name)
+            return self.error_msg_dic["serverinternal"]
+
+        eab_kid = account_dic.get("eab_kid")
 
         if not eab_kid:
-            return
+            return None
+
+        from acme2certifier.acme_srv.helpers.eab_profile import (  # pylint: disable=C0415
+            EabProfileLookupError,
+            eab_profile_kid_entry_require,
+        )
 
         try:
             with self.config.eab_handler(self.logger) as eab_handler:
                 profile_dic = eab_handler.key_file_load()
+                eab_profile_kid_entry_require(profile_dic, eab_kid)
                 # load allowed_iplist and allowed_domainlist from eab profile if specified
                 self.config.allowed_iplist = self._load_eab_profile_param(
                     profile_dic, eab_kid, "allowed_iplist", self.config.allowed_iplist
@@ -591,6 +617,13 @@ class Order(object):
                     default=bool(self.config.profiles_check_disable),
                 )
 
+        except EabProfileLookupError as err:
+            self.logger.error(
+                "Failed to look up EAB profile for Account %s: %s",
+                account_name,
+                err,
+            )
+            return self.error_msg_dic["serverinternal"]
         except Exception as err:
             self.logger.error(
                 "Failed to process EAB profile for Account %s (kid: %s): %s",
@@ -598,19 +631,55 @@ class Order(object):
                 eab_kid,
                 err,
             )
+        return None
+
+    def _profile_mapping_fields(self) -> List[str]:
+        """Return the profile mapping field(s) from the configuration as a list."""
+        mapping_field = self.config.profile_mapping_field
+        if not mapping_field:
+            return []
+        if isinstance(mapping_field, str):
+            return [mapping_field]
+        return list(mapping_field)
+
+    def _eab_mapping_blocks_profile_rewrite(self) -> bool:
+        """True when a multi-handler EAB list must refuse a mismatched profile."""
+        return bool(
+            self.config.multi_handler and self.config.eab_profile_mapping_applied
+        )
+
+    def _config_multi_handler(self, config_dic: Any) -> bool:
+        """Return True if [CAhandler] multi_handler is enabled."""
+        if not config_dic or "CAhandler" not in config_dic:
+            return False
+        try:
+            getboolean = getattr(config_dic, "getboolean", None)
+            if callable(getboolean):
+                return bool(
+                    getboolean("CAhandler", "multi_handler", fallback=False)
+                )
+            value = config_dic["CAhandler"].get("multi_handler", False)
+        except Exception:
+            return False
+        if isinstance(value, bool):
+            return value
+        return str(value).strip().lower() in ("true", "1", "yes", "on")
 
     def _load_eab_profile_mapping(self, profile_dic, eab_kid) -> Dict[str, bool]:
         """Load and normalize profile mapping from EAB profile."""
-        if not self.config.profile_mapping_field:
-            return {}
-
-        eab_profile = self._load_eab_profile_param(
-            profile_dic,
-            eab_kid,
-            self.config.profile_mapping_field,
-            None,
-        )
-        return self._profile_mapping_to_dict(eab_profile)
+        eab_profile_dic: Dict[str, bool] = {}
+        for mapping_field in self._profile_mapping_fields():
+            eab_profile = self._load_eab_profile_param(
+                profile_dic,
+                eab_kid,
+                mapping_field,
+                None,
+            )
+            # strings stay handler attribute overrides in multi-handler mode
+            if self.config.multi_handler and isinstance(eab_profile, str):
+                continue
+            eab_profile_dic.update(self._profile_mapping_to_dict(eab_profile))
+        return eab_profile_dic
 
     def _apply_eab_profile_mapping(
         self, account_name: str, eab_profile_dic: Dict[str, bool]
@@ -622,6 +691,7 @@ class Order(object):
                 account_name,
             )
             self.config.profiles = eab_profile_dic
+            self.config.eab_profile_mapping_applied = True
             if self.config.profiles_check_disable:
                 self.logger.debug(
                     "Order._apply_eab_profile() - enabling profile validation because EAB profile mapping is present"
@@ -681,16 +751,22 @@ class Order(object):
 
         # apply eab profiling if enabled
         if self.config.eab_profiling and self.config.eab_handler:
-            self._apply_eab_profile(account_name)
+            error = self._apply_eab_profile(account_name)
 
-        if "identifiers" in payload:
+        if error:
+            # the identifiers must not be validated with the global settings
+            self.logger.warning(
+                "Order create failed: EAB profile lookup failed account=%s",
+                account_name,
+            )
+        elif "identifiers" in payload:
             data_dic = {"status": 2, "expires": expires, "account": account_name}
             data_dic["name"] = order_name
-            data_dic["identifiers"] = json.dumps(
-                self._identifiers_for_persistence(payload["identifiers"])
-            )
+            # check the same type/value list that is stored
+            identifiers = self._identifiers_for_persistence(payload["identifiers"])
+            data_dic["identifiers"] = json.dumps(identifiers)
             error, detail = self._check_identifiers_validity(
-                payload["identifiers"],
+                identifiers,
                 account_name=account_name,
                 order_name=order_name,
             )
@@ -743,7 +819,7 @@ class Order(object):
                 cahandler_cfg = {}
             if param_name in cahandler_cfg:
                 value = cahandler_cfg.get(param_name)
-                if param_name != self.config.profile_mapping_field:
+                if param_name not in self._profile_mapping_fields():
                     self.logger.warning(
                         "%s parameter found in cahandler section of the eab-profile - this is deprecated, please use the order section",
                         param_name,
@@ -774,6 +850,9 @@ class Order(object):
     def _load_order_config(self, config_dic: Any):
         """Load order-related configuration from file."""
         self.logger.debug("Order._load_order_config()")
+        self.config.legacy_acme_get = config_dic.getboolean(
+            "DEFAULT", "legacy_acme_get", fallback=False
+        )
         if "Challenge" in config_dic:
             self.config.sectigo_sim = config_dic.getboolean(
                 "Challenge", "sectigo_sim", fallback=False
@@ -952,15 +1031,37 @@ class Order(object):
             self.config.eab_handler,
         ) = config_eab_profile_load(self.logger, config_dic)
 
+        self.config.multi_handler = self._config_multi_handler(config_dic)
         self.config.profile_mapping_field = self._load_profile_mapping_field(config_dic)
 
         self.logger.debug("Order._load_configuration() ended.")
 
-    def _load_profile_mapping_field(self, config_dic: Any) -> Optional[str]:
-        """Load profile mapping field from configuration."""
+    def _load_profile_mapping_field(
+        self, config_dic: Any
+    ) -> Union[str, List[str], None]:
+        """Load profile mapping field(s) from configuration."""
         self.logger.debug("Order._load_profile_mapping_field()")
-        ca_handler_module = ca_handler_load(self.logger, config_dic)
+        if self._config_multi_handler(config_dic):
+            # [CAhandler] names no module in multi-handler mode, so
+            # ca_handler_load() has nothing to return. Which handler enrolls is
+            # decided per order: take the mapping field of every registered one.
+            registry = CAHandlerRegistry(self.logger).load(config_dic)
+            mapping_fields = {
+                self._profile_mapping_field_get(entry["module"])
+                for entry in registry.handlers.values()
+            }
+            mapping_field_list = sorted(field_ for field_ in mapping_fields if field_)
+            self.logger.debug(
+                "Order._load_profile_mapping_field() - multi_handler enabled: profile_mapping_fields %s loaded",
+                mapping_field_list,
+            )
+            return mapping_field_list or None
 
+        ca_handler_module = ca_handler_load(self.logger, config_dic)
+        return self._profile_mapping_field_get(ca_handler_module)
+
+    def _profile_mapping_field_get(self, ca_handler_module: Any) -> Optional[str]:
+        """Get profile mapping field from a CA handler module."""
         if not ca_handler_module:
             return None
 
@@ -1124,6 +1225,11 @@ class Order(object):
                 identifier, account_name=account_name, order_name=order_name
             )
 
+        if id_type == "email":
+            return self._validate_email_identifier_policy(
+                identifier, account_name=account_name, order_name=order_name
+            )
+
         return None, None
 
     def _validate_identifier_structure(
@@ -1274,14 +1380,14 @@ class Order(object):
         return result
 
     def _is_domain_allowed_for_identifier(self, identifier: dict) -> bool:
-        """Check allowlist for DNS identifiers with wildcard fallback handling."""
+        """Check allowlist for DNS identifiers against the identifier value alone."""
+        # Wildcard intent lives in the value itself: a leading "*." (RFC 8555).
+        # Any other member of the identifier is client input and must never widen policy.
         domain_value = identifier["value"]
-        wildcard_requested = bool(identifier.get("wildcard"))
 
         self.logger.debug(
-            "Order._check_single_identifier() - Evaluating allowed_domainlist for value='%s' (wildcard flag: %s)",
+            "Order._check_single_identifier() - Evaluating allowed_domainlist for value='%s'",
             domain_value,
-            wildcard_requested,
         )
 
         domain_allowed = is_domain_whitelisted(
@@ -1295,37 +1401,6 @@ class Order(object):
             domain_value,
             domain_allowed,
         )
-
-        if (
-            not domain_allowed
-            and wildcard_requested
-            and domain_value
-            and not domain_value.startswith("*.")
-        ):
-            wildcard_value = f"*.{domain_value}"
-            self.logger.debug(
-                "Order._check_single_identifier() - Reconstructed wildcard value for allowed_domainlist check: '%s' -> '%s'",
-                domain_value,
-                wildcard_value,
-            )
-            domain_allowed = is_domain_whitelisted(
-                self.logger,
-                wildcard_value,
-                self.config.allowed_domainlist,
-            )
-            self.logger.debug(
-                "Order._check_single_identifier() - allowed_domainlist check result for reconstructed wildcard value='%s': %s",
-                wildcard_value,
-                domain_allowed,
-            )
-        else:
-            self.logger.debug(
-                "Order._check_single_identifier() - Skipping reconstructed wildcard allowed_domainlist check (domain_allowed=%s, wildcard=%s, value_present=%s, value_has_wildcard_prefix=%s)",
-                domain_allowed,
-                wildcard_requested,
-                bool(domain_value),
-                bool(domain_value and domain_value.startswith("*.")),
-            )
 
         return domain_allowed
 
@@ -1354,6 +1429,36 @@ class Order(object):
         return (
             self.error_msg_dic["rejectedidentifier"],
             f'IP address {identifier["value"]} not allowed by configuration',
+        )
+
+    def _validate_email_identifier_policy(
+        self,
+        identifier: dict,
+        account_name: Optional[str] = None,
+        order_name: Optional[str] = None,
+    ) -> Tuple[Optional[str], Optional[str]]:
+        """Validate email-specific policy constraints."""
+        if not self.config.allowed_domainlist:
+            return None, None
+
+        # same rule as allowed_domainlist_check() applies to the email SANs
+        # of a CSR: the part behind the last @ has to be on the list
+        _email_name, separator, email_domain = identifier["value"].rpartition("@")
+        if separator and is_domain_whitelisted(
+            self.logger,
+            email_domain,
+            self.config.allowed_domainlist,
+        ):
+            return None, None
+
+        self.logger.error(
+            "Email address %s not allowed by configuration%s",
+            identifier["value"],
+            self._corr_suffix(account_name, order_name),
+        )
+        return (
+            self.error_msg_dic["rejectedidentifier"],
+            f'Email address {identifier["value"]} not allowed by configuration',
         )
 
     def _rewrite_email_identifiers(
@@ -1587,6 +1692,13 @@ class Order(object):
             )
             return 400, self.error_msg_dic["badcsr"], "csr is missing in payload", None
 
+        if not isinstance(payload["csr"], str):
+            self.logger.warning(
+                "Order finalize failed: csr is not a string order=%s",
+                order_name,
+            )
+            return 400, self.error_msg_dic["badcsr"], "csr is not a string", None
+
         try:
             claimed = self.repository.order_update_if_status(
                 order_name, "processing", "ready"
@@ -1717,14 +1829,16 @@ class Order(object):
         )
         return (code, message, detail, certificate_name)
 
-    def _apply_finalize_eab_profile(self, order_name: str) -> None:
+    def _apply_finalize_eab_profile(self, order_name: str) -> Optional[str]:
         """Apply EAB profile for finalize flow when enabled."""
         if not (self.config.eab_profiling and self.config.eab_handler):
-            return
+            return None
 
         account_name = self._get_order_account_name(order_name)
         if account_name:
-            self._apply_eab_profile(account_name)
+            return self._apply_eab_profile(account_name)
+        self.logger.error("EAB kid lookup for order %s failed.", order_name)
+        return self.error_msg_dic["serverinternal"]
 
     def _map_csr_enrollment_result(
         self, certificate_name: str, error: str, detail: str
@@ -1759,10 +1873,17 @@ class Order(object):
             )
             certificate_name = certificate.store_csr(order_name, csr, header_info)
             if not certificate_name:
+                # store_csr() hands back no name for a CSR it refused
+                try:
+                    self.repository.order_update(
+                        {"name": order_name, "status": "invalid"}
+                    )
+                except OrderDatabaseError:
+                    pass
                 return (
-                    500,
-                    self.error_msg_dic["serverinternal"],
-                    "CSR processing failed",
+                    400,
+                    self.error_msg_dic["badcsr"],
+                    "CSR validation failed",
                 )
 
             error, detail = certificate.enroll_and_store(
@@ -1782,12 +1903,17 @@ class Order(object):
             message = self.error_msg_dic["unauthorized"]
             detail = f"order: {order_name} not found"
         else:
-            self._apply_finalize_eab_profile(order_name)
-            warn_p256_csr_public_key(self.logger, csr, order_name)
-            csr = b64_url_recode(self.logger, csr)
-            code, message, detail = self._enroll_certificate_for_order(
-                order_name, csr, header_info
-            )
+            profile_error = self._apply_finalize_eab_profile(order_name)
+            if profile_error:
+                code = 500
+                message = profile_error
+                detail = "EAB profile lookup failed"
+            else:
+                warn_p256_csr_public_key(self.logger, csr, order_name)
+                csr = b64_url_recode(self.logger, csr)
+                code, message, detail = self._enroll_certificate_for_order(
+                    order_name, csr, header_info
+                )
 
         self.logger.debug(
             "Order._process_csr() ended with order:%s %s:{%s:%s",
@@ -2009,6 +2135,28 @@ class Order(object):
             response_dic["data"]["identifiers"].append(value)
         return response_dic
 
+    def _initialize_authorizations(self, authz_url_list: List[str]) -> None:
+        """Create token, expiry and challenges for the authorizations of a new order.
+
+        Used with legacy_acme_get only: the unauthenticated authorization GET
+        never writes, so the account that signed the newOrder request gets its
+        authorizations prepared right here instead.
+        """
+        self.logger.debug("Order._initialize_authorizations()")
+        from acme2certifier.acme_srv.authorization import (  # pylint: disable=C0415
+            Authorization,
+        )
+
+        try:
+            with Authorization(
+                self.debug, self.server_name, self.logger, config_dic=self.config_dic
+            ) as authorization:
+                for authz_url in authz_url_list:
+                    authorization.get_authorization_details(authz_url)
+        except Exception as err_:
+            self.logger.error("Failed to initialize authorizations: %s", err_)
+        self.logger.debug("Order._initialize_authorizations() ended")
+
     def _map_create_order_error(
         self, error: str, detail: Optional[str]
     ) -> Tuple[int, str, str]:
@@ -2053,6 +2201,10 @@ class Order(object):
                 response_dic = self._new_order_success_response(
                     order_name, auth_dic, expires
                 )
+                if self.config.legacy_acme_get:
+                    self._initialize_authorizations(
+                        response_dic["data"]["authorizations"]
+                    )
             else:
                 code, message, detail = self._map_create_order_error(error, detail)
 

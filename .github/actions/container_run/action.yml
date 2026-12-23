@@ -76,7 +76,7 @@ runs:
             env_args+=(-e "$key")
           fi
         done
-        docker run -d -p 80:80 -p 443:443 --rm -id --network "$NAME_SPACE" --name=acme-srv \
+        docker run -d --rm -id --network "$NAME_SPACE" --name=acme-srv \
           "${env_args[@]}" \
           -v "$(pwd)/data":/var/www/acme2certifier/volume/ \
           "${IMAGE}"

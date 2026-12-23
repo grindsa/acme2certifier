@@ -19,7 +19,7 @@ from acme2certifier.acme_srv.helper import (
     load_config,
 )
 from acme2certifier.acme_srv.helpers.eab_profile import EabProfileMixin
-from acme2certifier.eabhandlers.base import EABhandlerBase
+from acme2certifier.eabhandlers.base import EABhandlerBase, EABStoreError
 
 CONTENT_TYPE = "application/json"
 # ACME EAB kids are typically base64url; reject path/query metacharacters (L10).
@@ -229,8 +229,24 @@ class EABhandler(EABhandlerBase, EabProfileMixin):
             return
         self._cache[kid] = (time.time() + self.cache_ttl, profile)
 
-    def _kid_secret_get(self, kid: str) -> Optional[Dict[str, Any]]:
-        """Fetch and normalize one kid secret from Vault / OpenBao."""
+    @staticmethod
+    def _secret_not_found(code: int, content: Any) -> bool:
+        """True when Vault / OpenBao reported that the secret does not exist.
+
+        A missing (or deleted) KV v2 secret is a 404 whose JSON body carries
+        no error messages. A 404 with errors points to a wrong mount or path,
+        and a 404 without a JSON object was not sent by Vault / OpenBao.
+        """
+        return code == 404 and isinstance(content, dict) and not content.get("errors")
+
+    def _kid_secret_get(
+        self, kid: str, strict: bool = False
+    ) -> Optional[Dict[str, Any]]:
+        """Fetch and normalize one kid secret from Vault / OpenBao.
+
+        A lookup which fails yields None by default. With ``strict`` set it
+        raises EABStoreError, so None only says the kid has no usable secret.
+        """
         self.logger.debug("EABhandler._kid_secret_get(%s)", kid)
         cached = self._cache_get(kid)
         if cached is not None:
@@ -244,6 +260,8 @@ class EABhandler(EABhandlerBase, EabProfileMixin):
                 bool(self.vault_url),
                 bool(self.vault_token),
             )
+            if strict and kid:
+                raise EABStoreError("vault_url or vault_token is not configured")
             return None
 
         if not self._kid_is_safe(kid):
@@ -256,12 +274,16 @@ class EABhandler(EABhandlerBase, EabProfileMixin):
             code, content = self._api_get(self._secret_url(kid))
         except Exception as err:
             self.logger.error("Vault request failed for kid=%s: %s", kid, err)
+            if strict:
+                raise EABStoreError(f"Vault request failed: {err}") from err
             return None
 
         if code != 200 or not isinstance(content, dict):
             self.logger.warning(
                 "MAC key retrieval failed: kid=%s http_code=%s", kid, code
             )
+            if strict and not self._secret_not_found(code, content):
+                raise EABStoreError(f"Vault request failed: http_code={code}")
             return None
 
         raw_data = content.get("data", {})
@@ -273,6 +295,10 @@ class EABhandler(EABhandlerBase, EabProfileMixin):
             self.logger.warning(
                 "MAC key retrieval failed: kid=%s could not normalize payload", kid
             )
+            if strict:
+                raise EABStoreError(
+                    f"Vault payload for kid={kid} could not be normalized"
+                )
             return None
         if "hmac" not in profile:
             self.logger.warning(
@@ -322,13 +348,17 @@ class EABhandler(EABhandlerBase, EabProfileMixin):
         return data_dic
 
     def mac_key_get(self, kid: str = None) -> Optional[str]:
-        """Look up the MAC key for an external account binding kid."""
+        """Look up the MAC key for an external account binding kid.
+
+        None means Vault / OpenBao answered and holds no secret for the kid;
+        EABStoreError is raised when Vault / OpenBao could not be queried.
+        """
         self.logger.debug("EABhandler.mac_key_get(%s)", kid)
         mac_key = None
         if not kid:
             self.logger.warning("MAC key retrieval failed: kid=%s", kid)
         else:
-            profile = self._kid_secret_get(kid)
+            profile = self._kid_secret_get(kid, strict=True)
             if profile and "hmac" in profile:
                 mac_key = profile["hmac"]
         self.logger.debug("EABhandler.mac_key_get() ended with: %s", bool(mac_key))

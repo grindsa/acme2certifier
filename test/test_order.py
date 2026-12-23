@@ -5,6 +5,7 @@
 import unittest
 from unittest.mock import patch, MagicMock, call, ANY
 
+import configparser
 import logging
 import types
 import json
@@ -1711,7 +1712,7 @@ class TestOrderClass(unittest.TestCase):
                 )
 
     def test_107_process_csr_certificate_store_failure(self):
-        # Covers: store_csr returns falsy leading to 500 and CSR processing failed detail
+        # Covers: store_csr returns falsy (CSR refused) leading to 400 badCSR
         with patch(
             "acme2certifier.acme_srv.helper.b64_url_recode", return_value="csrval"
         ):
@@ -1722,17 +1723,16 @@ class TestOrderClass(unittest.TestCase):
                 cert_class.return_value.__enter__.return_value = cert_mock
                 with self.assertLogs("test_a2c", level="DEBUG") as log_cm:
                     result = self.order._process_csr("order1", "csr", "header")
-                    self.assertEqual(result[0], 500)
-                    self.assertEqual(
-                        result[1], self.order.error_msg_dic["serverinternal"]
-                    )
-                    self.assertEqual(result[2], "CSR processing failed")
+                    self.assertEqual(result[0], 400)
+                    self.assertEqual(result[1], self.order.error_msg_dic["badcsr"])
+                    self.assertEqual(result[2], "CSR validation failed")
+                    cert_mock.enroll_and_store.assert_not_called()
 
                 self.assertIn(
                     "DEBUG:test_a2c:Order._process_csr(order1)", log_cm.output
                 )
                 self.assertIn(
-                    "DEBUG:test_a2c:Order._process_csr() ended with order:order1 500:{urn:ietf:params:acme:error:serverInternal:CSR processing failed",
+                    "DEBUG:test_a2c:Order._process_csr() ended with order:order1 400:{urn:ietf:params:acme:error:badCSR:CSR validation failed",
                     log_cm.output,
                 )
 
@@ -2453,14 +2453,18 @@ class TestOrderClass(unittest.TestCase):
         self.order.config.eab_profiling = True
         self.order.repository.account_lookup.side_effect = Exception("fail")
         with patch.object(self.order.logger, "critical") as mock_critical:
-            self.order._apply_eab_profile("acct")
+            # an unknown eab_kid differs from an account which has none
+            self.assertEqual(
+                self.order.error_msg_dic["serverinternal"],
+                self.order._apply_eab_profile("acct"),
+            )
             mock_critical.assert_called()
 
     def test_146_apply_eab_profile_no_eab_kid(self):
         self.order.config.eab_profiling = True
-        self.order.repository.account_lookup.return_value = {}
+        self.order.repository.account_lookup.return_value = {"name": "acct"}
         with patch.object(self.order.logger, "debug") as mock_debug:
-            self.order._apply_eab_profile("acct")
+            self.assertIsNone(self.order._apply_eab_profile("acct"))
             mock_debug.assert_any_call(
                 "Order._apply_eab_profile() - apply eab profile setting for account %s",
                 "acct",
@@ -2622,7 +2626,9 @@ class TestOrderClass(unittest.TestCase):
         # Covers: if self.config.eab_profiling and self.config.eab_handler
         self.order.config.eab_profiling = True
         self.order.config.eab_handler = MagicMock()
-        with patch.object(self.order, "_apply_eab_profile") as mock_apply_eab:
+        with patch.object(
+            self.order, "_apply_eab_profile", return_value=None
+        ) as mock_apply_eab:
             payload = {"identifiers": [{"type": "dns", "value": "example.com"}]}
             account_name = "acct"
             with (
@@ -2631,10 +2637,12 @@ class TestOrderClass(unittest.TestCase):
                 ),
                 patch.object(
                     self.order, "_add_order_and_authorizations", return_value=None
-                ),
+                ) as mock_add,
             ):
-                self.order.create_order(payload, account_name)
+                error = self.order.create_order(payload, account_name)[0]
                 mock_apply_eab.assert_called_once_with(account_name)
+                self.assertIsNone(error)
+                mock_add.assert_called_once()
 
     def test_160_create_order_invalid_profile_detail(self):
         # Covers: if error == self.error_msg_dic["invalidprofile"]: detail = "Invalid profile specified"
@@ -2691,39 +2699,9 @@ class TestOrderClass(unittest.TestCase):
     def test_162_check_single_identifier_wildcard_flag_reconstructs_for_domainlist(
         self,
     ):
-        # Covers wildcard-intent fallback for normalized identifiers against wildcard-only policy
+        # A client "wildcard" member must not stretch "*.zone" to the zone apex
         self.order.config.allowed_domainlist = ["*.bar.local"]
         identifier = {"type": "dns", "value": "bar.local", "wildcard": True}
-
-        with patch(
-            "acme2certifier.acme_srv.order.validate_identifier", return_value=True
-        ):
-            with self.assertLogs("test_a2c", level="DEBUG") as log_cm:
-                error, detail = self.order._check_single_identifier(
-                    identifier, ["dns", "ip"]
-                )
-
-        self.assertIsNone(error)
-        self.assertIsNone(detail)
-        self.assertIn(
-            "DEBUG:test_a2c:Order._check_single_identifier() - Evaluating allowed_domainlist for value='bar.local' (wildcard flag: True)",
-            log_cm.output,
-        )
-        self.assertIn(
-            "DEBUG:test_a2c:Order._check_single_identifier() - Reconstructed wildcard value for allowed_domainlist check: 'bar.local' -> '*.bar.local'",
-            log_cm.output,
-        )
-        self.assertIn(
-            "DEBUG:test_a2c:Order._check_single_identifier() - allowed_domainlist check result for reconstructed wildcard value='*.bar.local': True",
-            log_cm.output,
-        )
-
-    def test_163_check_single_identifier_non_wildcard_skips_reconstruct_and_rejects(
-        self,
-    ):
-        # Covers non-wildcard guard: wildcard reconstruction must not broaden policy
-        self.order.config.allowed_domainlist = ["*.bar.local"]
-        identifier = {"type": "dns", "value": "bar.local"}
 
         with patch(
             "acme2certifier.acme_srv.order.validate_identifier", return_value=True
@@ -2736,13 +2714,44 @@ class TestOrderClass(unittest.TestCase):
         self.assertEqual(error, self.order.error_msg_dic["rejectedidentifier"])
         self.assertEqual(detail, "FQDN/SAN bar.local not allowed by configuration")
         self.assertIn(
-            "DEBUG:test_a2c:Order._check_single_identifier() - Evaluating allowed_domainlist for value='bar.local' (wildcard flag: False)",
+            "DEBUG:test_a2c:Order._check_single_identifier() - Evaluating allowed_domainlist for value='bar.local'",
             log_cm.output,
         )
         self.assertIn(
-            "DEBUG:test_a2c:Order._check_single_identifier() - Skipping reconstructed wildcard allowed_domainlist check (domain_allowed=False, wildcard=False, value_present=True, value_has_wildcard_prefix=False)",
+            "DEBUG:test_a2c:Order._check_single_identifier() - allowed_domainlist check result for value='bar.local': False",
             log_cm.output,
         )
+
+    def test_163_check_single_identifier_non_wildcard_skips_reconstruct_and_rejects(
+        self,
+    ):
+        # The bare apex stays excluded; a "*." value still matches the same list
+        self.order.config.allowed_domainlist = ["*.bar.local"]
+
+        with patch(
+            "acme2certifier.acme_srv.order.validate_identifier", return_value=True
+        ):
+            with self.assertLogs("test_a2c", level="DEBUG") as log_cm:
+                error, detail = self.order._check_single_identifier(
+                    {"type": "dns", "value": "bar.local"}, ["dns", "ip"]
+                )
+
+            self.assertEqual(error, self.order.error_msg_dic["rejectedidentifier"])
+            self.assertEqual(detail, "FQDN/SAN bar.local not allowed by configuration")
+            self.assertIn(
+                "DEBUG:test_a2c:Order._check_single_identifier() - Evaluating allowed_domainlist for value='bar.local'",
+                log_cm.output,
+            )
+            self.assertIn(
+                "DEBUG:test_a2c:Order._check_single_identifier() - allowed_domainlist check result for value='bar.local': False",
+                log_cm.output,
+            )
+
+            error, detail = self.order._check_single_identifier(
+                {"type": "dns", "value": "*.bar.local"}, ["dns", "ip"]
+            )
+            self.assertIsNone(error)
+            self.assertIsNone(detail)
 
     def test_164_apply_eab_profile_disabled(self):
         # Covers: logger.critical branch in _apply_eab_profile (line 270)
@@ -3957,7 +3966,7 @@ class TestOrderClass(unittest.TestCase):
         )
 
     def test_237_create_order_persists_type_and_value_only(self):
-        """Stored order identifiers omit client keys; policy still sees them."""
+        """Stored order identifiers omit client keys; policy gets the same list."""
         payload = {
             "identifiers": [
                 {
@@ -3993,17 +4002,19 @@ class TestOrderClass(unittest.TestCase):
             [{"type": "dns", "value": "bar.local"}],
         )
         checked = mock_check.call_args.args[0]
-        self.assertTrue(checked[0]["wildcard"])
-        self.assertEqual(checked[0]["status_id"], 5)
+        self.assertEqual(checked, [{"type": "dns", "value": "bar.local"}])
 
     def test_238_identifier_for_persistence_non_dict(self):
         """Non-dict identifier entries are stored unchanged."""
         self.assertEqual(
             "not-a-dict", self.order._identifier_for_persistence("not-a-dict")
         )
+        self.assertIsNone(self.order._identifier_for_persistence(None))
 
     def test_239_identifiers_for_persistence_non_list(self):
         """A non-list identifier payload is stored unchanged."""
+        payload = {"type": "dns", "value": "a.example"}
+        self.assertIs(payload, self.order._identifiers_for_persistence(payload))
         self.assertIsNone(self.order._identifiers_for_persistence(None))
 
     def test_240_create_from_content_warns_on_p256(self):
@@ -4295,6 +4306,604 @@ class TestOrderClass(unittest.TestCase):
         with patch("acme2certifier.acme_srv.order.warn_p256_account_key") as mock_warn:
             self.assertIsNone(self.order._warn_p256_account_key("account"))
         mock_warn.assert_not_called()
+
+    def test_249_enroll_certificate_for_order_csr_failure_invalidates_order(
+        self,
+    ) -> None:
+        """store_csr() failure means no enrollment, so the order gets invalidated."""
+        cert_mock = MagicMock()
+        cert_mock.store_csr.return_value = ""
+        with patch("acme2certifier.acme_srv.order.Certificate") as cert_class:
+            cert_class.return_value.__enter__.return_value = cert_mock
+            result = self.order._enroll_certificate_for_order("order1", "csr", None)
+        self.assertEqual(
+            result,
+            (400, self.order.error_msg_dic["badcsr"], "CSR validation failed"),
+        )
+        cert_mock.enroll_and_store.assert_not_called()
+        self.order.repository.order_update.assert_called_once_with(
+            {"name": "order1", "status": "invalid"}
+        )
+
+    def test_250_finalize_order_ready_csr_not_a_string(self) -> None:
+        """A non-string csr is refused while the order is still ready."""
+        self.order.repository.order_lookup.return_value = {"status": "ready"}
+        self.order.repository.order_update_if_status = MagicMock()
+        with self.assertLogs("test_a2c", level="WARNING") as log_cm:
+            result = self.order._finalize_order("ordername", {"csr": 123}, None)
+        self.assertEqual(
+            result,
+            (400, "urn:ietf:params:acme:error:badCSR", "csr is not a string", None),
+        )
+        self.order.repository.order_update_if_status.assert_not_called()
+        self.order.repository.order_update.assert_not_called()
+        self.assertIn(
+            "WARNING:test_a2c:Order finalize failed: csr is not a string order=ordername",
+            log_cm.output,
+        )
+
+    def test_251_apply_eab_profile_account_not_found(self):
+        """an unreadable account must not be taken for one without eab_kid."""
+        self.order.config.eab_profiling = True
+        self.order.config.eab_handler = MagicMock()
+        # a failed query comes back as an empty result from the wsgi db-handler
+        for lookup_result in ({}, None):
+            self.order.repository.account_lookup.return_value = lookup_result
+            with self.assertLogs("test_a2c", level="ERROR") as log_cm:
+                self.assertEqual(
+                    self.order.error_msg_dic["serverinternal"],
+                    self.order._apply_eab_profile("acct"),
+                )
+            self.assertIn(
+                "ERROR:test_a2c:EAB kid lookup for account acct failed.",
+                log_cm.output,
+            )
+        self.order.config.eab_handler.assert_not_called()
+
+    def test_252_create_order_eab_kid_lookup_failed(self):
+        """newOrder gets refused and is not validated with the global settings."""
+        self.order.config.eab_profiling = True
+        self.order.config.eab_handler = MagicMock()
+        self.order.repository.account_lookup.return_value = {}
+        payload = {"identifiers": [{"type": "dns", "value": "example.com"}]}
+        with (
+            patch.object(self.order, "_check_identifiers_validity") as mock_check,
+            patch.object(self.order, "_add_order_and_authorizations") as mock_add,
+            self.assertLogs("test_a2c", level="WARNING") as log_cm,
+        ):
+            error, detail, _name, auth_dic, _expires = self.order.create_order(
+                payload, "acct"
+            )
+        self.assertEqual(self.order.error_msg_dic["serverinternal"], error)
+        self.assertIsNone(detail)
+        self.assertFalse(auth_dic)
+        mock_check.assert_not_called()
+        mock_add.assert_not_called()
+        self.assertIn(
+            "WARNING:test_a2c:Order create failed: EAB profile lookup failed account=acct",
+            log_cm.output,
+        )
+
+    def test_253_process_csr_eab_kid_lookup_failed(self):
+        """finalize refuses when the account kid cannot be read."""
+        self.order.config.eab_profiling = True
+        self.order.config.eab_handler = MagicMock()
+        self.order._get_order_info = MagicMock(return_value={"name": "order1"})
+        self.order._get_order_account_name = MagicMock(return_value="acc1")
+        self.order.repository.account_lookup.return_value = {}
+        with patch.object(self.order, "_enroll_certificate_for_order") as mock_enroll:
+            code, message, detail = self.order._process_csr("order1", "csr", "header")
+        self.assertEqual(code, 500)
+        self.assertEqual(message, self.order.error_msg_dic["serverinternal"])
+        self.assertEqual(detail, "EAB profile lookup failed")
+        mock_enroll.assert_not_called()
+
+    def test_254_process_csr_eab_account_name_missing(self):
+        """finalize refuses when the order account cannot be resolved."""
+        self.order.config.eab_profiling = True
+        self.order.config.eab_handler = MagicMock()
+        self.order._get_order_info = MagicMock(return_value={"name": "order1"})
+        self.order._get_order_account_name = MagicMock(return_value=None)
+        with patch.object(self.order, "_enroll_certificate_for_order") as mock_enroll:
+            code, message, detail = self.order._process_csr("order1", "csr", "header")
+        self.assertEqual(code, 500)
+        self.assertEqual(message, self.order.error_msg_dic["serverinternal"])
+        self.assertEqual(detail, "EAB profile lookup failed")
+        mock_enroll.assert_not_called()
+
+    def test_255_apply_eab_profile_kid_not_in_profile_store(self):
+        """a bound kid without profile entry is not given the global settings"""
+        self.order.config.eab_profiling = True
+        self.order.config.allowed_domainlist = ["global.example.com"]
+        self.order.repository.account_lookup.return_value = {"eab_kid": "kid1"}
+        mock_eab_handler = MagicMock()
+        mock_eab_handler.__enter__.return_value.key_file_load.return_value = {}
+        self.order.config.eab_handler = MagicMock(return_value=mock_eab_handler)
+
+        with self.assertLogs("test_a2c", level="ERROR") as lcm:
+            self.assertEqual(
+                self.order.error_msg_dic["serverinternal"],
+                self.order._apply_eab_profile("acct"),
+            )
+        self.assertIn(
+            "ERROR:test_a2c:Failed to look up EAB profile for Account acct: "
+            "EAB profile store has no entry for kid kid1",
+            lcm.output,
+        )
+        self.assertEqual(self.order.config.allowed_domainlist, ["global.example.com"])
+
+    def test_256_create_order_eab_profile_store_missing_kid(self):
+        """create_order() refuses the order if the bound kid is not in the store"""
+        self.order.config.eab_profiling = True
+        self.order.repository.account_lookup.return_value = {"eab_kid": "kid1"}
+        mock_eab_handler = MagicMock()
+        mock_eab_handler.__enter__.return_value.key_file_load.return_value = {}
+        self.order.config.eab_handler = MagicMock(return_value=mock_eab_handler)
+        with (
+            patch.object(self.order, "_check_identifiers_validity") as mock_check,
+            patch.object(self.order, "_add_order_and_authorizations") as mock_add,
+        ):
+            error, _detail, _order_name, auth_dic, _expires = self.order.create_order(
+                {"identifiers": [{"type": "dns", "value": "example.com"}]}, "acct"
+            )
+        self.assertEqual(self.order.error_msg_dic["serverinternal"], error)
+        self.assertFalse(auth_dic)
+        mock_check.assert_not_called()
+        mock_add.assert_not_called()
+
+    def _multi_handler_config(self, handler_dic):
+        config_dic = configparser.ConfigParser()
+        config_dic.read_dict(
+            {"CAhandler": {"multi_handler": "True", "default_handler": "one"}}
+        )
+        for name, handler_module in handler_dic.items():
+            config_dic.read_dict(
+                {f"CAhandler:{name}": {"handler_module": handler_module}}
+            )
+        return config_dic
+
+    def test_257_load_profile_mapping_field_multi_handler(self):
+        """Multi-handler mode returns the mapping fields of all registered handlers."""
+
+        class NoFieldCAHandler:
+            def __init__(self, logger=None):
+                self.logger = logger
+
+        modules = {
+            "one_ca_handler": types.SimpleNamespace(profile_mapping_field="vault_role"),
+            "two_ca_handler": types.SimpleNamespace(CAhandler=NoFieldCAHandler),
+            "three_ca_handler": types.SimpleNamespace(
+                profile_mapping_field="template_name"
+            ),
+            "four_ca_handler": types.SimpleNamespace(
+                profile_mapping_field="template_name"
+            ),
+        }
+
+        def _module_load(_logger, config_dic, section, **_kwargs):
+            return modules[config_dic[section]["handler_module"]]
+
+        with (
+            patch(
+                "acme2certifier.acme_srv.helpers.cahandler_registry.ca_handler_load_from_section",
+                side_effect=_module_load,
+            ),
+            patch("acme2certifier.acme_srv.order.ca_handler_load") as mock_load,
+        ):
+            result = self.order._load_profile_mapping_field(
+                self._multi_handler_config(
+                    {
+                        "one": "one_ca_handler",
+                        "two": "two_ca_handler",
+                        "three": "three_ca_handler",
+                        "four": "four_ca_handler",
+                    }
+                )
+            )
+
+        self.assertEqual(result, ["template_name", "vault_role"])
+        mock_load.assert_not_called()
+
+    def test_258_load_profile_mapping_field_multi_handler_no_field(self):
+        """Multi-handler mode returns None if no handler has a mapping field."""
+        with (
+            patch(
+                "acme2certifier.acme_srv.helpers.cahandler_registry.ca_handler_load_from_section",
+                return_value=types.SimpleNamespace(),
+            ),
+            patch("acme2certifier.acme_srv.order.ca_handler_load") as mock_load,
+        ):
+            result = self.order._load_profile_mapping_field(
+                self._multi_handler_config({"one": "one_ca_handler"})
+            )
+
+        self.assertIsNone(result)
+        mock_load.assert_not_called()
+
+    def test_259_load_profile_mapping_field_multi_handler_shipped_handlers(self):
+        """The [CAhandler:<name>] sections supply the handlers, not [CAhandler]."""
+        config_dic = self._multi_handler_config(
+            {
+                "one": "acme2certifier.cahandlers.openssl_ca_handler",
+                "two": "acme2certifier.cahandlers.xca_ca_handler",
+            }
+        )
+        self.assertEqual(
+            self.order._load_profile_mapping_field(config_dic), ["template_name"]
+        )
+
+    def test_260_load_eab_profile_mapping_multiple_mapping_fields(self):
+        """Values found under several mapping fields end up in one mapping."""
+        self.order.config.profile_mapping_field = ["template_name", "vault_role"]
+        profile_dic = {
+            "kid": {
+                "order": {"template_name": "web"},
+                "cahandler": {"vault_role": ["serverauth", "clientauth"]},
+            }
+        }
+        with patch.object(self.order.logger, "warning") as mock_warning:
+            result = self.order._load_eab_profile_mapping(profile_dic, "kid")
+        self.assertEqual(result, {"web": True, "serverauth": True, "clientauth": True})
+        mock_warning.assert_not_called()
+
+    def test_261_apply_eab_profile_multi_handler_restricts_profiles(self):
+        """An advertised profile missing from the kid's list is rejected."""
+        self.order.config.profiles = {
+            "serverauth": "http://foo.bar/serverauth",
+            "clientauth": "http://foo.bar/clientauth",
+            "internal": "http://foo.bar/internal",
+        }
+        self.order.config.profiles_check_disable = False
+        self.order.config.multi_handler = True
+        self.order.config.profile_mapping_field = ["vault_role"]
+        self._setup_eab_kid_profile(
+            "kid", {"cahandler": {"vault_role": ["serverauth", "clientauth"]}}
+        )
+        self.order._apply_eab_profile("acct")
+        self.assertEqual(
+            self.order.config.profiles, {"serverauth": True, "clientauth": True}
+        )
+        self.assertTrue(self.order.config.eab_profile_mapping_applied)
+        self.assertIsNone(self.order.is_profile_valid("serverauth"))
+        self.assertEqual(
+            self.order.is_profile_valid("internal"),
+            "urn:ietf:params:acme:error:invalidProfile",
+        )
+
+    def test_262_load_eab_profile_mapping_skips_string_in_multi_handler(self):
+        """A string mapping value stays an attribute override in multi-handler mode."""
+        self.order.config.multi_handler = True
+        self.order.config.profile_mapping_field = ["template_name"]
+        profile_dic = {"kid": {"cahandler": {"template_name": "acme"}}}
+        self.assertEqual(self.order._load_eab_profile_mapping(profile_dic, "kid"), {})
+
+    def test_263_load_eab_profile_mapping_keeps_string_in_single_handler(self):
+        """A string mapping value still becomes the allowed profile with one handler."""
+        self.order.config.multi_handler = False
+        self.order.config.profile_mapping_field = "template_name"
+        profile_dic = {"kid": {"cahandler": {"template_name": "acme"}}}
+        self.assertEqual(
+            self.order._load_eab_profile_mapping(profile_dic, "kid"), {"acme": True}
+        )
+
+    def test_264_multi_handler_one_entry_list_refuses_mismatch(self):
+        """A one-entry EAB list refuses a different profile instead of rewriting it."""
+        self.order.config.multi_handler = True
+        self.order.config.profiles_check_disable = False
+        self.order.config.profile_mapping_field = ["template_name"]
+        self.order.config.profiles = {
+            "xca": "http://foo.bar/xca",
+            "acme": "http://foo.bar/acme",
+        }
+        self._setup_eab_kid_profile("kid", {"cahandler": {"template_name": ["acme"]}})
+        self.order._apply_eab_profile("acct")
+        self.assertEqual(self.order.config.profiles, {"acme": True})
+        self.assertEqual(
+            self.order.is_profile_valid("xca"),
+            "urn:ietf:params:acme:error:invalidProfile",
+        )
+        data_dic = {}
+        error, updated_dic = self.order.add_profile_to_order(
+            data_dic, {"profile": "xca"}
+        )
+        self.assertEqual(error, "urn:ietf:params:acme:error:invalidProfile")
+        self.assertNotIn("profile", updated_dic)
+
+    def test_265_multi_handler_string_mapping_keeps_submitted_profile(self):
+        """A string mapping does not replace the advertised profiles in multi-handler mode."""
+        self.order.config.multi_handler = True
+        self.order.config.profiles_check_disable = False
+        self.order.config.profile_mapping_field = ["template_name"]
+        advertised = {
+            "xca": "http://foo.bar/xca",
+            "acme": "http://foo.bar/acme",
+        }
+        self.order.config.profiles = dict(advertised)
+        self._setup_eab_kid_profile("kid", {"cahandler": {"template_name": "acme"}})
+        self.order._apply_eab_profile("acct")
+        self.assertEqual(self.order.config.profiles, advertised)
+        self.assertFalse(self.order.config.eab_profile_mapping_applied)
+        self.assertIsNone(self.order.is_profile_valid("xca"))
+        data_dic = {}
+        error, updated_dic = self.order.add_profile_to_order(
+            data_dic, {"profile": "xca"}
+        )
+        self.assertIsNone(error)
+        self.assertEqual(updated_dic["profile"], "xca")
+
+    def test_266_config_multi_handler_from_dict(self):
+        """Dict config without getboolean still reads CAhandler.multi_handler."""
+        self.assertTrue(
+            self.order._config_multi_handler(
+                {"CAhandler": {"multi_handler": "true"}}
+            )
+        )
+        self.assertFalse(
+            self.order._config_multi_handler(
+                {"CAhandler": {"multi_handler": False}}
+            )
+        )
+        self.assertTrue(
+            self.order._config_multi_handler({"CAhandler": {"multi_handler": True}})
+        )
+
+        class _BrokenConfig(dict):
+            def __getitem__(self, key):
+                raise RuntimeError("broken")
+
+        self.assertFalse(self.order._config_multi_handler(_BrokenConfig(CAhandler={})))
+
+    def test_267_enroll_certificate_csr_failure_db_error_still_returns_badcsr(
+        self,
+    ) -> None:
+        """A database error while invalidating a refused CSR still returns badCSR."""
+        from acme2certifier.acme_srv.order import OrderDatabaseError
+
+        cert_mock = MagicMock()
+        cert_mock.store_csr.return_value = ""
+        self.order.repository.order_update.side_effect = OrderDatabaseError("fail")
+        with patch("acme2certifier.acme_srv.order.Certificate") as cert_class:
+            cert_class.return_value.__enter__.return_value = cert_mock
+            result = self.order._enroll_certificate_for_order("order1", "csr", None)
+        self.assertEqual(
+            result,
+            (400, self.order.error_msg_dic["badcsr"], "CSR validation failed"),
+        )
+        cert_mock.enroll_and_store.assert_not_called()
+
+    def test_268_ip_identifier_with_zone_id_is_rejected(self):
+        """IPv6 zone ids are not valid ACME IP identifiers."""
+        result = self.order.are_identifiers_allowed(
+            [
+                {
+                    "type": "ip",
+                    "value": "::1%<alice@corp.example>, <bob@partner.example>",
+                }
+            ]
+        )
+        self.assertEqual(
+            result,
+            (
+                self.order.error_msg_dic["rejectedidentifier"],
+                "identifier value ::1%<alice@corp.example>, "
+                "<bob@partner.example> not allowed",
+            ),
+        )
+
+    def test_269_are_identifiers_allowed_email_domain_not_whitelisted(self):
+        """the domain part of an email identifier has to be on allowed_domainlist"""
+        self.order.config.email_identifier_support = True
+        self.order.config.allowed_domainlist = ["corp.example", "*.corp.example"]
+        for value in (
+            "mallory@outside.example",
+            "mallory@corp.example.outside.example",
+            "mallory@notcorp.example",
+            "mallory@a_b.corp.example",
+            "mallory@ab--cd.corp.example",
+        ):
+            with self.assertLogs("test_a2c", level="ERROR") as log_cm:
+                result = self.order.are_identifiers_allowed(
+                    [{"type": "email", "value": value}],
+                    account_name="acct1",
+                    order_name="ord1",
+                )
+            self.assertEqual(
+                result,
+                (
+                    self.order.error_msg_dic["rejectedidentifier"],
+                    f"Email address {value} not allowed by configuration",
+                ),
+            )
+            self.assertIn(
+                f"ERROR:test_a2c:Email address {value} not allowed by configuration account=acct1 order=ord1",
+                log_cm.output,
+            )
+
+    def test_270_are_identifiers_allowed_email_domain_whitelisted(self):
+        """listed domains are accepted in any case, every domain when no list is set"""
+        self.order.config.email_identifier_support = True
+        self.order.config.allowed_domainlist = ["corp.example", "*.corp.example"]
+        for value in (
+            "mallory@corp.example",
+            "mallory@mail.corp.example",
+            "Mallory@Corp.Example",
+        ):
+            self.assertEqual(
+                self.order.are_identifiers_allowed([{"type": "email", "value": value}]),
+                (None, None),
+            )
+        self.order.config.allowed_domainlist = []
+        self.assertEqual(
+            self.order.are_identifiers_allowed(
+                [{"type": "email", "value": "mallory@outside.example"}]
+            ),
+            (None, None),
+        )
+
+    def test_271_check_identifiers_validity_rewritten_email_not_whitelisted(self):
+        """the list also applies to a dns identifier that is rewritten to email"""
+        self.order.config.email_identifier_support = True
+        self.order.config.email_identifier_rewrite = True
+        self.order.config.allowed_domainlist = ["corp.example"]
+        self.assertEqual(
+            self.order._check_identifiers_validity(
+                [{"type": "dns", "value": "mallory@outside.example"}]
+            ),
+            (
+                self.order.error_msg_dic["rejectedidentifier"],
+                "Email address mallory@outside.example not allowed by configuration",
+            ),
+        )
+        self.assertEqual(
+            self.order._check_identifiers_validity(
+                [{"type": "dns", "value": "mallory@corp.example"}]
+            ),
+            (None, None),
+        )
+
+    def test_272_create_order_wildcard_member_rejected_by_allowed_domainlist(self):
+        """A client "wildcard" member does not stretch '*.zone' to the zone apex."""
+        self.order.config.allowed_domainlist = ["*.bar.local"]
+        captured = {}
+
+        def _capture(data_dic, _auth_dic, _payload, error):
+            captured["status"] = data_dic["status"]
+            return error
+
+        for identifier in (
+            {"type": "dns", "value": "bar.local"},
+            {"type": "dns", "value": "bar.local", "wildcard": True},
+            {"type": "dns", "value": "bar.local", "wildcard": "x"},
+        ):
+            with patch.object(
+                self.order, "_add_order_and_authorizations", side_effect=_capture
+            ):
+                error, detail, _order_name, _auth_dic, _expires = (
+                    self.order.create_order({"identifiers": [identifier]}, "acct")
+                )
+            self.assertEqual(error, self.order.error_msg_dic["rejectedidentifier"])
+            self.assertEqual(detail, "FQDN/SAN bar.local not allowed by configuration")
+            self.assertEqual(captured["status"], 1)
+
+    def test_273_create_order_wildcard_value_still_allowed_by_domainlist(self):
+        """A genuine '*.zone' identifier still matches a wildcard-only allow-list."""
+        self.order.config.allowed_domainlist = ["*.bar.local"]
+        captured = {}
+
+        def _capture(data_dic, _auth_dic, _payload, error):
+            captured["status"] = data_dic["status"]
+            captured["identifiers"] = data_dic["identifiers"]
+            return error
+
+        with patch.object(
+            self.order, "_add_order_and_authorizations", side_effect=_capture
+        ):
+            error, detail, _order_name, _auth_dic, _expires = self.order.create_order(
+                {
+                    "identifiers": [
+                        {
+                            "type": "dns",
+                            "value": "*.bar.local",
+                            "wildcard": True,
+                        }
+                    ]
+                },
+                "acct",
+            )
+        self.assertIsNone(error)
+        self.assertIsNone(detail)
+        self.assertEqual(captured["status"], 2)
+        self.assertEqual(
+            json.loads(captured["identifiers"]),
+            [{"type": "dns", "value": "*.bar.local"}],
+        )
+
+    def test_274_load_order_config_legacy_acme_get(self):
+        """legacy_acme_get is read from the DEFAULT section and defaults to False."""
+        config_dic = configparser.ConfigParser()
+        self.order._load_order_config(config_dic)
+        self.assertFalse(self.order.config.legacy_acme_get)
+        config_dic["DEFAULT"] = {"legacy_acme_get": "True"}
+        self.order._load_order_config(config_dic)
+        self.assertTrue(self.order.config.legacy_acme_get)
+
+    def _create_from_content_legacy_acme_get(self, legacy_acme_get):
+        """Run a successful create_from_content and hand back the setup mock."""
+        self.order.config.legacy_acme_get = legacy_acme_get
+        with (
+            patch.object(
+                self.order.message,
+                "check",
+                return_value=(
+                    200,
+                    None,
+                    None,
+                    None,
+                    {"identifiers": [{"type": "dns", "value": "a"}]},
+                    "account",
+                ),
+            ),
+            patch.object(
+                self.order,
+                "create_order",
+                return_value=(
+                    None,
+                    "detail",
+                    "order",
+                    {"auth1": {"type": "dns", "value": "a"}},
+                    "2026-01-01T00:00:00Z",
+                ),
+            ),
+            patch.object(
+                self.order.message,
+                "prepare_response",
+                side_effect=lambda resp, stat, **_kwargs: resp,
+            ),
+            patch.object(self.order, "_initialize_authorizations") as mock_init,
+        ):
+            result = self.order.create_from_content("content")
+        self.assertEqual(["test/acme/authz/auth1"], result["data"]["authorizations"])
+        return mock_init
+
+    def test_275_create_from_content_legacy_acme_get(self):
+        """with legacy_acme_get the signed newOrder prepares the authorizations."""
+        mock_init = self._create_from_content_legacy_acme_get(True)
+        mock_init.assert_called_once_with(["test/acme/authz/auth1"])
+
+    def test_276_create_from_content_legacy_acme_get_disabled(self):
+        """without legacy_acme_get newOrder leaves the setup to the first fetch."""
+        mock_init = self._create_from_content_legacy_acme_get(False)
+        mock_init.assert_not_called()
+
+    @patch("acme2certifier.acme_srv.authorization.Authorization")
+    def test_277_initialize_authorizations(self, mock_authorization_class):
+        """_initialize_authorizations fetches every authorization of the order."""
+        mock_authorization = MagicMock()
+        mock_authorization_class.return_value.__enter__.return_value = (
+            mock_authorization
+        )
+        self.order._initialize_authorizations(["url1", "url2"])
+        mock_authorization_class.assert_called_once_with(
+            True, "test", self.logger, config_dic=None
+        )
+        self.assertEqual(
+            [call("url1"), call("url2")],
+            mock_authorization.get_authorization_details.call_args_list,
+        )
+
+    @patch("acme2certifier.acme_srv.authorization.Authorization")
+    def test_278_initialize_authorizations_error(self, mock_authorization_class):
+        """a failed authorization setup is logged and newOrder carries on."""
+        mock_authorization = MagicMock()
+        mock_authorization.get_authorization_details.side_effect = Exception("fail")
+        mock_authorization_class.return_value.__enter__.return_value = (
+            mock_authorization
+        )
+        with self.assertLogs("test_a2c", level="ERROR") as log_cm:
+            self.order._initialize_authorizations(["url1"])
+        self.assertIn(
+            "ERROR:test_a2c:Failed to initialize authorizations: fail", log_cm.output
+        )
 
 
 if __name__ == "__main__":

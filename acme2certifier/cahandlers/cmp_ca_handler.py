@@ -22,6 +22,9 @@ from acme2certifier.acme_srv.helpers.global_variables import CONFIGURATION_ERROR
 class CAhandler(object):
     """EST CA  handler"""
 
+    # openssl cmp options whose argument is a password source (pass:, env:, file:, ...)
+    PASSPHRASE_OPTIONS = ("secret", "keypass", "newkeypass", "otherpass", "tls_keypass")
+
     def __init__(self, _debug: bool = False, logger: object = None):
         self.logger = logger
         self.config_dic = {}
@@ -32,6 +35,7 @@ class CAhandler(object):
         self.secret = None
         self.ca_pubs_file = None
         self.cert_file = None
+        self.openssl_env = {}
         self.profiles = {}
 
     def __enter__(self):
@@ -191,14 +195,33 @@ class CAhandler(object):
                 parts.append(arg)
         return " ".join(parts)
 
+    def _passphrase_hide(self, option: str, value: str) -> str:
+        """move a plain passphrase off the command line into the child environment"""
+        if (
+            not value
+            or value == "stdin"
+            or value.startswith(("env:", "file:", "fd:"))
+        ):
+            # already a reference to a source openssl reads itself - nothing to hide
+            return value
+
+        variable = f"A2C_CMP_{option.upper()}"
+        # everything else is a literal passphrase for openssl ("pass:" is optional)
+        self.openssl_env[variable] = value[5:] if value.startswith("pass:") else value
+        return f"env:{variable}"
+
     def _opensslcmd_build(self) -> List[str]:
         """build openssl command"""
         self.logger.debug("CAhandler._opensslcmd_build()")
 
+        # start with an empty set of passphrase variables for this command
+        self.openssl_env = {}
         cmd_list = [self.openssl_bin, "cmp"]
         for ele, value in self.config_dic.items():
             cmd_list.append(f"-{str(ele)}")
             if value is not True:
+                if ele in self.PASSPHRASE_OPTIONS:
+                    value = self._passphrase_hide(ele, str(value))
                 cmd_list.append(str(value))
 
         cmd_list.extend(
@@ -212,6 +235,11 @@ class CAhandler(object):
             ]
         )
 
+        # requested names are those of the csr; openssl otherwise copies
+        # subjectAltName from the reference certificate (cmp_cert/cmp_oldcert)
+        if "-san_nodefault" not in cmd_list:
+            cmd_list.append("-san_nodefault")
+
         # set timeouts if not configured
         if "-msg_timeout" not in cmd_list:
             cmd_list.extend(["-msg_timeout", "5"])
@@ -220,7 +248,14 @@ class CAhandler(object):
 
         log_cmd = self._opensslcmd_log_repr(cmd_list)
         if self.secret and self.ref:
-            cmd_list.extend(["-ref", self.ref, "-secret", self.secret])
+            cmd_list.extend(
+                [
+                    "-ref",
+                    self.ref,
+                    "-secret",
+                    self._passphrase_hide("secret", self.secret),
+                ]
+            )
             log_cmd = f"{log_cmd} -ref *** -secret ***"
 
         self.logger.debug(
@@ -263,7 +298,10 @@ class CAhandler(object):
 
             # build openssl command and run it
             openssl_cmd = self._opensslcmd_build()
-            rcode = subprocess.call(openssl_cmd)
+            # unlike the argument list, the environment is visible to its owner only
+            rcode = subprocess.call(
+                openssl_cmd, env={**os.environ, **self.openssl_env}
+            )
             if rcode:
                 self.logger.error(f"Enrollment failed with rcode: {rcode}")
                 error = "rc from enrollment not 0"

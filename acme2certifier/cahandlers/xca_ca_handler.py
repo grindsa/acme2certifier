@@ -618,6 +618,61 @@ class CAhandler:
         self.logger.debug("CAhandler._cert_insert() ended with row_id: %s", row_id)
         return row_id
 
+    def _serial_lookup_values(self, serial: str) -> List[str]:
+        """Return serial strings that may appear in the XCA certs table."""
+        serial = str(serial).upper()
+        values = [serial]
+        stripped = serial.lstrip("0") or "0"
+        if stripped not in values:
+            values.append(stripped)
+        if len(stripped) % 2:
+            padded = f"0{stripped}"
+            if padded not in values:
+                values.append(padded)
+        return values
+
+    def _cert_row_get(self, cert: str, serial: str) -> Dict[str, Any]:
+        """Return the stored certs row whose bytes match *cert*."""
+        self.logger.debug("CAhandler._cert_row_get(%s)", serial)
+
+        cert_list: List[Dict[str, Any]] = []
+        self._db_open()
+        try:
+            for serial_value in self._serial_lookup_values(serial):
+                pre_statement = (
+                    f"""SELECT * from certs WHERE {sql_match("serial", serial_value)}"""
+                )
+                self.cursor.execute(pre_statement, [serial_value])
+                try:
+                    cert_list.extend(
+                        dict_from_row(row) for row in self.cursor.fetchall()
+                    )
+                except Exception as err:
+                    self.logger.error("Certificate search in database failed: %s", err)
+        finally:
+            self._db_close()
+
+        matched: Dict[str, Any] = {}
+        try:
+            cert_raw = b64_decode(self.logger, b64_url_recode(self.logger, cert))
+            for cert_dic in cert_list:
+                if b64_decode(self.logger, cert_dic["cert"]) == cert_raw:
+                    matched = cert_dic
+                    break
+        except Exception as err:
+            self.logger.error("Certificate issuer lookup in database failed: %s", err)
+
+        self.logger.debug("CAhandler._cert_row_get() ended with: %s", bool(matched))
+        return matched
+
+    def _cert_issuer_get(self, cert: str, serial: str) -> Optional[int]:
+        """Return the XCA issuer id of the stored certificate matching *cert*."""
+        self.logger.debug("CAhandler._cert_issuer_get(%s)", serial)
+        cert_dic = self._cert_row_get(cert, serial)
+        ca_id = cert_dic.get("issuer") if cert_dic else None
+        self.logger.debug("CAhandler._cert_issuer_get() ended with: %s", ca_id)
+        return ca_id
+
     def _cert_search(self, column: str, value: str) -> Dict[str, str]:
         """load ca key from database"""
         self.logger.debug("CAhandler._cert_search({%s:%s)", column, value)
@@ -1469,7 +1524,7 @@ class CAhandler:
                     request_name,
                 ) = san_list[
                     0
-                ].split(":")
+                ].split(":", 1)
             except (AttributeError, IndexError, ValueError):
                 self.logger.error(
                     "Failed to split SAN from CSR subjectAltName: %s", san_list
@@ -1520,7 +1575,7 @@ class CAhandler:
         self.logger.debug("CAhandler.revoke(%s/%s)", serial, ca_id)
 
         # check if certificate has alreay been revoked:
-        if not self._revocation_search("serial", serial):
+        if not self._revocation_search("serial", serial, ca_id):
             rev_dic = {
                 "caID": ca_id,
                 "serial": serial,
@@ -1545,7 +1600,9 @@ class CAhandler:
         self.logger.debug("CAhandler.revoke() ended with: %s", code)
         return (code, message, detail)
 
-    def _revocation_search(self, column: str, value: str) -> Dict[str, str]:
+    def _revocation_search(
+        self, column: str, value: str, ca_id: Optional[int] = None
+    ) -> Dict[str, str]:
         """load ca key from database"""
         self.logger.debug("CAhandler._revocation_search()")
 
@@ -1557,7 +1614,11 @@ class CAhandler:
         pre_statement = (
             f"""SELECT * from revocations WHERE {sql_match(column, value)}"""
         )
-        self.cursor.execute(pre_statement, [value])
+        value_list = [value]
+        if ca_id is not None:
+            pre_statement = f"""{pre_statement} AND {sql_match("caID", ca_id)}"""
+            value_list.append(ca_id)
+        self.cursor.execute(pre_statement, value_list)
 
         row = self.cursor.fetchone()
         try:
@@ -1844,6 +1905,23 @@ class CAhandler:
 
         return (dn_dic, template_dic)
 
+    def _template_check(self) -> Optional[str]:
+        """verify that the requested template is loadable from database"""
+        self.logger.debug("CAhandler._template_check(%s)", self.template_name)
+
+        error = None
+        _dn_dic, template_dic = self._template_load()
+        if not template_dic:
+            # a requested template must be applied - do not issue with defaults
+            self.logger.error(
+                "template lookup failed: template '%s' not found or not readable",
+                self.template_name,
+            )
+            error = "template lookup failed"
+
+        self.logger.debug("CAhandler._template_check() ended with %s", error)
+        return error
+
     def _template_parse(
         self, byte_string: str = None
     ) -> Tuple[Dict[str, str], Dict[str, str]]:
@@ -2030,6 +2108,10 @@ class CAhandler:
         if db_session:
             self._db_open()
         try:
+            if not error and self.template_name:
+                # stop here if the requested template is missing or unreadable
+                error = self._template_check()
+
             if not error:
                 request_name = self._requestname_get(csr)
 
@@ -2091,11 +2173,16 @@ class CAhandler:
         if self._db_configured():
             self._db_open()
             try:
-                _ca_key, _ca_cert, ca_id = self._ca_load()
-
+                ca_id = None
                 serial = cert_serial_get(self.logger, cert)
+                cert_dic: Dict[str, Any] = {}
                 if serial:
                     serial = f"{serial:X}"
+                    # file the revocation under the ca which issued the certificate
+                    cert_dic = self._cert_row_get(cert, serial)
+                    if cert_dic:
+                        ca_id = cert_dic.get("issuer")
+                        serial = cert_dic.get("serial") or serial
 
                 if ca_id and serial:
                     code, message, detail = self._revocation_check(

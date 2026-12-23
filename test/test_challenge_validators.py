@@ -3,9 +3,11 @@
 """Comprehensive unit tests for challenge_validators package"""
 
 # pylint: disable=C0302, C0415, R0904, R0913, R0914, R0915, W0212
+import json
 import unittest
 import sys
 import logging
+import time
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, ".")
@@ -723,7 +725,7 @@ class TestHttpChallengeValidator(unittest.TestCase):
         self.assertFalse(result.invalid)
         self.assertEqual(
             result.error_message,
-            '{"status": 403, "type": "urn:ietf:params:acme:error:connection", "detail": "HTTP request failed: 500"}',
+            '{"status": 403, "type": "urn:ietf:params:acme:error:incorrectResponse", "detail": "Key authorization not found or incorrect"}',
         )
         self.assertIn("url", result.details)
         self.assertEqual(
@@ -775,7 +777,7 @@ class TestHttpChallengeValidator(unittest.TestCase):
         self.assertTrue(result.invalid)
         self.assertEqual(
             result.error_message,
-            '{"status": 403, "type": "urn:ietf:params:acme:error:incorrectResponse", "detail": "Keyauthorization mismatch"}',
+            '{"status": 403, "type": "urn:ietf:params:acme:error:incorrectResponse", "detail": "Key authorization not found or incorrect"}',
         )
         self.assertEqual(result.details["expected"], "test_token.test_thumb")
         self.assertEqual(result.details["received"], "wrong_response")
@@ -963,7 +965,7 @@ class TestHttpChallengeValidator(unittest.TestCase):
 
     @patch("acme2certifier.acme_srv.helper.fqdn_resolve")
     @patch("acme2certifier.acme_srv.helper.url_get_dns_pinned")
-    def test_153_perform_validation_invalid_max_redirects_falls_back(
+    def test_040_perform_validation_invalid_max_redirects_falls_back(
         self, mock_url_get_dns_pinned, mock_fqdn_resolve
     ):
         """Non-integer http01_max_redirects falls back to 5"""
@@ -983,6 +985,64 @@ class TestHttpChallengeValidator(unittest.TestCase):
 
         self.assertTrue(result.success)
         self.assertEqual(5, mock_url_get_dns_pinned.call_args.kwargs["max_redirects"])
+
+    @patch("acme2certifier.acme_srv.helper.fqdn_resolve")
+    @patch("acme2certifier.acme_srv.helper.url_get_dns_pinned")
+    def test_041_perform_validation_error_hides_fetch_outcome(
+        self, mock_url_get_dns_pinned, mock_fqdn_resolve
+    ):
+        """Failed fetches share one client-facing error (no status oracle)"""
+        mock_fqdn_resolve.return_value = (["8.8.8.8"], False, None)
+        context = ChallengeContext(
+            challenge_name="test",
+            token="test_token",
+            jwk_thumbprint="test_thumb",
+            authorization_type="dns",
+            authorization_value="example.com",
+        )
+
+        errors = set()
+        for fetch_result in (
+            ("wrong_response", 200, None),
+            ("", 200, None),
+            ("Forbidden", 403, "http://10.0.0.1/admin Forbidden"),
+            ("Not Found", 404, "http://10.0.0.1/admin Not Found"),
+            (None, 500, "Could not fetch URL: http://10.0.0.1/ - Connection error."),
+        ):
+            mock_url_get_dns_pinned.return_value = fetch_result
+            result = self.validator.perform_validation(context)
+            self.assertFalse(result.success)
+            errors.add(result.error_message)
+
+        self.assertEqual(
+            {
+                '{"status": 403, "type": "urn:ietf:params:acme:error:incorrectResponse", "detail": "Key authorization not found or incorrect"}'
+            },
+            errors,
+        )
+
+    @patch("acme2certifier.acme_srv.helper.fqdn_resolve")
+    def test_042_perform_validation_rejects_mailbox_dns_identifier(
+        self, mock_fqdn_resolve
+    ):
+        """Rewritten mailboxes stored as dns must not pass http-01."""
+        context = ChallengeContext(
+            challenge_name="test",
+            token="test_token",
+            jwk_thumbprint="test_thumb",
+            authorization_type="dns",
+            authorization_value="user@mail.example.com",
+        )
+
+        result = self.validator.perform_validation(context)
+
+        self.assertFalse(result.success)
+        self.assertTrue(result.invalid)
+        self.assertEqual(
+            result.error_message,
+            '{"status": 400, "type": "urn:ietf:params:acme:error:malformed", "detail": "HTTP-01 identifier is not a DNS name"}',
+        )
+        mock_fqdn_resolve.assert_not_called()
 
 
 class TestDnsChallengeValidator(unittest.TestCase):
@@ -1225,6 +1285,69 @@ class TestDnsChallengeValidator(unittest.TestCase):
         self.assertFalse(result.success)
         self.assertTrue(result.invalid)
         self.assertEqual(result.details["found_records"], [])
+
+    @patch("acme2certifier.acme_srv.helper.txt_get")
+    def test_051_perform_validation_unsupported_authorization_type(self, mock_txt_get):
+        """dns-01 rejects identifier types other than dns."""
+        mock_txt_get.return_value = ["expected_hash"]
+
+        for authorization_type, authorization_value in (
+            ("email", "user@mail.example.com"),
+            ("ip", "192.0.2.1"),
+            ("TNAuthList", "foo"),
+        ):
+            with self.subTest(authorization_type=authorization_type):
+                context = ChallengeContext(
+                    challenge_name="test",
+                    token="test_token",
+                    jwk_thumbprint="test_thumb",
+                    authorization_type=authorization_type,
+                    authorization_value=authorization_value,
+                )
+
+                result = self.validator.perform_validation(context)
+
+                self.assertFalse(result.success)
+                self.assertTrue(result.invalid)
+                self.assertEqual(
+                    json.loads(result.error_message),
+                    {
+                        "status": 400,
+                        "type": "urn:ietf:params:acme:error:unsupported",
+                        "detail": (
+                            f"Unsupported authorization type: {authorization_type}"
+                        ),
+                    },
+                )
+                self.assertEqual(result.details, {"type": authorization_type})
+
+        mock_txt_get.assert_not_called()
+
+    @patch("acme2certifier.acme_srv.helper.txt_get")
+    def test_052_perform_validation_rejects_mailbox_dns_identifier(self, mock_txt_get):
+        """dns-01 rejects a rewritten mailbox stored as type dns."""
+        mock_txt_get.return_value = ["expected_hash"]
+        context = ChallengeContext(
+            challenge_name="test",
+            token="test_token",
+            jwk_thumbprint="test_thumb",
+            authorization_type="dns",
+            authorization_value="user@mail.example.com",
+        )
+
+        result = self.validator.perform_validation(context)
+
+        self.assertFalse(result.success)
+        self.assertTrue(result.invalid)
+        self.assertEqual(
+            json.loads(result.error_message),
+            {
+                "status": 400,
+                "type": "urn:ietf:params:acme:error:malformed",
+                "detail": "DNS-01 identifier is not a DNS name",
+            },
+        )
+        mock_txt_get.assert_not_called()
 
 
 class TestTlsAlpnChallengeValidator(unittest.TestCase):
@@ -1744,6 +1867,33 @@ class TestTlsAlpnChallengeValidator(unittest.TestCase):
                 timeout=10,
             )
 
+    @patch("acme2certifier.acme_srv.helper.fqdn_resolve")
+    def test_068_perform_validation_rejects_mailbox_dns_identifier(
+        self, mock_fqdn_resolve
+    ):
+        """Rewritten mailboxes stored as dns must not pass tls-alpn-01."""
+        context = ChallengeContext(
+            challenge_name="test",
+            token="test_token",
+            jwk_thumbprint="test_thumb",
+            authorization_type="dns",
+            authorization_value="user@mail.example.com",
+        )
+
+        result = self.validator.perform_validation(context)
+
+        self.assertFalse(result.success)
+        self.assertTrue(result.invalid)
+        self.assertEqual(
+            json.loads(result.error_message),
+            {
+                "status": 400,
+                "type": "urn:ietf:params:acme:error:malformed",
+                "detail": "TLS-ALPN-01 identifier is not a DNS name",
+            },
+        )
+        mock_fqdn_resolve.assert_not_called()
+
 
 class TestEmailReplyChallengeValidator(unittest.TestCase):
     """Test cases for EmailReplyChallengeValidator"""
@@ -1843,6 +1993,10 @@ class TestEmailReplyChallengeValidator(unittest.TestCase):
         self.assertFalse(result.invalid)
         self.assertIsNone(result.error_message)
         self.assertEqual(result.details["calculated_keyauth"], "expected_keyauth")
+        mock_handler_instance.receive.assert_called_once()
+        self.assertEqual(
+            mock_handler_instance.receive.call_args.kwargs["subject"], "rfc_token1"
+        )
 
     @patch("acme2certifier.acme_srv.email_handler.EmailHandler")
     @patch.object(EmailReplyChallengeValidator, "_generate_email_keyauth")
@@ -2240,6 +2394,39 @@ abc-DEF_123.xyz==
         email_data = {"in_reply_to": "<challenge@example.com>", "references": ""}
         self.assertIsNone(self.validator._thread_matches_challenge(email_data, None))
         self.assertIsNone(self.validator._thread_matches_challenge(email_data, ""))
+
+    def test_093_filter_email_token1_not_logged(self):
+        """_filter_email logs neither token1 nor the subject of a mail"""
+        self.validator.logger = Mock()
+        for email_data in (
+            {"subject": "ACME: token123", "from": "user@example.com"},
+            {"subject": "ACME: token123", "from": "attacker@example.com"},
+            {"subject": "Re: ACME: othertoken", "from": "user@example.com"},
+        ):
+            self.validator._filter_email(email_data, "token123", "user@example.com")
+
+        logged = str(self.validator.logger.mock_calls)
+        self.assertNotIn("token123", logged)
+        self.assertNotIn("othertoken", logged)
+
+    def test_094_extract_message_ids_stops_at_angle_bracket(self):
+        """_extract_message_ids yields no id that spans a '<' or whitespace"""
+        self.assertEqual(
+            self.validator._extract_message_ids(
+                "<<challenge@example.com>", "<a@example.com>\r\n <b@example.com> <c d>"
+            ),
+            {"<challenge@example.com>", "<a@example.com>", "<b@example.com>"},
+        )
+
+    def test_095_extract_message_ids_unterminated_is_linear(self):
+        """_extract_message_ids stays linear on headers of '<' with no closing '>'"""
+        started = time.process_time()
+        self.assertEqual(self.validator._extract_message_ids("<" * 200000, ""), set())
+        self.assertEqual(
+            self.validator._extract_message_ids("", "\r\n ".join(["<" * 900] * 200)),
+            set(),
+        )
+        self.assertLess(time.process_time() - started, 2)
 
 
 class TestTkauthChallengeValidator(unittest.TestCase):
@@ -2791,6 +2978,131 @@ class TestSourceAddressValidator(unittest.TestCase):
         self.assertTrue(result["reverse_check_passed"])
         self.assertTrue(result["fcrdns_skipped"])
         mock_fqdn_resolve.assert_not_called()
+
+    @patch.object(SourceAddressValidator, "_perform_reverse_check")
+    @patch.object(SourceAddressValidator, "_perform_forward_check")
+    def test_125_perform_validation_wildcard_rejected(self, mock_forward, mock_reverse):
+        """A wildcard identifier is never authorized by an address check."""
+        mock_forward.return_value = {"forward_check_passed": True}
+        mock_reverse.return_value = {"reverse_check_passed": True}
+
+        for forward_check, reverse_check in (
+            (True, False),
+            (False, True),
+            (True, True),
+        ):
+            validator = SourceAddressValidator(
+                self.logger, forward_check=forward_check, reverse_check=reverse_check
+            )
+            context = ChallengeContext(
+                challenge_name="test",
+                token="test_token",
+                jwk_thumbprint="test_thumb",
+                authorization_type="dns",
+                authorization_value="*.example.com",
+            )
+            context.source_address = "192.168.1.1"
+            context.dns_servers = []
+
+            result = validator.perform_validation(context)
+
+            self.assertFalse(result.success)
+            self.assertTrue(result.invalid)
+            self.assertEqual(
+                result.error_message,
+                '{"status": 400, "type": "urn:ietf:params:acme:error:unauthorized", "detail": "Source address check failed: wildcard identifiers are not supported"}',
+            )
+        mock_forward.assert_not_called()
+        mock_reverse.assert_not_called()
+
+    def test_126_perform_validation_host_still_authorized(self):
+        """Ordinary host names keep the address-check path."""
+        validator = SourceAddressValidator(
+            self.logger, forward_check=True, reverse_check=False
+        )
+
+        with patch.object(validator, "_perform_forward_check") as mock_forward:
+            mock_forward.return_value = {
+                "forward_check_passed": True,
+                "resolved_ips": ["192.168.1.1"],
+            }
+            context = ChallengeContext(
+                challenge_name="test",
+                token="test_token",
+                jwk_thumbprint="test_thumb",
+                authorization_type="dns",
+                authorization_value="example.com",
+            )
+            context.source_address = "192.168.1.1"
+            context.dns_servers = []
+
+            result = validator.perform_validation(context)
+
+            self.assertTrue(result.success)
+            self.assertFalse(result.invalid)
+            mock_forward.assert_called_once()
+
+    @patch.object(SourceAddressValidator, "_perform_reverse_check")
+    @patch.object(SourceAddressValidator, "_perform_forward_check")
+    def test_127_perform_validation_non_hostname_value_rejected(
+        self, mock_forward, mock_reverse
+    ):
+        """A dns value that is not a host name is refused before any lookup.
+
+        With email_identifier_rewrite a mailbox is kept as a dns identifier."""
+        for authorization_value in (
+            "ceo@mail.example.com",
+            "foo_bar.example.com",
+            "",
+            None,
+        ):
+            with self.subTest(authorization_value=authorization_value):
+                context = ChallengeContext(
+                    challenge_name="test",
+                    token="test_token",
+                    jwk_thumbprint="test_thumb",
+                    authorization_type="dns",
+                    authorization_value=authorization_value,
+                )
+                context.source_address = "192.168.1.1"
+                context.dns_servers = []
+
+                result = self.validator.perform_validation(context)
+
+                self.assertFalse(result.success)
+                self.assertTrue(result.invalid)
+                self.assertIn("is not a host name", result.error_message)
+                self.assertEqual(
+                    result.details["authorization_value"], authorization_value
+                )
+                mock_forward.assert_not_called()
+                mock_reverse.assert_not_called()
+
+    @patch.object(SourceAddressValidator, "_perform_forward_check")
+    def test_128_perform_validation_hostname_case_insensitive(self, mock_forward):
+        """A mixed-case host name is passed on to the forward check as it is."""
+        validator = SourceAddressValidator(
+            self.logger, forward_check=True, reverse_check=False
+        )
+        mock_forward.return_value = {
+            "forward_check_passed": True,
+            "resolved_ips": ["192.168.1.1"],
+        }
+        context = ChallengeContext(
+            challenge_name="test",
+            token="test_token",
+            jwk_thumbprint="test_thumb",
+            authorization_type="dns",
+            authorization_value="WWW.Example.com",
+        )
+        context.source_address = "192.168.1.1"
+        context.dns_servers = []
+
+        result = validator.perform_validation(context)
+
+        self.assertTrue(result.success)
+        self.assertFalse(result.invalid)
+        mock_forward.assert_called_once_with("WWW.Example.com", "192.168.1.1", [])
 
 
 class TestDnsPersistChallengeValidator(unittest.TestCase):

@@ -297,6 +297,16 @@ class ChallengeFactory:
         """Return lower-cased identifier type, or empty string if unset."""
         return id_type.lower() if id_type else ""
 
+    def _supports_standard_challenges(self, id_type: str, value: str) -> bool:
+        """True only for DNS names and IP addresses.
+
+        A mailbox is never eligible, neither as type ``email`` nor as type
+        ``dns`` with an ``@`` in the value (``email_identifier_rewrite``).
+        """
+        return self._normalized_id_type(id_type) in ("dns", "ip") and "@" not in (
+            value or ""
+        )
+
     def _is_wildcard_identifier(
         self, id_type: str, value: str, is_wildcard: bool
     ) -> bool:
@@ -354,6 +364,14 @@ class ChallengeFactory:
             value,
             is_wildcard,
         )
+        if not self._supports_standard_challenges(id_type, value):
+            # fail closed: host challenges cannot prove control of this identifier
+            self.logger.error(
+                "No standard challenge available for identifier %s:%s",
+                id_type,
+                value,
+            )
+            return []
         if self._is_wildcard_identifier(id_type, value, is_wildcard):
             challenge_types = self._challenge_types_for_wildcard()
         else:
@@ -541,6 +559,7 @@ class ChallengeService:
         config: Dict[str, Any],
         is_wildcard: bool = False,
         url: str = "",
+        read_only: bool = False,
     ) -> List[Dict[str, Any]]:
         """Get challenge set for an authorization."""
         self.logger.debug(
@@ -560,6 +579,14 @@ class ChallengeService:
             return self._format_existing_challenges(
                 challenges=existing_challenges, url=url, config=config
             )
+
+        if read_only:
+            self.logger.debug(
+                "ChallengeService.get_challenge_set_for_authorization(%s): "
+                "read-only, no challenge set created",
+                authorization_name,
+            )
+            return []
 
         # Create new challenge set
         self.logger.debug(
@@ -644,7 +671,21 @@ class ChallengeService:
 
         challenge_list = []
 
-        if config.email_identifier_support and config.email_address and "@" in id_value:
+        # the identifier type decides on email-reply-00, not an "@" in the value:
+        # type email, or type dns while email_identifier_rewrite is enabled
+        id_type_lc = id_type.lower() if id_type else ""
+        if (
+            config.email_identifier_support
+            and config.email_address
+            and (
+                id_type_lc == "email"
+                or (
+                    id_type_lc == "dns"
+                    and getattr(config, "email_identifier_rewrite", False)
+                )
+            )
+            and "@" in id_value
+        ):
             # in case of an email identifier we return only one challenge
             self.logger.debug(
                 "ChallengeService._create_new_challenge_set(): Creating email-reply-00 challenge for email identifier"

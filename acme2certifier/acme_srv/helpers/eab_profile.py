@@ -6,10 +6,15 @@ import logging
 import re
 from typing import Any, Dict, List, Optional, Tuple, Union
 
+from .config import enrollment_certificate_get
 from .csr import csr_cn_get
 from .domain_utils import is_domain_whitelisted, sancheck_lists_create
 
 ProfileResult = Union[str, bool]
+
+
+class EabProfileLookupError(Exception):
+    """The eab_kid or its profile entry could not be read for enrollment."""
 
 
 def chk_san_lists_get(logger: logging.Logger, csr: str) -> Tuple[List[str], List[bool]]:
@@ -42,6 +47,9 @@ def list_regex_check(logger: logging.Logger, entry: str, list_: List[str]) -> bo
     expression.
     """
     logger.debug("EABhandler._list_regex_check()")
+    # a trailing DNS root dot names the same host: host.foo.bar. equals host.foo.bar
+    if entry:
+        entry = entry.rstrip(".")
     check_result = False
     for pattern in list_:
         if pattern.startswith("*."):
@@ -109,6 +117,22 @@ def eab_profile_kid_entry_get(
     return eab_profile_entry_normalize(profiles_dic.get(eab_kid))
 
 
+def eab_profile_kid_entry_require(
+    profiles_dic: Any, eab_kid: Optional[str]
+) -> Dict[str, Any]:
+    """Strict variant of :func:`eab_profile_kid_entry_get` for a bound kid.
+
+    An entry without sections is a kid without restrictions. A kid that cannot
+    be found in the loaded store (listing or reading the store failed, kid
+    deleted) is something else and raises instead of returning ``{}``.
+    """
+    if eab_kid and (not isinstance(profiles_dic, dict) or eab_kid not in profiles_dic):
+        raise EabProfileLookupError(
+            f"EAB profile store has no entry for kid {eab_kid}"
+        )
+    return eab_profile_kid_entry_get(profiles_dic, eab_kid)
+
+
 def eab_profiles_normalize(profiles_dic: Any) -> Dict[str, Any]:
     """Normalize every kid profile entry in a ``kid -> profile`` mapping."""
     if not isinstance(profiles_dic, dict):
@@ -172,16 +196,24 @@ class EabProfileMixin:
     def eab_kid_get(self, csr: str, revocation: bool = False) -> Optional[str]:
         """Look up eab_kid from the certificate store based on csr or cert_raw."""
         self.logger.debug("EABhandler.eab_kid_get()")
+        result_dic = None
         try:
             from acme2certifier.acme_srv.db_handler import (  # pylint: disable=c0415
                 DBstore,
             )
 
             search_key = "cert_raw" if revocation else "csr"
+            search_value = csr
+            certificate_name = None if revocation else enrollment_certificate_get()
+            if certificate_name:
+                # while enrolling, the kid is that of the account behind this
+                # certificate's order - an older row with the same CSR is not it
+                search_key = "name"
+                search_value = certificate_name
             dbstore = DBstore(False, self.logger)
             result_dic = dbstore.certificate_lookup(
                 search_key,
-                csr,
+                search_value,
                 vlist=[
                     "name",
                     "order__name",
@@ -189,22 +221,39 @@ class EabProfileMixin:
                     "order__account__eab_kid",
                 ],
             )
-            if result_dic and "order__account__eab_kid" in result_dic:
-                eab_kid = result_dic["order__account__eab_kid"]
-            else:
-                eab_kid = None
         except Exception as err:
             self.logger.error("Database error while retrieving eab_kid: %s", err)
+            result_dic = None
+
+        if result_dic and "order__account__eab_kid" in result_dic:
+            eab_kid = result_dic["order__account__eab_kid"]
+        elif revocation:
             eab_kid = None
+        else:
+            # a failed query comes back as an empty result from the wsgi db-handler
+            raise EabProfileLookupError("eab_kid lookup failed for csr")
         self.logger.debug("EABhandler.eab_kid_get() ended with: %s", eab_kid)
         return eab_kid
+
+    @staticmethod
+    def _eab_profile_entry_get(
+        profiles_dic: Any, eab_kid: Optional[str], revocation: bool
+    ) -> Dict[str, Any]:
+        """Return the kid entry; an unknown kid is an error during enrollment.
+
+        Revocation takes nothing but CA connection settings from the profile
+        and has to stay possible for certificates of a kid that is gone.
+        """
+        if revocation:
+            return eab_profile_kid_entry_get(profiles_dic, eab_kid)
+        return eab_profile_kid_entry_require(profiles_dic, eab_kid)
 
     def eab_profile_get(self, csr: str, revocation: bool = False) -> Dict[str, Any]:
         """Return the per-kid cahandler profile dict."""
         self.logger.debug("EABhandler._eab_profile_get()")
         profiles_dic = self.key_file_load()
         eab_kid = self.eab_kid_get(csr, revocation=revocation)
-        entry = eab_profile_kid_entry_get(profiles_dic, eab_kid)
+        entry = self._eab_profile_entry_get(profiles_dic, eab_kid, revocation)
         profile_dic = entry.get("cahandler", {}) if entry else {}
         if not isinstance(profile_dic, dict):
             profile_dic = {}
@@ -219,7 +268,7 @@ class EabProfileMixin:
         name = None
         profiles_dic = self.key_file_load()
         eab_kid = self.eab_kid_get(csr, revocation=revocation)
-        entry = eab_profile_kid_entry_get(profiles_dic, eab_kid)
+        entry = self._eab_profile_entry_get(profiles_dic, eab_kid, revocation)
         if "cahandler_name" in entry:
             name = entry["cahandler_name"]
         self.logger.debug("EABhandler.cahandler_name_get() ended with: %s", name)

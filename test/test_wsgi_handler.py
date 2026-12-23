@@ -3632,6 +3632,322 @@ class TestACMEHandler(unittest.TestCase):
         result = self.dbstore.order_lookup("name", "ordNoop")
         self.assertEqual("invalid", result["status"])
 
+    def _db_write_lock_free(self):
+        """check if another connection can get the write lock of the test database"""
+        import sqlite3
+
+        dbs = sqlite3.connect(self.dir_path + "/acme_test.db", timeout=0.1)
+        try:
+            dbs.execute("BEGIN IMMEDIATE")
+            result = True
+        except sqlite3.OperationalError:
+            result = False
+        dbs.close()
+        return result
+
+    def test_175_account_update_failure_releases_lock(self):
+        """a statement which fails must not leave the database locked"""
+        import sqlite3
+
+        for name in ("name1", "name2"):
+            data_dic = {
+                "alg": "alg",
+                "jwk": f"jwk_{name}",
+                "contact": "contact",
+                "name": name,
+            }
+            self.dbstore.account_add(data_dic)
+        data_dic = {"name": "name1", "status_id": 7, "jwk": "DEACTIVATED"}
+        self.assertEqual(1, self.dbstore.account_update(data_dic, active=False))
+        # same jwk for a 2nd account violates the unique constraint
+        data_dic = {"name": "name2", "status_id": 7, "jwk": "DEACTIVATED"}
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.dbstore.account_update(data_dic, active=False)
+        self.assertIsNone(self.dbstore.dbs)
+        self.assertTrue(self._db_write_lock_free())
+        # nothing of the failed update is stored and the database can be used
+        result = self.dbstore.account_lookup("name", "name2")
+        self.assertEqual("jwk_name2", result["jwk"])
+        self.assertEqual(1, self.dbstore.nonce_add("aaa"))
+
+    def test_176_account_update_error_releases_lock(self):
+        """a python error following a statement must not leave the database locked"""
+        data_dic = {
+            "alg": "alg",
+            "jwk": "jwk",
+            "contact": "contact",
+            "name": "name1",
+        }
+        self.dbstore.account_add(data_dic)
+        # the update sets the account inactive - the id lookup for active accounts fails
+        with self.assertRaises(TypeError):
+            self.dbstore.account_update({"name": "name1", "status_id": 7})
+        self.assertIsNone(self.dbstore.dbs)
+        self.assertTrue(self._db_write_lock_free())
+        result = self.dbstore.account_lookup("name", "name1")
+        self.assertEqual(5, result["status_id"])
+
+    def test_177_db_close_failure_releases_lock(self):
+        """a commit which fails must not leave the database locked"""
+        import sqlite3
+
+        class FailingCommit(sqlite3.Connection):
+            """connection refusing to commit"""
+
+            def commit(self):
+                raise sqlite3.OperationalError("database is locked")
+
+        with patch(
+            "acme2certifier.dbhandlers.wsgi_handler.sqlite3.connect", FailingCommit
+        ):
+            with self.assertRaises(sqlite3.OperationalError):
+                self.dbstore.nonce_add("aaa")
+        self.assertIsNone(self.dbstore.dbs)
+        self.assertTrue(self._db_write_lock_free())
+        self.assertFalse(self.dbstore.nonce_check("aaa"))
+
+    def test_178_db_abort(self):
+        """_db_abort() with no connection and with a connection which fails to close"""
+        self.dbstore._db_abort()
+        self.assertIsNone(self.dbstore.dbs)
+        self.dbstore.dbs = Mock()
+        self.dbstore.dbs.rollback.side_effect = Exception("rollback failed")
+        with self.assertLogs("test_a2c", level="ERROR") as lcm:
+            self.dbstore._db_abort()
+        self.assertIn(
+            "ERROR:test_a2c:Failed to close database connection: rollback failed",
+            lcm.output,
+        )
+        self.assertIsNone(self.dbstore.dbs)
+
+    def test_179_db_handles_per_thread(self):
+        """each thread has a connection and a cursor of its own"""
+        import threading
+
+        self.dbstore._db_open()
+        dbs = self.dbstore.dbs
+        cursor = self.dbstore.cursor
+        result = []
+
+        def _worker():
+            result.append((self.dbstore.dbs, self.dbstore.cursor))
+            result.append(self.dbstore.nonce_add("aaa"))
+
+        thread = threading.Thread(target=_worker)
+        thread.start()
+        thread.join()
+        self.assertEqual([(None, None), 1], result)
+        self.assertIs(dbs, self.dbstore.dbs)
+        self.assertIs(cursor, self.dbstore.cursor)
+        self.dbstore._db_close()
+        self.assertTrue(self.dbstore.nonce_check("aaa"))
+
+    def test_180_certificates_search_exact_match(self):
+        """test DBstore.certificates_search() matches exactly, regardless of size"""
+        data_dic = {
+            "alg": "alg1",
+            "jwk": '{"key11": "val11", "key12": "val12"}',
+            "contact": "contact1",
+            "name": "name1",
+        }
+        self.dbstore.account_add(data_dic)
+        data_dic = {
+            "name": "name",
+            "identifiers": "identifiers",
+            "account": "name1",
+            "status": 1,
+            "expires": "25",
+        }
+        self.dbstore.order_add(data_dic)
+        # longer than the LIKE pattern SQLite is willing to evaluate
+        cert_raw = "A" * 50001
+        data_dic = {"name": "certname1", "csr": "csr1", "order": "name"}
+        self.dbstore.certificate_add(data_dic)
+        data_dic = {"name": "certname1", "cert": "cert", "cert_raw": cert_raw}
+        self.dbstore.certificate_add(data_dic)
+        self.assertEqual(
+            [{"name": "certname1"}],
+            self.dbstore.certificates_search("cert_raw", cert_raw, vlist=["name"]),
+        )
+        self.assertFalse(self.dbstore.certificates_search("csr", "csr_"))
+        self.assertFalse(self.dbstore.certificates_search("csr", "CSR1"))
+
+    def test_181_orders_cahandler_backfill(self):
+        """issued empty orders.cahandler is filled; pending and stored names stay"""
+        data_dic = {
+            "alg": "alg1",
+            "jwk": '{"key11": "val11", "key12": "val12"}',
+            "contact": "contact1",
+            "name": "name1",
+        }
+        self.dbstore.account_add(data_dic)
+        for order_name in ("ordPend", "ordCsr", "ordIssued", "ordKept"):
+            self.dbstore.order_add(
+                {
+                    "name": order_name,
+                    "identifiers": "identifiers",
+                    "account": "name1",
+                    "status": 1,
+                    "expires": "25",
+                }
+            )
+        self.dbstore.certificate_add(
+            {"name": "certCsr", "csr": "csr-pending", "order": "ordCsr"}
+        )
+        self.dbstore.certificate_add(
+            {"name": "certIss", "csr": "csr-issued", "order": "ordIssued"}
+        )
+        self.dbstore.certificate_add(
+            {"name": "certIss", "cert": "cert-issued", "cert_raw": "raw-cert"}
+        )
+        self.dbstore.certificate_add(
+            {"name": "certKept", "csr": "csr-kept", "order": "ordKept"}
+        )
+        self.dbstore.certificate_add(
+            {"name": "certKept", "cert": "cert-kept", "cert_raw": "raw-kept"}
+        )
+        self.dbstore.order_update({"name": "ordKept", "cahandler": "openssl"})
+        self.assertEqual(1, self.dbstore.orders_cahandler_backfill("old"))
+        self.assertEqual(
+            {"cahandler": ""},
+            self.dbstore.order_lookup("name", "ordPend", ["cahandler"]),
+        )
+        self.assertEqual(
+            {"cahandler": ""},
+            self.dbstore.order_lookup("name", "ordCsr", ["cahandler"]),
+        )
+        self.assertEqual(
+            {"cahandler": "old"},
+            self.dbstore.order_lookup("name", "ordIssued", ["cahandler"]),
+        )
+        self.assertEqual(
+            {"cahandler": "openssl"},
+            self.dbstore.order_lookup("name", "ordKept", ["cahandler"]),
+        )
+        self.assertEqual(0, self.dbstore.orders_cahandler_backfill("old"))
+
+    def test_182_challenge_lookup_keyauthorization_not_logged(self):
+        """challenge_lookup() returns keyauthorization but logs it masked"""
+        data_dic = {
+            "alg": "alg1",
+            "jwk": '{"key11": "val11", "key12": "val12"}',
+            "contact": "contact1",
+            "name": "name1",
+        }
+        self.dbstore.account_add(data_dic)
+        data_dic = {
+            "name": "name",
+            "identifiers": "identifiers",
+            "account": "name1",
+            "status": 1,
+            "expires": "25",
+        }
+        self.dbstore.order_add(data_dic)
+        data_dic = {"name": "name1", "type": "type1", "value": "value1", "order": 1}
+        self.dbstore.authorization_add(data_dic)
+        data_dic = {
+            "name": "challenge1",
+            "token": "token",
+            "authorization": "name1",
+            "expires": 25,
+            "type": "email-reply-00",
+            "keyauthorization": "secret_token1",
+        }
+        self.dbstore.challenge_add("value", "mtype", data_dic)
+        with self.assertLogs("test_a2c", level="DEBUG") as lcm:
+            self.assertEqual(
+                {"name": "challenge1", "keyauthorization": "secret_token1"},
+                self.dbstore.challenge_lookup(
+                    "name", "challenge1", ("name", "keyauthorization")
+                ),
+            )
+        self.assertIn(
+            "DEBUG:test_a2c:DBStore.challenge_lookup() ended with:{'name': 'challenge1', 'keyauthorization': '- modified -'}",
+            lcm.output,
+        )
+        self.assertFalse([line for line in lcm.output if "secret_token1" in line])
+
+    def test_183_certificate_add_keeps_dates(self):
+        """certificate_add without dates leaves the stored dates untouched"""
+        data_dic = {
+            "alg": "alg1",
+            "jwk": '{"key11": "val11", "key12": "val12"}',
+            "contact": "contact1",
+            "name": "name1",
+        }
+        self.dbstore.account_add(data_dic)
+        data_dic = {
+            "name": "ordDates",
+            "identifiers": "identifiers",
+            "account": "name1",
+            "status": 1,
+            "expires": "25",
+        }
+        self.dbstore.order_add(data_dic)
+        data_dic = {"name": "certDates", "csr": "csr1", "order": "ordDates"}
+        cid = self.dbstore.certificate_add(data_dic)
+        data_dic = {
+            "name": "certDates",
+            "cert": "cert",
+            "cert_raw": "cert_raw",
+            "issue_uts": 1000,
+            "expire_uts": 2000,
+        }
+        self.assertEqual(cid, self.dbstore.certificate_add(data_dic))
+        # same keys as the serial/aki backfill in Renewalinfo: no dates
+        data_dic = {
+            "name": "certDates",
+            "cert": "cert",
+            "cert_raw": "cert_raw",
+            "serial": "serial",
+            "aki": "aki",
+        }
+        self.assertEqual(cid, self.dbstore.certificate_add(data_dic))
+        row = dict_from_row(self.dbstore._certificate_search("name", "certDates"))
+        self.assertEqual("serial", row["serial"])
+        self.assertEqual("aki", row["aki"])
+        self.assertEqual(1000, row["issue_uts"])
+        self.assertEqual(2000, row["expire_uts"])
+
+    def test_184_certificate_add_updates_dates(self):
+        """certificate_add stores issue_uts/expire_uts it is given, a 0 included"""
+        data_dic = {
+            "alg": "alg1",
+            "jwk": '{"key11": "val11", "key12": "val12"}',
+            "contact": "contact1",
+            "name": "name1",
+        }
+        self.dbstore.account_add(data_dic)
+        data_dic = {
+            "name": "ordDates",
+            "identifiers": "identifiers",
+            "account": "name1",
+            "status": 1,
+            "expires": "25",
+        }
+        self.dbstore.order_add(data_dic)
+        data_dic = {"name": "certDates", "csr": "csr1", "order": "ordDates"}
+        cid = self.dbstore.certificate_add(data_dic)
+        data_dic = {
+            "name": "certDates",
+            "cert": "cert",
+            "cert_raw": "cert_raw",
+            "issue_uts": 1000,
+            "expire_uts": 2000,
+        }
+        self.assertEqual(cid, self.dbstore.certificate_add(data_dic))
+        data_dic = {
+            "name": "certDates",
+            "cert": "cert2",
+            "cert_raw": "cert_raw2",
+            "issue_uts": 3000,
+            "expire_uts": 0,
+        }
+        self.assertEqual(cid, self.dbstore.certificate_add(data_dic))
+        row = dict_from_row(self.dbstore._certificate_search("name", "certDates"))
+        self.assertEqual(3000, row["issue_uts"])
+        self.assertEqual(0, row["expire_uts"])
+
 
 if __name__ == "__main__":
 

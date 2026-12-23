@@ -39,6 +39,7 @@ class SourceAddressValidator(ChallengeValidator):
                 fqdn_resolve,
                 ip_validate,
                 ptr_resolve,
+                validate_fqdn,
             )
         except ImportError as e:
             return ValidationResult(
@@ -101,6 +102,58 @@ class SourceAddressValidator(ChallengeValidator):
             "forward_check": self.forward_check,
             "reverse_check": self.reverse_check,
         }
+
+        # An address identifies one host; a wildcard certificate covers every
+        # name one label below the domain, including names whose own records
+        # point elsewhere. Refuse wildcards whenever an address check is on.
+        if (
+            context.authorization_value
+            and context.authorization_value.startswith("*.")
+            and (self.forward_check or self.reverse_check)
+        ):
+            self.logger.debug(
+                "SourceAddressValidator.perform_validation(): "
+                "Wildcard identifier refused, address checks cannot validate it"
+            )
+            return ValidationResult(
+                success=False,
+                invalid=True,
+                error_message=json.dumps(
+                    {
+                        "status": 400,
+                        "type": ACME_ERROR_UNAUTHORIZED,
+                        "detail": "Source address check failed: wildcard identifiers are not supported",
+                    }
+                ),
+                details=validation_details,
+            )
+
+        # Address checks vouch for a host name. A rewritten mailbox stays type
+        # dns with '@' in the value and would be answered by a DNS wildcard.
+        if (
+            (self.forward_check or self.reverse_check)
+            and (context.authorization_type or "").lower() == "dns"
+            and not validate_fqdn(
+                self.logger, str(context.authorization_value or "").lower()
+            )
+        ):
+            self.logger.debug(
+                "SourceAddressValidator.perform_validation(): "
+                "identifier value %s is not a host name",
+                context.authorization_value,
+            )
+            return ValidationResult(
+                success=False,
+                invalid=True,
+                error_message=json.dumps(
+                    {
+                        "status": 400,
+                        "type": ACME_ERROR_UNAUTHORIZED,
+                        "detail": "Source address check failed: identifier value is not a host name",
+                    }
+                ),
+                details=validation_details,
+            )
 
         # Perform forward address check
         if self.forward_check:

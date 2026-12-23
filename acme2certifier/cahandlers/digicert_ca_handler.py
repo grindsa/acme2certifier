@@ -2,12 +2,14 @@
 """CA handler using Digicert CertCentralAPI"""
 
 from __future__ import print_function
+import re
 from typing import Dict, List, Optional, Tuple
 
 # pylint: disable=e0401
 from acme2certifier.acme_srv.helper import (
     b64_encode,
     cert_pem2der,
+    cert_raw_equal,
     cert_serial_get,
     config_eab_profile_load,
     config_enroll_config_log_load,
@@ -28,6 +30,11 @@ from acme2certifier.acme_srv.helper import (
 from acme2certifier.acme_srv.helpers.global_variables import CONFIGURATION_ERROR_DETAIL
 
 CONTENT_TYPE = "application/json"
+# Grammar of a product identifier (ssl_basic, private_ssl_plus, ...). A client
+# can pick cert_type (ACME profile, header info) and it is put into the request
+# path, so it has to be exactly one path segment: never "/", "?", "#", "%" or
+# a dot, which would lead to a different endpoint of the API.
+CERT_TYPE_RE = re.compile(r"[A-Za-z0-9_-]+")
 
 
 class CAhandler(object):
@@ -314,6 +321,12 @@ class CAhandler(object):
         )
         return organization_id
 
+    def _cert_type_is_safe(self) -> bool:
+        """True if cert_type is a plain product name, False if it could be a path."""
+        return isinstance(self.cert_type, str) and bool(
+            CERT_TYPE_RE.fullmatch(self.cert_type)
+        )
+
     def _csr_check(self, csr: str) -> str:
         """check csr"""
         self.logger.debug("CAhandler._csr_check()")
@@ -322,6 +335,11 @@ class CAhandler(object):
         error = eab_profile_header_info_check(
             self.logger, self, csr, self.profile_mapping_field
         )
+        if not error and not self._cert_type_is_safe():
+            self.logger.error(
+                "Invalid %s: %r", self.profile_mapping_field, self.cert_type
+            )
+            error = f"Invalid {self.profile_mapping_field}"
 
         self.logger.debug("CAhandler._csr_check() ended with: %s", error)
         return error
@@ -408,7 +426,25 @@ class CAhandler(object):
         if cert_serial:
             # modify handler configuration in case of eab profiling
             if self.eab_profiling:
-                self._config_check()
+                eab_profile_revocation_check(self.logger, self, certificate_raw)
+
+            held_code, held_content = self._api_get(
+                f"{self.api_url}certificate/{cert_serial}/download/format/pem"
+            )
+            held = None
+            if isinstance(held_content, dict):
+                held = held_content.get("pem") or held_content.get("certificate")
+            elif isinstance(held_content, str):
+                held = held_content
+            if held_code not in (200, 201) or not cert_raw_equal(
+                self.logger, certificate_raw, held
+            ):
+                self.logger.error("Certificate was not issued by this CA")
+                return (
+                    400,
+                    "urn:ietf:params:acme:error:serverInternal",
+                    "Certificate was not issued by this CA",
+                )
 
             revocation_url = f"{self.api_url}certificate/{cert_serial}/revoke"
             data_dic = {"skip_approval": True}

@@ -1241,6 +1241,7 @@ class TestCAhandler(unittest.TestCase):
                 "acme2certifier.cahandlers.dogtag_ca_handler.cert_serial_get",
                 return_value="serial",
             ) as mock_serial,
+            patch.object(self.cahandler, "_held_cert_matches", return_value=True),
             patch.object(
                 self.cahandler, "_revoke", return_value=(200, "ok", "")
             ) as mock_revoke,
@@ -1298,6 +1299,7 @@ class TestCAhandler(unittest.TestCase):
                 "acme2certifier.cahandlers.dogtag_ca_handler.cert_serial_get",
                 return_value="serial",
             ),
+            patch.object(self.cahandler, "_held_cert_matches", return_value=True),
             patch.object(self.cahandler, "_revoke", return_value=(200, "ok", "")),
             patch.object(self.cahandler.logger, "debug") as mock_debug,
         ):
@@ -1555,6 +1557,99 @@ class TestCAhandler(unittest.TestCase):
                 "ERROR:test_a2c:Failed to retrieve certificate data for completed request. Status code: 500, Response: {'error': 'fail'}",
                 lcm.output,
             )
+
+    def test_085_enroll_relogs_in_when_eab_profiling(self):
+        """enroll closes the session and logs in again after the EAB profile"""
+        self.cahandler.eab_profiling = True
+        self.cahandler.session = Mock()
+        with (
+            patch(
+                "acme2certifier.cahandlers.dogtag_ca_handler.eab_profile_header_info_check",
+                return_value=None,
+            ),
+            patch.object(self.cahandler, "_login") as mock_login,
+            patch.object(self.cahandler, "_api_version_get"),
+            patch.object(
+                self.cahandler, "_certrequest_send", return_value=(None, None)
+            ),
+            patch.object(
+                self.cahandler,
+                "_handle_enroll_status",
+                return_value=(None, "bundle", "raw", None),
+            ),
+        ):
+            self.cahandler.enroll("csr")
+        mock_login.assert_called_once()
+        self.assertIsNone(self.cahandler.session)
+
+    def test_086_revoke_applies_profile_and_relogs_in(self):
+        """revoke applies the EAB profile and logs in again"""
+        self.cahandler.eab_profiling = True
+        self.cahandler.session = Mock()
+        with (
+            patch(
+                "acme2certifier.cahandlers.dogtag_ca_handler.eab_profile_revocation_check"
+            ) as mock_eab,
+            patch.object(self.cahandler, "_login") as mock_login,
+            patch(
+                "acme2certifier.cahandlers.dogtag_ca_handler.cert_serial_get",
+                return_value="serial",
+            ),
+            patch.object(self.cahandler, "_held_cert_matches", return_value=True),
+            patch.object(
+                self.cahandler, "_revoke", return_value=(200, "ok", "")
+            ),
+        ):
+            code, msg, detail = self.cahandler.revoke("certdata")
+        self.assertEqual((200, "ok", ""), (code, msg, detail))
+        mock_eab.assert_called_once()
+        mock_login.assert_called_once()
+
+    def test_087_revoke_held_cert_mismatch(self):
+        """revoke refuses when Dogtag holds a different certificate under the serial"""
+        with (
+            patch(
+                "acme2certifier.cahandlers.dogtag_ca_handler.cert_serial_get",
+                return_value="serial",
+            ),
+            patch.object(self.cahandler, "_held_cert_matches", return_value=False),
+            patch.object(self.cahandler, "_revoke") as mock_revoke,
+        ):
+            code, message, detail = self.cahandler.revoke("certdata")
+        self.assertEqual(400, code)
+        self.assertEqual("Certificate was not issued by this CA", detail)
+        mock_revoke.assert_not_called()
+        self.assertTrue(message)
+
+    def test_088_held_cert_matches_encoded_certificate(self):
+        """_held_cert_matches compares the submitted cert with Dogtag Encoded."""
+        with (
+            patch.object(
+                self.cahandler,
+                "_api_get",
+                return_value=(200, {"Encoded": "held"}),
+            ) as mock_get,
+            patch(
+                "acme2certifier.cahandlers.dogtag_ca_handler.cert_raw_equal",
+                return_value=True,
+            ) as mock_equal,
+        ):
+            self.assertTrue(self.cahandler._held_cert_matches("cert", "10"))
+        mock_get.assert_called_once()
+        self.assertTrue(mock_get.call_args[0][0].endswith("0x10"))
+        mock_equal.assert_called_once_with(self.cahandler.logger, "cert", "held")
+
+    def test_089_held_cert_matches_missing_encoded(self):
+        """_held_cert_matches fails closed when Dogtag returns no Encoded cert."""
+        with (
+            patch.object(self.cahandler, "_api_get", return_value=(404, {})),
+            patch(
+                "acme2certifier.cahandlers.dogtag_ca_handler.cert_raw_equal",
+                return_value=False,
+            ) as mock_equal,
+        ):
+            self.assertFalse(self.cahandler._held_cert_matches("cert", "0x10"))
+        mock_equal.assert_called_once_with(self.cahandler.logger, "cert", None)
 
 
 if __name__ == "__main__":

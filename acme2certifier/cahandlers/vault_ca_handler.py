@@ -6,6 +6,7 @@ from typing import Tuple, Dict, List
 import datetime
 import os
 import json
+import re
 
 # pylint: disable=e0401
 from acme2certifier.acme_srv.helper import (
@@ -13,6 +14,7 @@ from acme2certifier.acme_srv.helper import (
     b64_url_recode,
     build_pem_file,
     cert_pem2der,
+    cert_raw_equal,
     cert_serial_get,
     eab_profile_header_info_check,
     eab_profile_revocation_check,
@@ -33,6 +35,11 @@ from acme2certifier.acme_srv.helper import (
 )
 
 CONTENT_TYPE = "application/json"
+# Grammar of a Vault role name (framework.GenericNameRegex). A client can pick
+# vault_role (ACME profile, header info) and it is put into the request path,
+# so it has to be exactly one path segment: never "/", "?", "#", "%", nor a
+# bare "." or "..", which would lead to a different endpoint of the mount.
+VAULT_ROLE_RE = re.compile(r"\w(?:[\w.-]*\w)?", re.ASCII)
 
 
 class CAhandler(object):
@@ -80,6 +87,7 @@ class CAhandler(object):
             proxy=self.proxy,
             timeout=self.request_timeout,
             payload=None,
+            verify=self.ca_bundle,
             retries=self.request_retries,
             retry_backoff=self.request_retry_backoff,
         )
@@ -111,6 +119,7 @@ class CAhandler(object):
             proxy=self.proxy,
             timeout=self.request_timeout,
             payload=data,
+            verify=self.ca_bundle,
             retries=self.request_retries,
             retry_backoff=self.request_retry_backoff,
         )
@@ -205,9 +214,20 @@ class CAhandler(object):
         error = eab_profile_header_info_check(
             self.logger, self, csr, self.profile_mapping_field
         )
+        if not error and not self._vault_role_is_safe():
+            self.logger.error(
+                "Invalid %s: %r", self.profile_mapping_field, self.vault_role
+            )
+            error = f"Invalid {self.profile_mapping_field}"
 
         self.logger.debug("CAhandler._csr_check() ended with: %s", error)
         return error
+
+    def _vault_role_is_safe(self) -> bool:
+        """True if vault_role is a plain role name, False if it could be a path."""
+        return isinstance(self.vault_role, str) and bool(
+            VAULT_ROLE_RE.fullmatch(self.vault_role)
+        )
 
     def _enrollment_request_prepare(self, csr: str) -> Tuple[str, str, str]:
         """prepare enrollment request"""
@@ -351,6 +371,19 @@ class CAhandler(object):
             cert_serial = ":".join(
                 cert_serial[i : i + 2] for i in range(0, len(cert_serial), 2)
             ).lower()
+            held_code, held_content = self._api_get(
+                f"{self.vault_url}/v1/{self.vault_path}/cert/{cert_serial}"
+            )
+            held = None
+            if held_code in (200, 201) and isinstance(held_content, dict):
+                held = (held_content.get("data") or {}).get("certificate")
+            if not cert_raw_equal(self.logger, certificate_raw, held):
+                self.logger.error("Certificate was not issued by this CA")
+                return (
+                    400,
+                    "urn:ietf:params:acme:error:serverInternal",
+                    "Certificate was not issued by this CA",
+                )
             data_dic = {"serial_number": f"{cert_serial}"}
             revoke_url = f"{self.vault_url}/v1/{self.vault_path}/revoke"
             code, content = self._api_post(revoke_url, data_dic)

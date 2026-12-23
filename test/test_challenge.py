@@ -39,6 +39,7 @@ class TestChallengeConfiguration(unittest.TestCase):
         self.assertFalse(config.sectigo_sim)
         self.assertFalse(config.tnauthlist_support)
         self.assertFalse(config.email_identifier_support)
+        self.assertFalse(config.email_identifier_rewrite)
         self.assertIsNone(config.email_address)
         self.assertFalse(config.forward_address_check)
         self.assertFalse(config.reverse_address_check)
@@ -378,6 +379,21 @@ class TestDatabaseChallengeRepository(unittest.TestCase):
         self.assertIn(
             "CRITICAL:test_a2c:Database error: failed to get authorization status: db fail",
             lcm.output,
+        )
+
+    def test_031_get_challengeinfo_by_challengename_keyauthorization_not_logged(self):
+        """caller gets the keyauthorization (email-reply-00 token1), the log does not"""
+        self.dbstore.challenge_lookup.return_value = {
+            "name": "c1",
+            "keyauthorization": "secret_token1",
+        }
+        with self.assertLogs("test_a2c", level="DEBUG") as log_context:
+            result = self.repo.get_challengeinfo_by_challengename(
+                "c1", vlist=("name", "keyauthorization")
+            )
+        self.assertEqual("secret_token1", result["keyauthorization"])
+        self.assertFalse(
+            [line for line in log_context.output if "secret_token1" in line]
         )
 
 
@@ -1626,6 +1642,7 @@ class TestChallenge(unittest.TestCase):
         config_obj = ConfigParser()
         config_obj.add_section("Order")
         config_obj.set("Order", "email_identifier_support", "True")
+        config_obj.set("Order", "email_identifier_rewrite", "True")
         config_obj["DEFAULT"][
             "email_address"
         ] = "test@example.com"  # Use dict-style access for DEFAULT
@@ -1646,6 +1663,7 @@ class TestChallenge(unittest.TestCase):
 
             self.challenge._load_configuration()
             self.assertTrue(self.challenge.config.email_identifier_support)
+            self.assertTrue(self.challenge.config.email_identifier_rewrite)
             self.assertEqual(self.challenge.config.email_address, "test@example.com")
 
     # Test for remaining uncovered lines
@@ -2128,10 +2146,11 @@ class TestChallenge(unittest.TestCase):
             Exception("Database error")
         )
 
+        # a lookup which failed does not mean the account has no eab_kid
         with self.assertLogs("test_a2c", level="DEBUG") as log_context:
-            result = self.challenge._get_eab_kid_from_challenge("test_challenge")
+            with self.assertRaises(self.DatabaseError):
+                self.challenge._get_eab_kid_from_challenge("test_challenge")
 
-        self.assertIsNone(result)
         # Verify error log message
         self.assertTrue(
             any(
@@ -2160,7 +2179,6 @@ class TestChallenge(unittest.TestCase):
             "challenge_validation_disable": True,
             "forward_address_check": True,
             "reverse_address_check": False,
-            "fcrdns_check_disable": False,
         }
         self.assertEqual(result, expected_settings)
 
@@ -2171,10 +2189,8 @@ class TestChallenge(unittest.TestCase):
         result = self.challenge._get_challenge_profile_settings(profile_dic, "test_kid")
 
         expected_settings = {
-            "challenge_validation_disable": False,
             "forward_address_check": False,
             "reverse_address_check": False,
-            "fcrdns_check_disable": False,
         }
         self.assertEqual(result, expected_settings)
 
@@ -2185,10 +2201,8 @@ class TestChallenge(unittest.TestCase):
         result = self.challenge._get_challenge_profile_settings(profile_dic, "test_kid")
 
         expected_settings = {
-            "challenge_validation_disable": False,
             "forward_address_check": False,
             "reverse_address_check": False,
-            "fcrdns_check_disable": False,
         }
         self.assertEqual(result, expected_settings)
 
@@ -2493,6 +2507,10 @@ class TestChallenge(unittest.TestCase):
         )
 
         self.challenge._apply_eab_challenge_profile.assert_called_once_with("kid-01")
+        _args, kwargs = (
+            self.challenge.service.get_challenge_set_for_authorization.call_args
+        )
+        self.assertFalse(kwargs["read_only"])
 
     def test_130_check_challenge_validation_eabprofile_disabled(self):
         """Test _check_challenge_validation_eabprofile when EAB profiling is disabled"""
@@ -2646,9 +2664,12 @@ class TestChallenge(unittest.TestCase):
         self.challenge._get_challenge_profile_settings = Mock()
         self.challenge._apply_eab_profile_settings = Mock()
 
-        self.challenge._check_challenge_validation_eabprofile("test_challenge")
+        from acme2certifier.acme_srv.helpers.eab_profile import EabProfileLookupError
 
-        # Verify early return when kid not in profile
+        # kid not in profile: raises, the global settings are not used instead
+        with self.assertRaises(EabProfileLookupError):
+            self.challenge._check_challenge_validation_eabprofile("test_challenge")
+
         self.challenge._get_eab_kid_from_challenge.assert_called_once_with(
             "test_challenge"
         )
@@ -3397,7 +3418,8 @@ class TestChallenge(unittest.TestCase):
             args=(challenge_name, payload),
         )
         mock_thread.start.assert_called_once()
-        mock_thread.join.assert_called_once_with(timeout=30)
+        # the configured validation_timeout plus VALIDATION_JOIN_GRACE
+        mock_thread.join.assert_called_once_with(timeout=31)
 
         # Verify logging
         self.assertTrue(
@@ -3475,7 +3497,7 @@ class TestChallenge(unittest.TestCase):
             args=(challenge_name, payload),
         )
         mock_thread.start.assert_called_once()
-        mock_thread.join.assert_called_once_with(timeout=15)
+        mock_thread.join.assert_called_once_with(timeout=16)
 
     @patch("acme2certifier.acme_srv.challenge.ThreadWithReturnValue")
     def test_168_start_async_validation_complex_payload(self, mock_thread_class):
@@ -3530,7 +3552,7 @@ class TestChallenge(unittest.TestCase):
                 self.challenge._start_async_validation(challenge_name, payload)
 
                 # Verify correct timeout is used
-                mock_thread.join.assert_called_once_with(timeout=timeout)
+                mock_thread.join.assert_called_once_with(timeout=timeout + 1)
 
     @patch("acme2certifier.acme_srv.challenge.ThreadWithReturnValue")
     def test_170_start_async_validation_thread_target_arguments(
@@ -3674,10 +3696,8 @@ class TestChallenge(unittest.TestCase):
         self.assertEqual(
             result,
             {
-                "challenge_validation_disable": False,
                 "forward_address_check": False,
                 "reverse_address_check": False,
-                "fcrdns_check_disable": False,
             },
         )
 
@@ -3697,7 +3717,7 @@ class TestChallenge(unittest.TestCase):
         with self.assertLogs("test_a2c", level="WARNING") as lcm:
             self.challenge._start_async_validation("slow_chal", {})
 
-        mock_thread.join.assert_called_once_with(timeout=7)
+        mock_thread.join.assert_called_once_with(timeout=8)
         self.assertIn(
             "WARNING:test_a2c:Challenge validation still processing after timeout: "
             "challenge=slow_chal timeout=7 (marking invalid)",
@@ -3881,6 +3901,221 @@ class TestChallenge(unittest.TestCase):
             "WARNING:test_a2c:Challenge not found after ownership check: c1",
             lcm.output,
         )
+
+    def test_185_perform_source_address_validation_refuses_tnauthlist(self):
+        """Address-check must not resolve a TNAuthList value as a host name."""
+        self.challenge.config.forward_address_check = True
+        info = self.ChallengeInfo(
+            "c1",
+            "tkauth-01",
+            "tok",
+            "pending",
+            "authz",
+            "tnauthlist",
+            "wkst0042",
+            "url",
+        )
+        self.challenge.repository.get_challenge_by_name.return_value = info
+        self.challenge.validator_registry.is_supported.return_value = True
+        with self.assertLogs("test_a2c", level="WARNING") as lcm:
+            result = self.challenge._perform_source_address_validation("c1")
+        self.assertEqual(result[0], False)
+        self.assertEqual(result[1], True)
+        self.challenge.validator_registry.validate_challenge.assert_not_called()
+        self.assertTrue(
+            any(
+                "Source address validation refused for c1:" in line
+                for line in lcm.output
+            )
+        )
+
+    def test_186_perform_source_address_validation_passes_ip_type(self):
+        """Address-check uses the real identifier type for IP authorizations."""
+        self.challenge.config.forward_address_check = True
+        info = self.ChallengeInfo(
+            "c1", "http-01", "tok", "pending", "authz", "ip", "192.0.2.10", "url"
+        )
+        self.challenge.repository.get_challenge_by_name.return_value = info
+        self.challenge.validator_registry.is_supported.return_value = True
+        mock_result = Mock(success=True, invalid=False)
+        self.challenge.validator_registry.validate_challenge.return_value = mock_result
+        result = self.challenge._perform_source_address_validation("c1")
+        self.assertEqual(result, (True, False, None))
+        context = self.challenge.validator_registry.validate_challenge.call_args[0][1]
+        self.assertEqual(context.authorization_type, "ip")
+
+    def test_187_get_eab_kid_from_challenge_not_found(self):
+        """_get_eab_kid_from_challenge raises if the challenge record is unreadable"""
+        # a failed query comes back as an empty result from the wsgi db-handler
+        self.challenge.repository = Mock()
+        self.challenge.repository.get_challengeinfo_by_challengename.return_value = None
+
+        with self.assertLogs("test_a2c", level="ERROR") as lcm:
+            with self.assertRaises(self.DatabaseError):
+                self.challenge._get_eab_kid_from_challenge("c1")
+        self.assertTrue(
+            any("Failed to get EAB kid from challenge c1" in msg for msg in lcm.output)
+        )
+
+    def test_188_perform_challenge_validation_eab_kid_lookup_failed(self):
+        """An unknown eab_kid must not lead to a validation with global settings"""
+        self.challenge.config.eab_profiling = True
+        self.challenge.config.eab_handler = Mock()
+        self.challenge.config.validation_disabled = False
+        self.challenge.state_manager.transition_to_processing = Mock(return_value=True)
+        self.challenge.state_manager.transition_to_invalid = Mock()
+        self.challenge.repository = Mock()
+        self.challenge.repository.get_challengeinfo_by_challengename.side_effect = (
+            self.DatabaseError("db fail")
+        )
+        self.challenge._execute_challenge_validation = Mock()
+        self.challenge.error_handler.handle_error.return_value = "fail"
+
+        with self.assertLogs("test_a2c", level="ERROR") as lcm:
+            self.assertFalse(self.challenge._perform_challenge_validation("c1", {}))
+        self.assertIn(
+            "ERROR:test_a2c:Challenge validation error for c1: fail", lcm.output
+        )
+        self.challenge._execute_challenge_validation.assert_not_called()
+        self.challenge.config.eab_handler.assert_not_called()
+        self.challenge.state_manager.transition_to_invalid.assert_called_once()
+
+    def test_189_apply_eab_challenge_profile_kid_not_in_profile_store(self):
+        """_apply_eab_challenge_profile raises when the store has no entry for a kid"""
+        from acme2certifier.acme_srv.helpers.eab_profile import EabProfileLookupError
+
+        self.challenge.config.eab_profiling = True
+        mock_ctx = Mock(key_file_load=Mock(return_value={}))
+        mock_handler_instance = Mock()
+        mock_handler_instance.__enter__ = Mock(return_value=mock_ctx)
+        mock_handler_instance.__exit__ = Mock(return_value=False)
+        self.challenge.config.eab_handler = Mock(return_value=mock_handler_instance)
+        self.challenge._apply_eab_profile_settings = Mock()
+
+        with self.assertRaises(EabProfileLookupError):
+            self.challenge._apply_eab_challenge_profile("kid-01")
+
+        self.challenge._apply_eab_profile_settings.assert_not_called()
+
+    def test_190_get_challenge_profile_settings_explicit_false(self):
+        """Disable keys set to False in the profile show up as False, not as missing"""
+        profile_dic = {
+            "test_kid": {
+                "challenge": {
+                    "challenge_validation_disable": "False",
+                    "fcrdns_check_disable": False,
+                }
+            }
+        }
+
+        result = self.challenge._get_challenge_profile_settings(profile_dic, "test_kid")
+
+        self.assertEqual(
+            result,
+            {
+                "challenge_validation_disable": False,
+                "forward_address_check": False,
+                "reverse_address_check": False,
+                "fcrdns_check_disable": False,
+            },
+        )
+
+    def test_191_apply_eab_profile_settings_explicit_false(self):
+        """False in the EAB profile switches checks back on that [Challenge] disabled"""
+        profile_dic = {
+            "test_kid": {
+                "challenge": {
+                    "challenge_validation_disable": "False",
+                    "fcrdns_check_disable": "False",
+                }
+            }
+        }
+        self.challenge.config.validation_disabled = True
+        self.challenge.config.forward_address_check = True
+        self.challenge.config.fcrdns_check_disable = True
+
+        settings = self.challenge._get_challenge_profile_settings(
+            profile_dic, "test_kid"
+        )
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            self.challenge._apply_eab_profile_settings(settings, "test_kid")
+
+        self.assertFalse(self.challenge.config.validation_disabled)
+        self.assertFalse(self.challenge.config.fcrdns_check_disable)
+        self.assertTrue(self.challenge.config.forward_address_check)
+        self.assertIn(
+            "INFO:test_a2c:Challenge validation is enabled via EAB profiling "
+            "(eab_kid: test_kid).",
+            lcm.output,
+        )
+        self.assertIn(
+            "INFO:test_a2c:fcrdns_check_disable is set to False via EAB profiling "
+            "(eab_kid: test_kid).",
+            lcm.output,
+        )
+
+    def test_192_apply_eab_profile_settings_missing_keys(self):
+        """Disable keys absent from the EAB profile leave the [Challenge] values alone"""
+        profile_dic = {"test_kid": {"challenge": {"reverse_address_check": "True"}}}
+        self.challenge.config.validation_disabled = True
+        self.challenge.config.fcrdns_check_disable = True
+
+        settings = self.challenge._get_challenge_profile_settings(
+            profile_dic, "test_kid"
+        )
+        self.challenge._apply_eab_profile_settings(settings, "test_kid")
+
+        self.assertTrue(self.challenge.config.validation_disabled)
+        self.assertTrue(self.challenge.config.fcrdns_check_disable)
+        self.assertTrue(self.challenge.config.reverse_address_check)
+
+    def test_193_perform_challenge_validation_eab_profile_explicit_false(self):
+        """Validation runs when the EAB profile sets challenge_validation_disable False"""
+        mock_eab_handler = Mock()
+        mock_eab_handler.return_value.__enter__ = Mock(
+            return_value=Mock(
+                key_file_load=Mock(
+                    return_value={
+                        "test_kid": {
+                            "challenge": {"challenge_validation_disable": "False"}
+                        }
+                    }
+                )
+            )
+        )
+        mock_eab_handler.return_value.__exit__ = Mock(return_value=False)
+        self.challenge.config.eab_profiling = True
+        self.challenge.config.eab_handler = mock_eab_handler
+        self.challenge.config.validation_disabled = True
+        self.challenge.config.forward_address_check = True
+        self.challenge.state_manager.transition_to_processing = Mock(return_value=True)
+        self.challenge._get_eab_kid_from_challenge = Mock(return_value="test_kid")
+        self.challenge._handle_validation_disabled = Mock(return_value=True)
+        self.challenge._execute_challenge_validation = Mock()
+        self.challenge._update_challenge_state_from_validation = Mock(
+            return_value=False
+        )
+
+        self.assertFalse(self.challenge._perform_challenge_validation("c1", {}))
+
+        self.challenge._handle_validation_disabled.assert_not_called()
+        self.challenge._execute_challenge_validation.assert_called_once_with("c1")
+
+    def test_194_retrieve_challenge_set_read_only(self):
+        """Test retrieve_challenge_set hands read_only on to the service."""
+        self.challenge._ensure_components_initialized = Mock()
+        self.challenge.service = Mock()
+        self.challenge.service.get_challenge_set_for_authorization.return_value = []
+
+        result = self.challenge.retrieve_challenge_set(
+            "authz", "pending", "tok", False, read_only=True
+        )
+
+        self.assertEqual(result, [])
+        _args, kwargs = (
+            self.challenge.service.get_challenge_set_for_authorization.call_args
+        )
+        self.assertTrue(kwargs["read_only"])
 
 
 if __name__ == "__main__":

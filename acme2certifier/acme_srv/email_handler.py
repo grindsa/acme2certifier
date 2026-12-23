@@ -1,5 +1,6 @@
 """email handler for ACME server"""
 
+import re
 import time
 import email
 import ssl
@@ -11,6 +12,12 @@ from email.mime.multipart import MIMEMultipart
 from email.utils import make_msgid
 from typing import Dict, List, Callable, Optional, Any
 from acme2certifier.acme_srv.helper import load_config
+
+# Bound inbound mail before MIME parsing. A challenge reply is a short digest;
+# parse cost grows with size times open multipart boundaries.
+MAX_EMAIL_SIZE = 64 * 1024
+MAX_EMAIL_MULTIPARTS = 10
+_RFC822_SIZE_RE = re.compile(rb"RFC822\.SIZE (\d+)")
 
 
 class EmailHandler:
@@ -215,6 +222,7 @@ or application."""
         callback: Optional[Callable] = None,
         folder: str = "INBOX",
         mark_as_read: bool = True,
+        subject: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """Receive emails via IMAP and return as dictionary"""
         self.logger.debug("EmailHandler.receive()")
@@ -227,7 +235,7 @@ or application."""
             mail.login(self.username, self.password)
             mail.select(folder)
 
-            emails = self._emails_fetch(mail, callback, mark_as_read)
+            emails = self._emails_fetch(mail, callback, mark_as_read, subject)
 
             mail.close()
             mail.logout()
@@ -263,36 +271,100 @@ or application."""
         self.logger.debug("EmailHandler._imap_connect() ended")
         return mail
 
-    def _emails_fetch(self, mail, callback, mark_as_read):
+    def _email_size_get(self, mail, email_id) -> Optional[int]:
+        """Return RFC822.SIZE when the server reports it, else None."""
+        status, size_data = mail.fetch(email_id, "(RFC822.SIZE)")
+        if status != "OK" or not size_data:
+            return None
+        chunks: List[bytes] = []
+        for item in size_data:
+            if isinstance(item, bytes):
+                chunks.append(item)
+            elif isinstance(item, tuple):
+                chunks.extend(part for part in item if isinstance(part, bytes))
+        match = _RFC822_SIZE_RE.search(b" ".join(chunks))
+        return int(match.group(1)) if match else None
+
+    def _email_body_allowed(self, email_body: bytes) -> bool:
+        """True when a fetched message is small enough to parse."""
+        if not isinstance(email_body, (bytes, bytearray)):
+            self.logger.warning(
+                "EmailHandler.receive(): skipping email: body is not bytes"
+            )
+            return False
+        if len(email_body) > MAX_EMAIL_SIZE:
+            self.logger.warning(
+                "EmailHandler.receive(): skipping email: size %s, limit %s",
+                len(email_body),
+                MAX_EMAIL_SIZE,
+            )
+            return False
+        multiparts = bytes(email_body).lower().count(b"multipart/")
+        if multiparts > MAX_EMAIL_MULTIPARTS:
+            self.logger.warning(
+                "EmailHandler.receive(): skipping email: %s multiparts, limit %s",
+                multiparts,
+                MAX_EMAIL_MULTIPARTS,
+            )
+            return False
+        return True
+
+    def _emails_fetch(
+        self,
+        mail,
+        callback,
+        mark_as_read: bool,
+        subject: Optional[str] = None,
+    ):
         """Fetch unread emails and process them."""
         self.logger.debug("EmailHandler._emails_fetch()")
         emails = []
-        status, messages = mail.search(None, "UNSEEN")
+        criteria = ["UNSEEN"]
+        if subject:
+            # Mailbox is shared; skip unread mail that cannot belong to this challenge.
+            quoted_subject = subject.replace("\\", "\\\\").replace('"', '\\"')
+            criteria.extend(["SUBJECT", f'"{quoted_subject}"'])
+        status, messages = mail.search(None, *criteria)
         if status != "OK":
             return emails
 
         email_ids = messages[0].split()
         for email_id in email_ids:
-            status, msg_data = mail.fetch(email_id, "(RFC822)")
+            size = self._email_size_get(mail, email_id)
+            if size is not None and size > MAX_EMAIL_SIZE:
+                self.logger.warning(
+                    "EmailHandler.receive(): skipping email: size %s, limit %s",
+                    size,
+                    MAX_EMAIL_SIZE,
+                )
+                # Leave oversized mail unread; it may belong to another challenge.
+                continue
+            # RFC 3501: BODY.PEEK[] reads the message without setting \Seen.
+            status, msg_data = mail.fetch(email_id, "(BODY.PEEK[])")
             if status != "OK":
                 continue
             email_body = msg_data[0][1]
-            email_message = email.message_from_bytes(email_body)
-            parsed_email = self._email_parse(email_message)
+            if not self._email_body_allowed(email_body):
+                continue
+            try:
+                email_message = email.message_from_bytes(email_body)
+                parsed_email = self._email_parse(email_message)
+                result = callback(parsed_email) if callback else None
+            except Exception as err:
+                # one broken or hostile email must not end the scan of the mailbox
+                self.logger.error("Failed to process email %s: %s", email_id, err)
+                continue
 
             if callback:
-                result = callback(parsed_email)
                 if result:
-                    self.logger.info("Email passed filter: %s", result["subject"])
+                    self.logger.info("Email passed filter")
                     emails = (
                         result  # return this email only if callback returns a value
                     )
-                    break
                 else:
-                    self.logger.debug(
-                        "EmailHandler.receive(): email did not pass filter: %s",
-                        parsed_email["subject"],
-                    )
+                    self.logger.debug("EmailHandler.receive(): email did not pass filter")
+                    # Leave rejected mail untouched; it may belong to another challenge.
+                    continue
             else:
                 emails.append(parsed_email)
 
@@ -301,6 +373,10 @@ or application."""
                 mail.store(email_id, "+FLAGS", "\\Seen")
             else:
                 mail.store(email_id, "-FLAGS", "\\Seen")
+
+            if callback:
+                # The filter accepted this email.
+                break
         self.logger.debug("EmailHandler._emails_fetch() ended")
         return emails
 
@@ -371,14 +447,15 @@ or application."""
     def _email_parse_headers(self, email_message) -> Dict[str, Any]:
         """Extract standard headers and detect mailing-list headers."""
         self.logger.debug("EmailHandler._email_parse_headers()")
+        # str() is needed: raw 8-bit header values come back as email.header.Header
         parsed = {
-            "subject": email_message.get("Subject", ""),
-            "from": email_message.get("From", ""),
-            "to": email_message.get("To", ""),
-            "date": email_message.get("Date", ""),
-            "message_id": email_message.get("Message-ID", ""),
-            "in_reply_to": email_message.get("In-Reply-To", ""),
-            "references": email_message.get("References", ""),
+            "subject": str(email_message.get("Subject", "")),
+            "from": str(email_message.get("From", "")),
+            "to": str(email_message.get("To", "")),
+            "date": str(email_message.get("Date", "")),
+            "message_id": str(email_message.get("Message-ID", "")),
+            "in_reply_to": str(email_message.get("In-Reply-To", "")),
+            "references": str(email_message.get("References", "")),
             "has_list_headers": False,
             "body": "",
             "html_body": "",

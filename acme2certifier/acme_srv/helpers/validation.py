@@ -8,6 +8,11 @@ from email.utils import parseaddr
 from typing import List, Dict, Tuple, Optional
 import idna
 
+# Only one mailbox is ever wanted from a From header or an email identifier, so
+# the input is capped at the RFC 5322 line length limit: parseaddr() visits each
+# member of an address list and is quadratic for a group ("g:a,a,a,...;").
+EMAIL_ADDRESS_HEADER_MAX_LEN = 998
+
 
 def dkeys_lower(tree: Dict[str, str]) -> Dict[str, str]:
     """lower characters in payload string"""
@@ -49,10 +54,16 @@ def normalize_email_address(logger: logging.Logger, raw: str) -> Optional[str]:
     """Parse and normalize an email address for identity comparison.
 
     Returns a canonical form with a lowercased local part and an A-label domain,
-    or None if the address cannot be parsed or the domain is not valid IDNA.
+    or None if the address is overlong, cannot be parsed or the domain is not
+    valid IDNA.
     """
     logger.debug("Helper.normalize_email_address()")
     if not raw or not isinstance(raw, str):
+        return None
+
+    if len(raw) > EMAIL_ADDRESS_HEADER_MAX_LEN:
+        # refuse here, before the costly parse is started
+        logger.debug("Helper.normalize_email_address(): input too long: %d", len(raw))
         return None
 
     _display, addr = parseaddr(raw.strip())
@@ -83,16 +94,17 @@ def validate_email(logger: logging.Logger, contact_list: List[str]) -> bool:
     """validate contact against RFC608"""
     logger.debug("Helper.validate_email()")
     result = True
-    pattern = (
-        r"^[A-Za-z0-9.+_-]+@[A-Za-z][A-Za-z0-9._-]+[A-Za-z0-9]"
-        r"\.[A-Za-z]+(?:\.[A-Za-z]+)*$"
-    )
+    # dots belong to the domain class, which takes all labels but the last one;
+    # a further repeated ".label" group would overlap with it and cause ReDoS
+    pattern = r"^[A-Za-z0-9.+_-]+@[A-Za-z][A-Za-z0-9._-]+[A-Za-z0-9]" r"\.[A-Za-z]+$"
+    # an address is at most 254 octets long (RFC 5321 4.5.3.1.3, path of 256
+    # including "<" and ">"); anything longer is refused without matching it
     # check if we got a list or single address
     if isinstance(contact_list, list):
         for contact in contact_list:
             contact = contact.replace("mailto:", "")
             contact = contact.lstrip()
-            tmp_result = bool(re.search(pattern, contact))
+            tmp_result = len(contact) <= 254 and bool(re.search(pattern, contact))
             logger.debug("# validate: %s result: %s", contact, tmp_result)
             if not tmp_result:
                 result = tmp_result
@@ -100,7 +112,7 @@ def validate_email(logger: logging.Logger, contact_list: List[str]) -> bool:
         logger.debug("Helper.validate_email(): %s is not a list", contact_list)
         contact_list = contact_list.replace("mailto:", "")
         contact_list = contact_list.lstrip()
-        result = bool(re.search(pattern, contact_list))
+        result = len(contact_list) <= 254 and bool(re.search(pattern, contact_list))
     logger.debug(
         "Helper.validate_email() of: %s ended with result: %s", contact_list, result
     )
@@ -138,8 +150,13 @@ def validate_ip(logger: logging.Logger, ip: str, raw=False) -> ipaddress._BaseAd
         return ipaddress.ip_address(ip)
     result = False
     try:
-        ipaddress.ip_address(ip)
-        result = True
+        parsed = ipaddress.ip_address(ip)
+        # RFC 8738 identifiers never carry an IPv6 zone id; Python accepts
+        # almost any text after the first "%".
+        if getattr(parsed, "scope_id", None):
+            result = False
+        else:
+            result = True
     except ValueError:
         result = False
     logger.debug("Helper.validate_ip() ended with: %s", result)

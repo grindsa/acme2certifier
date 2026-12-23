@@ -222,8 +222,11 @@ class TestEABHashicorpVaultHandler(unittest.TestCase):
 
     def test_021_mac_key_get_missing_config(self):
         """mac_key_get without vault_url/token"""
+        from acme2certifier.eabhandlers.base import EABStoreError
+
         with self.assertLogs("test_a2c", level="WARNING") as lcm:
-            self.assertIsNone(self.eabhandler.mac_key_get("keyid_00"))
+            with self.assertRaises(EABStoreError):
+                self.eabhandler.mac_key_get("keyid_00")
         self.assertTrue(any("MAC key retrieval failed" in line for line in lcm.output))
 
     @patch("acme2certifier.eabhandlers.hashicorp_vault_handler.ca_api_request")
@@ -277,7 +280,7 @@ class TestEABHashicorpVaultHandler(unittest.TestCase):
         """mac_key_get on non-200 response"""
         self.eabhandler.vault_url = "http://vault:8200"
         self.eabhandler.vault_token = "token"
-        mock_api.return_value = (404, {"errors": ["not found"]})
+        mock_api.return_value = (404, {"errors": []})
         with self.assertLogs("test_a2c", level="WARNING") as lcm:
             self.assertIsNone(self.eabhandler.mac_key_get("missing"))
         self.assertTrue(any("http_code=404" in line for line in lcm.output))
@@ -487,6 +490,146 @@ class TestEABHashicorpVaultHandler(unittest.TestCase):
                 "Skipping unsafe EAB kid from Vault list" in line for line in lcm.output
             )
         )
+
+    @patch("acme2certifier.eabhandlers.hashicorp_vault_handler.EABhandler.eab_kid_get")
+    @patch("acme2certifier.eabhandlers.hashicorp_vault_handler.EABhandler._api_get")
+    def test_041_eab_profile_get_list_refused(self, mock_api, mock_kid):
+        """A refused list does not make the profile of a readable kid empty"""
+        from acme2certifier.acme_srv.helpers.eab_profile import EabProfileLookupError
+
+        self.eabhandler.vault_url = "http://vault:8200"
+        self.eabhandler.vault_token = "token"
+        mock_kid.return_value = "keyid_00"
+        secret = {"hmac": "mac", "cahandler": {"profile": "customer"}}
+
+        def _api_get(url):
+            if url.endswith("?list=true"):
+                return (403, {"errors": ["permission denied"]})
+            return (200, {"data": {"data": secret}})
+
+        mock_api.side_effect = _api_get
+        # the hmac is read by kid, so the account can still authenticate
+        self.assertEqual("mac", self.eabhandler.mac_key_get("keyid_00"))
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            with self.assertRaises(EabProfileLookupError):
+                self.eabhandler.eab_profile_get("csr")
+            with self.assertRaises(EabProfileLookupError):
+                self.eabhandler.cahandler_name_get("csr")
+        self.assertTrue(any("http_code=403" in line for line in lcm.output))
+        # revoking a certificate of a kid without entry is still possible
+        self.assertEqual({}, self.eabhandler.eab_profile_get("cert", revocation=True))
+
+    @patch("acme2certifier.eabhandlers.hashicorp_vault_handler.ca_api_request")
+    def test_042_mac_key_get_lookup_failed(self, mock_api):
+        """mac_key_get raises unless Vault answers the lookup for the kid"""
+        from acme2certifier.eabhandlers.base import EABStoreError
+
+        self.eabhandler.vault_url = "http://vault:8200"
+        self.eabhandler.vault_token = "token"
+        self.eabhandler.request_retries = 0
+        for response in (
+            (503, {"errors": ["Vault is sealed"]}),
+            (403, {"errors": ["permission denied"]}),
+            (429, {"errors": ["rate limit quota exceeded"]}),
+            (404, {"errors": ["no handler for route"]}),
+            (404, "not a json object"),
+            (404, None),
+            (500, "connection refused"),
+            (200, "not a json object"),
+        ):
+            mock_api.return_value = response
+            with self.assertLogs("test_a2c", level="WARNING") as lcm:
+                with self.assertRaises(EABStoreError):
+                    self.eabhandler.mac_key_get("keyid_00")
+            self.assertTrue(
+                any(f"http_code={response[0]}" in line for line in lcm.output)
+            )
+
+    @patch("acme2certifier.eabhandlers.hashicorp_vault_handler.EABhandler._api_get")
+    def test_043_mac_key_get_request_exception(self, mock_api):
+        """mac_key_get raises if the request to Vault ends in an exception"""
+        from acme2certifier.eabhandlers.base import EABStoreError
+
+        self.eabhandler.vault_url = "http://vault:8200"
+        self.eabhandler.vault_token = "token"
+        mock_api.side_effect = RuntimeError("boom")
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            with self.assertRaises(EABStoreError):
+                self.eabhandler.mac_key_get("keyid_00")
+        self.assertTrue(
+            any("Vault request failed for kid=keyid_00" in line for line in lcm.output)
+        )
+
+    @patch("acme2certifier.eabhandlers.hashicorp_vault_handler.ca_api_request")
+    def test_044_key_file_load_skips_failed_lookup(self, mock_api):
+        """key_file_load leaves out a kid whose lookup failed and does not raise"""
+        self.eabhandler.vault_url = "http://vault:8200"
+        self.eabhandler.vault_token = "token"
+        self.eabhandler.request_retries = 0
+
+        def _api_side_effect(_logger, _method, url, **_kwargs):
+            if "metadata" in url:
+                return 200, {"data": {"keys": ["keyid_00", "keyid_01"]}}
+            if url.rstrip("/").endswith("keyid_00"):
+                return 200, {"data": {"data": {"value": "hmac-00"}}}
+            return 503, {"errors": ["Vault is sealed"]}
+
+        mock_api.side_effect = _api_side_effect
+        with self.assertLogs("test_a2c", level="WARNING"):
+            self.assertEqual(
+                self.eabhandler.key_file_load(), {"keyid_00": {"hmac": "hmac-00"}}
+            )
+
+    @patch(
+        "acme2certifier.eabhandlers.hashicorp_vault_handler.EABhandler._payload_normalize",
+        return_value=None,
+    )
+    @patch("acme2certifier.eabhandlers.hashicorp_vault_handler.EABhandler._api_get")
+    def test_045_mac_key_get_unnormalizable_payload(self, mock_api, _mock_norm):
+        """mac_key_get raises if Vault answers 200 with an unusable payload"""
+        from acme2certifier.eabhandlers.base import EABStoreError
+
+        self.eabhandler.vault_url = "http://vault:8200"
+        self.eabhandler.vault_token = "token"
+        mock_api.return_value = (200, {"data": {"data": {"value": "x"}}})
+        with self.assertLogs("test_a2c", level="WARNING"):
+            with self.assertRaises(EABStoreError):
+                self.eabhandler.mac_key_get("keyid_00")
+
+    @patch("acme2certifier.eabhandlers.hashicorp_vault_handler.config_proxy_load")
+    @patch("acme2certifier.eabhandlers.hashicorp_vault_handler.load_config")
+    def test_046_config_load_empty_ca_bundle_keeps_verification(
+        self, mock_load_config, mock_proxy
+    ):
+        """Empty EABhandler ca_bundle keeps TLS verification on."""
+        parser = configparser.ConfigParser(interpolation=None)
+        parser.read_string(
+            "[EABhandler]\n"
+            "vault_url: https://vault.example.com:8200\n"
+            "vault_token: token\n"
+            "ca_bundle:\n"
+        )
+        mock_load_config.return_value = parser
+        mock_proxy.return_value = {}
+        with self.assertLogs("test_a2c", level="WARNING"):
+            self.eabhandler._config_load()
+        self.assertTrue(self.eabhandler.ca_bundle)
+        with patch(
+            "acme2certifier.eabhandlers.hashicorp_vault_handler.ca_api_request",
+            return_value=(404, {}),
+        ) as mock_req:
+            self.eabhandler._api_get(
+                "https://vault.example.com:8200/v1/secret/data/kid"
+            )
+        self.assertTrue(mock_req.call_args.kwargs["verify"])
+
+    def test_047_kid_secret_get_missing_config_non_strict(self):
+        """_kid_secret_get returns None when Vault is unconfigured and strict is off."""
+        with self.assertLogs("test_a2c", level="WARNING") as lcm:
+            self.assertIsNone(
+                self.eabhandler._kid_secret_get("keyid_00", strict=False)
+            )
+        self.assertTrue(any("MAC key retrieval failed" in line for line in lcm.output))
 
 
 if __name__ == "__main__":

@@ -14,9 +14,11 @@ from acme2certifier.acme_srv.helper import (
     build_pem_file,
     b64_decode,
     cert_der2pem,
+    cert_raw_equal,
     cert_serial_get,
     handler_config_check,
     eab_profile_header_info_check,
+    eab_profile_revocation_check,
     config_enroll_config_log_load,
     config_profile_load,
     config_eab_profile_load,
@@ -231,6 +233,21 @@ class CAhandler(object):
             self.logger.error(f"Unexpected request exception during login: {e}")
             return {"error": f"Unexpected request exception during login: {e}"}
         return None
+
+    def _profile_login(self, login_data: Tuple[str, str, str]) -> str:
+        """login again if the eab profile replaced api_host, api_user or api_password"""
+        self.logger.debug("CAhandler._profile_login()")
+        error = None
+        if login_data != (self.api_host, self.api_user, self.api_password):
+            if self.session:
+                self.session.close()
+                self.session = None
+            if self._login():
+                error = "Login to FreeIPA failed"
+            else:
+                self._extract_api_version()
+        self.logger.debug("CAhandler._profile_login() ended with: %s", error)
+        return error
 
     def _ipa_ping(self) -> bool:
         """
@@ -522,16 +539,45 @@ class CAhandler(object):
         )
         return error, cert_bundle, cert_raw
 
+    def _normalize_serial(self, serial: str) -> str:
+        """Return *serial* with a 0x prefix so FreeIPA does not read hex as decimal."""
+        serial = str(serial)
+        if serial.lower().startswith("0x"):
+            return serial
+        return f"0x{serial}"
+
+    def _held_cert_matches(self, cert: str, serial: str) -> bool:
+        """Return True when FreeIPA holds *cert* under *serial*."""
+        self.logger.debug("CAhandler._held_cert_matches(%s)", serial)
+        serial = self._normalize_serial(serial)
+        content = self._rpc_post(
+            {
+                "id": 0,
+                "method": "cert_show/1",
+                "params": [[serial], {"all": True, "version": f"{self.api_version}"}],
+            }
+        )
+        held = None
+        result = content.get("result", {}) if isinstance(content, dict) else {}
+        if isinstance(result, dict):
+            inner = result.get("result", result)
+            if isinstance(inner, dict):
+                held = inner.get("certificate")
+        matched = cert_raw_equal(self.logger, cert, held)
+        self.logger.debug("CAhandler._held_cert_matches() ended with: %s", matched)
+        return matched
+
     def _revoke(self, serial: str):
         """
         Revoke a certificate via RPC.
         Args:
-            serial (str): Certificate serial number.
+            serial (str): Certificate serial number in hex format (without 0x prefix).
         Returns:
             Tuple[int, str, str]: Code, message, and detail.
         """
         self.logger.debug("CAhandler._revoke()")
 
+        serial = self._normalize_serial(serial)
         rpc_payload = {
             "id": 0,
             "method": "cert_revoke/1",
@@ -562,9 +608,12 @@ class CAhandler(object):
         cert_raw = None
         poll_identifier = None
 
+        login_data = (self.api_host, self.api_user, self.api_password)
         error = eab_profile_header_info_check(
             self.logger, self, csr, self.profile_mapping_field
         )
+        if not error:
+            error = self._profile_login(login_data)
 
         if not error:
             # optional: lookup http header information from request
@@ -631,10 +680,27 @@ class CAhandler(object):
         self.logger.debug("CAhandler.revoke()")
 
         if cert:
+            login_data = (self.api_host, self.api_user, self.api_password)
+            if self.eab_profiling:
+                eab_profile_revocation_check(self.logger, self, cert)
+            login_error = self._profile_login(login_data)
+            if login_error:
+                self.logger.debug("Certificate.revoke() ended")
+                return (
+                    500,
+                    "urn:ietf:params:acme:error:serverInternal",
+                    login_error,
+                )
             serial = cert_serial_get(self.logger, cert, hexformat=True)
 
             if serial:
-                code, message, detail = self._revoke(serial)
+                if not self._held_cert_matches(cert, serial):
+                    self.logger.error("Certificate was not issued by this CA")
+                    code = 400
+                    message = "urn:ietf:params:acme:error:serverInternal"
+                    detail = "Certificate was not issued by this CA"
+                else:
+                    code, message, detail = self._revoke(serial)
             else:
                 self.logger.error(
                     "Failed to extract serial number from certificate for revocation"
