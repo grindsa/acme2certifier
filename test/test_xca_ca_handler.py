@@ -4390,6 +4390,94 @@ class TestACMEHandler(unittest.TestCase):
         self.assertTrue(mock_open.called)
         self.assertTrue(mock_close.called)
 
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._template_load")
+    def test_282_template_check(self, mock_load):
+        """CAhandler._template_check() template without DN attributes is accepted"""
+        self.cahandler.template_name = "template"
+        mock_load.return_value = ({}, {"validity": 30})
+        self.assertFalse(self.cahandler._template_check())
+
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._template_load")
+    def test_283_template_check(self, mock_load):
+        """CAhandler._template_check() nothing loaded for the requested template"""
+        self.cahandler.template_name = "notexist"
+        mock_load.return_value = ({}, {})
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            self.assertEqual(
+                "template lookup failed", self.cahandler._template_check()
+            )
+        self.assertIn(
+            "ERROR:test_a2c:template lookup failed: template 'notexist' not found or not readable",
+            lcm.output,
+        )
+
+    @patch("acme2certifier.cahandlers.xca_ca_handler.eab_profile_header_info_check")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._cert_sign")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._ca_load")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._csr_import")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._requestname_get")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._db_check")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._config_check")
+    def test_284_enroll_template_not_found(
+        self,
+        mock_chk,
+        mock_dbchk,
+        mock_reqname,
+        mock_csr,
+        mock_ca,
+        mock_sign,
+        mock_prof,
+    ):
+        """CAhandler.enroll() template missing in database - no import, no signing"""
+        self.cahandler.xdb_file = self.dir_path + "/ca/acme2certifier.xdb"
+        self.cahandler.template_name = "notexist"
+        mock_chk.return_value = None
+        mock_dbchk.return_value = None
+        mock_prof.return_value = None
+        with self.assertLogs("test_a2c", level="INFO"):
+            self.assertEqual(
+                ("template lookup failed", None, None, None),
+                self.cahandler.enroll("csr"),
+            )
+        self.assertFalse(mock_reqname.called)
+        self.assertFalse(mock_csr.called)
+        self.assertFalse(mock_ca.called)
+        self.assertFalse(mock_sign.called)
+
+    @patch("acme2certifier.cahandlers.xca_ca_handler.eab_profile_header_info_check")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._cert_sign")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._ca_load")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.build_pem_file")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.b64_url_recode")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._csr_import")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._requestname_get")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._db_check")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._config_check")
+    def test_285_enroll_template_found(
+        self,
+        mock_chk,
+        mock_dbchk,
+        mock_reqname,
+        mock_csr,
+        mock_b64,
+        mock_build,
+        mock_ca,
+        mock_sign,
+        mock_prof,
+    ):
+        """CAhandler.enroll() template present in database - import and signing go on"""
+        self.cahandler.xdb_file = self.dir_path + "/ca/acme2certifier.xdb"
+        self.cahandler.template_name = "template"
+        mock_chk.return_value = None
+        mock_dbchk.return_value = None
+        mock_prof.return_value = None
+        mock_reqname.return_value = "client.example"
+        mock_ca.return_value = ("key", "cert", 1)
+        mock_sign.return_value = ("bundle", "raw")
+        self.assertEqual((None, "bundle", "raw", None), self.cahandler.enroll("csr"))
+        self.assertTrue(mock_csr.called)
+        self.assertTrue(mock_sign.called)
+
 
 if __name__ == "__main__":
 

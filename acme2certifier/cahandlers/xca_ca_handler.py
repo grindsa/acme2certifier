@@ -1905,6 +1905,23 @@ class CAhandler:
 
         return (dn_dic, template_dic)
 
+    def _template_check(self) -> Optional[str]:
+        """verify that the requested template is loadable from database"""
+        self.logger.debug("CAhandler._template_check(%s)", self.template_name)
+
+        error = None
+        _dn_dic, template_dic = self._template_load()
+        if not template_dic:
+            # a requested template must be applied - do not issue with defaults
+            self.logger.error(
+                "template lookup failed: template '%s' not found or not readable",
+                self.template_name,
+            )
+            error = "template lookup failed"
+
+        self.logger.debug("CAhandler._template_check() ended with %s", error)
+        return error
+
     def _template_parse(
         self, byte_string: str = None
     ) -> Tuple[Dict[str, str], Dict[str, str]]:
@@ -2091,6 +2108,10 @@ class CAhandler:
         if db_session:
             self._db_open()
         try:
+            if not error and self.template_name:
+                # stop here if the requested template is missing or unreadable
+                error = self._template_check()
+
             if not error:
                 request_name = self._requestname_get(csr)
 
