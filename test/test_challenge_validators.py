@@ -2979,6 +2979,69 @@ class TestSourceAddressValidator(unittest.TestCase):
         self.assertTrue(result["fcrdns_skipped"])
         mock_fqdn_resolve.assert_not_called()
 
+    @patch.object(SourceAddressValidator, "_perform_reverse_check")
+    @patch.object(SourceAddressValidator, "_perform_forward_check")
+    def test_125_perform_validation_wildcard_rejected(self, mock_forward, mock_reverse):
+        """A wildcard identifier is never authorized by an address check."""
+        mock_forward.return_value = {"forward_check_passed": True}
+        mock_reverse.return_value = {"reverse_check_passed": True}
+
+        for forward_check, reverse_check in (
+            (True, False),
+            (False, True),
+            (True, True),
+        ):
+            validator = SourceAddressValidator(
+                self.logger, forward_check=forward_check, reverse_check=reverse_check
+            )
+            context = ChallengeContext(
+                challenge_name="test",
+                token="test_token",
+                jwk_thumbprint="test_thumb",
+                authorization_type="dns",
+                authorization_value="*.example.com",
+            )
+            context.source_address = "192.168.1.1"
+            context.dns_servers = []
+
+            result = validator.perform_validation(context)
+
+            self.assertFalse(result.success)
+            self.assertTrue(result.invalid)
+            self.assertEqual(
+                result.error_message,
+                '{"status": 400, "type": "urn:ietf:params:acme:error:unauthorized", "detail": "Source address check failed: wildcard identifiers are not supported"}',
+            )
+        mock_forward.assert_not_called()
+        mock_reverse.assert_not_called()
+
+    def test_126_perform_validation_host_still_authorized(self):
+        """Ordinary host names keep the address-check path."""
+        validator = SourceAddressValidator(
+            self.logger, forward_check=True, reverse_check=False
+        )
+
+        with patch.object(validator, "_perform_forward_check") as mock_forward:
+            mock_forward.return_value = {
+                "forward_check_passed": True,
+                "resolved_ips": ["192.168.1.1"],
+            }
+            context = ChallengeContext(
+                challenge_name="test",
+                token="test_token",
+                jwk_thumbprint="test_thumb",
+                authorization_type="dns",
+                authorization_value="example.com",
+            )
+            context.source_address = "192.168.1.1"
+            context.dns_servers = []
+
+            result = validator.perform_validation(context)
+
+            self.assertTrue(result.success)
+            self.assertFalse(result.invalid)
+            mock_forward.assert_called_once()
+
 
 class TestDnsPersistChallengeValidator(unittest.TestCase):
     """Test cases for DnsPersistChallengeValidator."""

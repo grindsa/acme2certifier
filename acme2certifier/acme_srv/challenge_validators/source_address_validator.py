@@ -102,6 +102,31 @@ class SourceAddressValidator(ChallengeValidator):
             "reverse_check": self.reverse_check,
         }
 
+        # An address identifies one host; a wildcard certificate covers every
+        # name one label below the domain, including names whose own records
+        # point elsewhere. Refuse wildcards whenever an address check is on.
+        if (
+            context.authorization_value
+            and context.authorization_value.startswith("*.")
+            and (self.forward_check or self.reverse_check)
+        ):
+            self.logger.debug(
+                "SourceAddressValidator.perform_validation(): "
+                "Wildcard identifier refused, address checks cannot validate it"
+            )
+            return ValidationResult(
+                success=False,
+                invalid=True,
+                error_message=json.dumps(
+                    {
+                        "status": 400,
+                        "type": ACME_ERROR_UNAUTHORIZED,
+                        "detail": "Source address check failed: wildcard identifiers are not supported",
+                    }
+                ),
+                details=validation_details,
+            )
+
         # Perform forward address check
         if self.forward_check:
             self.logger.debug(
