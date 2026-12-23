@@ -217,6 +217,7 @@ class OrderConfiguration:
     dryrun_profilename: Optional[str] = None
     wildcard_certificate_disable: bool = False
     ca_error_details_forward: bool = False
+    legacy_acme_get: bool = False
 
 
 class Order(object):
@@ -841,6 +842,9 @@ class Order(object):
     def _load_order_config(self, config_dic: Any):
         """Load order-related configuration from file."""
         self.logger.debug("Order._load_order_config()")
+        self.config.legacy_acme_get = config_dic.getboolean(
+            "DEFAULT", "legacy_acme_get", fallback=False
+        )
         if "Challenge" in config_dic:
             self.config.sectigo_sim = config_dic.getboolean(
                 "Challenge", "sectigo_sim", fallback=False
@@ -2049,6 +2053,28 @@ class Order(object):
         )
         return (field_list, output_list)
 
+    def _initialize_authorizations(self, authz_url_list: List[str]) -> None:
+        """Create token, expiry and challenges for the authorizations of a new order.
+
+        Used with legacy_acme_get only: the unauthenticated authorization GET
+        never writes, so the account that signed the newOrder request gets its
+        authorizations prepared right here instead.
+        """
+        self.logger.debug("Order._initialize_authorizations()")
+        from acme2certifier.acme_srv.authorization import (  # pylint: disable=C0415
+            Authorization,
+        )
+
+        try:
+            with Authorization(
+                self.debug, self.server_name, self.logger, config_dic=self.config_dic
+            ) as authorization:
+                for authz_url in authz_url_list:
+                    authorization.get_authorization_details(authz_url)
+        except Exception as err_:
+            self.logger.error("Failed to initialize authorizations: %s", err_)
+        self.logger.debug("Order._initialize_authorizations() ended")
+
     def create_from_content(self, content: str) -> Dict[str, str]:
         """new order request (renamed from new)"""
         self.logger.debug("Order.create_from_content()")
@@ -2082,6 +2108,10 @@ class Order(object):
                         f'{self.server_name}{self.path_dic["authz_path"]}{auth_name}'
                     )
                     response_dic["data"]["identifiers"].append(value)
+                if self.config.legacy_acme_get:
+                    self._initialize_authorizations(
+                        response_dic["data"]["authorizations"]
+                    )
             elif error in [
                 self.error_msg_dic["rejectedidentifier"],
                 self.error_msg_dic["invalidprofile"],

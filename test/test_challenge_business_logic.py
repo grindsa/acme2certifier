@@ -2027,6 +2027,57 @@ class TestChallengeService(unittest.TestCase):
 
         self.assertEqual(self.factory.create_email_reply_challenge.call_count, 2)
 
+    def test_089_get_challenge_set_read_only_no_creation(self):
+        """Test read-only lookup creates no challenge set when none exists"""
+        self.repository.find_challenges_by_authorization = Mock(return_value=[])
+        self.service._create_new_challenge_set = Mock()
+
+        result = self.service.get_challenge_set_for_authorization(
+            authorization_name="test-auth",
+            token="test-token",
+            id_type="dns",
+            id_value="example.com",
+            config=MockConfig(),
+            read_only=True,
+        )
+
+        self.assertEqual(result, [])
+        self.service._create_new_challenge_set.assert_not_called()
+
+    def test_090_get_challenge_set_read_only_existing(self):
+        """Test read-only lookup still returns the stored challenges"""
+        existing_challenges = [
+            self.ChallengeInfo(
+                name="challenge-1",
+                type="http-01",
+                token="token-1",
+                status="pending",
+                authorization_name="test-auth",
+                authorization_type="dns",
+                authorization_value="example.com",
+                url="",
+            )
+        ]
+        self.repository.find_challenges_by_authorization = Mock(
+            return_value=existing_challenges
+        )
+        self.service._create_new_challenge_set = Mock()
+
+        result = self.service.get_challenge_set_for_authorization(
+            authorization_name="test-auth",
+            token="new-token",
+            id_type="dns",
+            id_value="example.com",
+            config=MockConfig(),
+            url="https://example.com/acme/chall/",
+            read_only=True,
+        )
+
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["url"], "https://example.com/acme/chall/challenge-1")
+        self.assertEqual(result[0]["token"], "token-1")
+        self.service._create_new_challenge_set.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

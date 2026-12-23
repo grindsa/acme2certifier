@@ -638,6 +638,88 @@ class TestAuthorizationResourceOwnership:
         assert result["code"] == 500
 
 
+class TestAuthorizationLegacyGetReadOnly:
+    """legacy_acme_get: an unauthenticated GET has to leave all state untouched."""
+
+    @pytest.fixture
+    def authorization(self):
+        auth = Authorization(debug=True, srv_name="http://srv", logger=MagicMock())
+        auth.config.dns_persist_01_support = True
+        auth.config.dns_persist_jit_validation = True
+        auth.config.prevalidated_domainlist = ["intranet.example.com"]
+        auth.repository = MagicMock()
+        auth.challenge_manager = MagicMock()
+        auth.challenge_manager.get_challenge_set_for_authorization.return_value = []
+        yield auth
+
+    @staticmethod
+    def _authz_rows(token: Optional[str], account: str) -> List[dict]:
+        expires = 1796918240 if token else None
+        return [
+            {"name": "authz1", "token": token, "expires": expires},
+            {
+                "status__name": "pending",
+                "type": "dns",
+                "value": "intranet.example.com",
+                "order__name": "order1",
+                "order__account__name": account,
+                "order__account__eab_kid": None,
+            },
+        ]
+
+    @staticmethod
+    def _assert_no_state_change(authorization) -> None:
+        authorization.repository.update_authorization_expiry.assert_not_called()
+        authorization.repository.mark_authorization_as_valid.assert_not_called()
+        authorization.repository.mark_order_as_ready.assert_not_called()
+
+    def test_001_get_on_uninitialized_authorization(self, authorization) -> None:
+        find_authz = authorization.repository.find_authorization_by_name
+        find_authz.side_effect = self._authz_rows(None, "victim")
+        with patch.object(authorization, "_run_jit_dns_validation") as mock_jit:
+            result = authorization.handle_get_request("http://srv/acme/authz/authz1")
+        assert result["code"] == 404
+        mock_jit.assert_not_called()
+        self._assert_no_state_change(authorization)
+        authorization.challenge_manager.get_challenge_set_for_authorization.assert_not_called()
+
+    def test_002_get_skips_jit_and_prevalidation(self, authorization) -> None:
+        find_authz = authorization.repository.find_authorization_by_name
+        find_authz.side_effect = self._authz_rows("token", "victim")
+        with patch.object(authorization, "_run_jit_dns_validation") as mock_jit:
+            result = authorization.handle_get_request("http://srv/acme/authz/authz1")
+        assert result["code"] == 200
+        assert result["data"]["status"] == "pending"
+        assert result["data"]["challenges"] == []
+        mock_jit.assert_not_called()
+        self._assert_no_state_change(authorization)
+        get_challenge_set = (
+            authorization.challenge_manager.get_challenge_set_for_authorization
+        )
+        assert get_challenge_set.call_args.kwargs["read_only"] is True
+
+    def test_003_owner_post_still_sets_up_authorization(self, authorization) -> None:
+        find_authz = authorization.repository.find_authorization_by_name
+        find_authz.side_effect = self._authz_rows(None, "owner")
+        with patch.object(
+            authorization, "_run_jit_dns_validation", return_value=False
+        ) as mock_jit:
+            result = authorization.get_authorization_details(
+                "http://srv/acme/authz/authz1"
+            )
+        assert result["status"] == "valid"
+        mock_jit.assert_called_once()
+        authorization.repository.update_authorization_expiry.assert_called_once()
+        authorization.repository.mark_authorization_as_valid.assert_called_once_with(
+            "authz1"
+        )
+        authorization.repository.mark_order_as_ready.assert_called_once_with("order1")
+        get_challenge_set = (
+            authorization.challenge_manager.get_challenge_set_for_authorization
+        )
+        assert get_challenge_set.call_args.kwargs["read_only"] is False
+
+
 class TestRenewalinfoResourceOwnership:
     @pytest.fixture
     def renewalinfo(self):
