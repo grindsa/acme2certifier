@@ -86,7 +86,7 @@ jobs:
           VOLUME_DIR: "examples/Docker/data"
           HANDLER_MODULE: acme2certifier.cahandlers.est_ca_handler
           OPTIONS: |
-            est_host: https://openxpki:8443
+            est_host: https://openxpki:443
             est_client_cert: volume/acme_ca/client_crt.pem
             est_client_key: volume/acme_ca/client_key.pem
             ca_bundle: /var/www/acme2certifier/volume/acme_ca/ca_bundle.pem
@@ -123,7 +123,7 @@ jobs:
           VOLUME_DIR: "examples/Docker/data"
           HANDLER_MODULE: acme2certifier.cahandlers.est_ca_handler
           OPTIONS: |
-            est_host: https://openxpki:8443
+            est_host: https://openxpki:443
             est_client_cert: volume/acme_ca/client_crt.p12
             cert_passphrase: Test1234
             ca_bundle: volume/acme_ca/ca_bundle.pem
@@ -132,7 +132,7 @@ jobs:
 
       - name: "Setup a2c with est_ca_handler using pksc12 (post-cfg)"
         run: |
-          # sudo echo "est_host: https://$OPENXPKI_IP:8443" >> examples/Docker/data/acme_srv.cfg
+          # sudo echo "est_host: https://openxpki:443" >> examples/Docker/data/acme_srv.cfg
           cd examples/Docker/
           docker compose restart
         env:
@@ -162,7 +162,7 @@ jobs:
           VOLUME_DIR: "examples/Docker/data"
           HANDLER_MODULE: acme2certifier.cahandlers.openxpki_ca_handler
           OPTIONS: |
-            host: https://openxpki:8443
+            host: https://openxpki:443
             client_cert: volume/acme_ca/client_crt.pem
             client_key: volume/acme_ca/client_key.pem
             ca_bundle: volume/acme_ca/ca_bundle.pem
@@ -175,7 +175,7 @@ jobs:
 
       - name: "Setup a2c with openxpki_ca_handler (post-cfg)"
         run: |
-          # sudo echo "host: https://$OPENXPKI_IP:8443" >> examples/Docker/data/acme_srv.cfg
+          # sudo echo "host: https://openxpki:443" >> examples/Docker/data/acme_srv.cfg
           cd examples/Docker/
           docker compose restart
         env:
@@ -213,7 +213,7 @@ jobs:
           VOLUME_DIR: "examples/Docker/data"
           HANDLER_MODULE: acme2certifier.cahandlers.openxpki_ca_handler
           OPTIONS: |
-            host: https://openxpki:8443
+            host: https://openxpki:443
             client_cert: volume/acme_ca/client_crt.p12
             cert_passphrase: Test1234
             ca_bundle: volume/acme_ca/ca_bundle.pem
@@ -232,7 +232,7 @@ jobs:
       - name: "Reconfigure a2c (pkcs12 support) (post-cfg)"
         run: |
           docker ps -a
-          # sudo echo "host: https://$OPENXPKI_IP:8443" >> examples/Docker/data/acme_srv.cfg
+          # sudo echo "host: https://openxpki:443" >> examples/Docker/data/acme_srv.cfg
           cd examples/Docker/
           docker compose restart
         env:
@@ -258,7 +258,7 @@ jobs:
           VOLUME_DIR: "examples/Docker/data"
           HANDLER_MODULE: acme2certifier.cahandlers.openxpki_ca_handler
           OPTIONS: |
-            host: https://openxpki:8443
+            host: https://openxpki:443
             client_cert: volume/acme_ca/client_crt.p12
             cert_passphrase: Test1234
             ca_bundle: volume/acme_ca/ca_bundle.pem
@@ -277,7 +277,7 @@ jobs:
 
       - name: "ACME Profiling - setup a2c with openxpki_ca_handler (post-cfg)"
         run: |
-          # sudo echo "host: https://$OPENXPKI_IP:8443" >> examples/Docker/data/acme_srv.cfg
+          # sudo echo "host: https://openxpki:443" >> examples/Docker/data/acme_srv.cfg
           sudo sed -i "s/tnauthlist_support: False/tnauthlist_support: False\nprofiles={\"tls-client\": \"http:\/\/foo.bar\/profile1\", \"tls-server\": \"http:\/\/foo.bar\/profile2\", \"profile3\": \"http:\/\/foo.bar\/profile3\"}/g" examples/Docker/data/acme_srv.cfg
           cd examples/Docker/
           docker compose restart
@@ -300,7 +300,7 @@ jobs:
           VOLUME_DIR: "examples/Docker/data"
           HANDLER_MODULE: acme2certifier.cahandlers.openxpki_ca_handler
           OPTIONS: |
-            host: https://openxpki:8443
+            host: https://openxpki:443
             client_cert: volume/acme_ca/client_crt.p12
             cert_passphrase: Test1234
             ca_bundle: volume/acme_ca/ca_bundle.pem
@@ -324,7 +324,7 @@ jobs:
           DEST: examples/Docker/data/kid_profiles.json
       - name: "EAB ACME Profiling - setup a2c with openxpki_ca_handler (post-cfg)"
         run: |
-          # sudo echo "host: https://$OPENXPKI_IP:8443" >> examples/Docker/data/acme_srv.cfg
+          # sudo echo "host: https://openxpki:443" >> examples/Docker/data/acme_srv.cfg
 
           sudo sed -i "s/tnauthlist_support: False/tnauthlist_support: False\nprofiles={\"tls-client\": \"http:\/\/foo.bar\/profile1\", \"tls-server\": \"http:\/\/foo.bar\/profile2\", \"profile3\": \"http:\/\/foo.bar\/profile3\"}/g" examples/Docker/data/acme_srv.cfg
 
@@ -401,7 +401,7 @@ jobs:
           VOLUME_DIR: "data/volume"
           HANDLER_MODULE: acme2certifier.cahandlers.est_ca_handler
           OPTIONS: |
-            est_host: https://openxpki:8443
+            est_host: https://openxpki:443
             est_client_cert: /opt/acme2certifier/volume/acme_ca/client_crt.pem
             est_client_key: /opt/acme2certifier/volume/acme_ca/client_key.pem
             ca_bundle: /opt/acme2certifier/volume/acme_ca/ca_bundle.pem
@@ -438,7 +438,7 @@ jobs:
           VOLUME_DIR: "data/volume"
           HANDLER_MODULE: acme2certifier.cahandlers.est_ca_handler
           OPTIONS: |
-            est_host: https://openxpki:8443
+            est_host: https://openxpki:443
             est_client_cert: /opt/acme2certifier/volume/acme_ca/client_crt.p12
             cert_passphrase: Test1234
             ca_bundle: /opt/acme2certifier/volume/acme_ca/ca_bundle.pem
@@ -475,7 +475,7 @@ jobs:
           VOLUME_DIR: "data/volume"
           HANDLER_MODULE: acme2certifier.cahandlers.openxpki_ca_handler
           OPTIONS: |
-            host: https://openxpki:8443
+            host: https://openxpki:443
             client_cert: /opt/acme2certifier/volume/acme_ca/client_crt.pem
             client_key: /opt/acme2certifier/volume/acme_ca/client_key.pem
             ca_bundle: /opt/acme2certifier/volume/acme_ca/ca_bundle.pem
@@ -515,7 +515,7 @@ jobs:
           VOLUME_DIR: "data/volume"
           HANDLER_MODULE: acme2certifier.cahandlers.openxpki_ca_handler
           OPTIONS: |
-            host: https://openxpki:8443
+            host: https://openxpki:443
             client_cert: /opt/acme2certifier/volume/acme_ca/client_crt.p12
             cert_passphrase: Test1234
             ca_bundle: /opt/acme2certifier/volume/acme_ca/ca_bundle.pem
@@ -549,7 +549,7 @@ jobs:
           VOLUME_DIR: "data/volume"
           HANDLER_MODULE: acme2certifier.cahandlers.openxpki_ca_handler
           OPTIONS: |
-            host: https://openxpki:8443
+            host: https://openxpki:443
             client_cert: volume/acme_ca/client_crt.p12
             cert_passphrase: Test1234
             ca_bundle: volume/acme_ca/ca_bundle.pem
@@ -589,7 +589,7 @@ jobs:
           VOLUME_DIR: "data/volume"
           HANDLER_MODULE: acme2certifier.cahandlers.openxpki_ca_handler
           OPTIONS: |
-            host: https://openxpki:8443
+            host: https://openxpki:443
             client_cert: volume/acme_ca/client_crt.p12
             cert_passphrase: Test1234
             ca_bundle: volume/acme_ca/ca_bundle.pem
@@ -613,7 +613,7 @@ jobs:
           DEST: data/volume/acme_ca/kid_profiles.json
       - name: "EAB ACME Profiling - setup a2c with openxpki_ca_handler (post-cfg)"
         run: |
-          # sudo echo "host: https://$OPENXPKI_IP:8443" >> data/volume/acme_srv.cfg
+          # sudo echo "host: https://openxpki:443" >> data/volume/acme_srv.cfg
           sudo sed -i "s/tnauthlist_support: False/tnauthlist_support: False\nprofiles={\"tls-client\": \"http:\/\/foo.bar\/profile1\", \"tls-server\": \"http:\/\/foo.bar\/profile2\", \"profile3\": \"http:\/\/foo.bar\/profile3\"}/g" data/volume/acme_srv.cfg
 
         env:
@@ -695,7 +695,7 @@ jobs:
           VOLUME_DIR: "data/volume"
           HANDLER_MODULE: acme2certifier.cahandlers.est_ca_handler
           OPTIONS: |
-            est_host: https://openxpki:8443
+            est_host: https://openxpki:443
             est_client_cert: /var/www/acme2certifier/volume/acme_ca/client_crt.pem
             est_client_key: /var/www/acme2certifier/volume/acme_ca/client_key.pem
             ca_bundle: /var/www/acme2certifier/volume/acme_ca/ca_bundle.pem
@@ -733,7 +733,7 @@ jobs:
           VOLUME_DIR: "data/volume"
           HANDLER_MODULE: acme2certifier.cahandlers.est_ca_handler
           OPTIONS: |
-            est_host: https://openxpki:8443
+            est_host: https://openxpki:443
             est_client_cert: /var/www/acme2certifier/volume/acme_ca/client_crt.p12
             cert_passphrase: Test1234
             ca_bundle: /var/www/acme2certifier/volume/acme_ca/ca_bundle.pem
@@ -771,7 +771,7 @@ jobs:
           VOLUME_DIR: "data/volume"
           HANDLER_MODULE: acme2certifier.cahandlers.openxpki_ca_handler
           OPTIONS: |
-            host: https://openxpki:8443
+            host: https://openxpki:443
             client_cert: /var/www/acme2certifier/volume/acme_ca/client_crt.pem
             client_key: /var/www/acme2certifier/volume/acme_ca/client_key.pem
             ca_bundle: /var/www/acme2certifier/volume/acme_ca/ca_bundle.pem
@@ -812,7 +812,7 @@ jobs:
           VOLUME_DIR: "data/volume"
           HANDLER_MODULE: acme2certifier.cahandlers.openxpki_ca_handler
           OPTIONS: |
-            host: https://openxpki:8443
+            host: https://openxpki:443
             client_cert: /var/www/acme2certifier/volume/acme_ca/client_crt.p12
             cert_passphrase: Test1234
             ca_bundle: /var/www/acme2certifier/volume/acme_ca/ca_bundle.pem
@@ -847,7 +847,7 @@ jobs:
           VOLUME_DIR: "data/volume"
           HANDLER_MODULE: acme2certifier.cahandlers.openxpki_ca_handler
           OPTIONS: |
-            host: https://openxpki:8443
+            host: https://openxpki:443
             client_cert: /var/www/acme2certifier/volume/acme_ca/client_crt.p12
             cert_passphrase: Test1234
             ca_bundle: /var/www/acme2certifier/volume/acme_ca/ca_bundle.pem
@@ -888,7 +888,7 @@ jobs:
           VOLUME_DIR: "data/volume"
           HANDLER_MODULE: acme2certifier.cahandlers.openxpki_ca_handler
           OPTIONS: |
-            host: https://openxpki:8443
+            host: https://openxpki:443
             client_cert: /var/www/acme2certifier/volume/acme_ca/client_crt.p12
             cert_passphrase: Test1234
             ca_bundle: /var/www/acme2certifier/volume/acme_ca/ca_bundle.pem
@@ -912,7 +912,7 @@ jobs:
           DEST: data/volume/acme_ca/kid_profiles.json
       - name: "EAB ACME Profiling - setup a2c with openxpki_ca_handler (post-cfg)"
         run: |
-          # sudo echo "host: https://$OPENXPKI_IP:8443" >> data/volume/acme_srv.cfg
+          # sudo echo "host: https://openxpki:443" >> data/volume/acme_srv.cfg
           sudo sed -i "s/tnauthlist_support: False/tnauthlist_support: False\nprofiles={\"tls-client\": \"http:\/\/foo.bar\/profile1\", \"tls-server\": \"http:\/\/foo.bar\/profile2\", \"profile3\": \"http:\/\/foo.bar\/profile3\"}/g" data/volume/acme_srv.cfg
 
         env:
