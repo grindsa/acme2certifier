@@ -23,7 +23,7 @@ This is a high-level summary of the most important changes. For a full list of c
 - Security: with `legacy_acme_get` enabled, an unauthenticated GET on a challenge or authorization is read-only. Signed `newOrder` creates the authorizations.
 - Security: finalize rejects CSR extensions and attributes the order did not authorize, including CA / OCSP signing extensions. With `csr_binding_strict: False`, the subject CN must also be an order identifier. Mixed TNAuthList orders bind the remaining dns / ip / email names.
 - Security: CA handler HTTP redirects, and `acme_ca_handler` links, must stay on the requested origin / `acme_url`.
-- `acme_ca_handler` refuses a configured ACME profile when the installed `acme` library cannot send `profile` (stock EL8 / EL9 packages).
+- `acme_ca_handler` refuses a configured ACME profile when the installed `acme` library cannot send `profile` (stock EL8 / EL9 packages). `[CAhandler] profile_ignore_unsupported: True` omits the profile and continues. Default remains refuse. See [`docs/acme_ca.md`](docs/acme_ca.md).
 - Security: revocation fails closed when the stored CA handler cannot be read or the configured issuer did not sign the certificate. CA error details stay hidden unless `ca_error_details_forward` is on.
 - XCA refuses enrollment when the requested template cannot be loaded.
 - MS-ICPR refuses named-pipe login when the CA selects SMB1.

@@ -4107,6 +4107,69 @@ class TestACMEHandler(unittest.TestCase):
         self.assertTrue(_new_order_supports_profile(new_order))
         self.assertTrue(_new_order_supports_profile(new_order_kwonly))
 
+    def test_197_order_new_profile_ignored_when_unsupported(self):
+        """unsupported profile is omitted when profile_ignore_unsupported is on"""
+        calls = []
+
+        def old_new_order(csr_pem):
+            calls.append(csr_pem)
+            return "new_order"
+
+        acmeclient = Mock()
+        acmeclient.new_order = old_new_order
+        self.cahandler.profile = "shortlived"
+        self.cahandler.profile_ignore_unsupported = True
+        with self.assertLogs("test_a2c", level="WARNING") as lcm:
+            self.assertEqual("new_order", self.cahandler._order_new(acmeclient, "csr"))
+        self.assertEqual(["csr"], calls)
+        self.assertIn(
+            "WARNING:test_a2c:CAhandler._order_new() ACME profile 'shortlived' "
+            "ignored: installed acme library does not support the profile parameter",
+            lcm.output,
+        )
+
+    def test_198_order_new_profile_kept_when_library_supports_it(self):
+        """supported profile is still forwarded when ignore flag is on"""
+        acmeclient = Mock()
+        acmeclient.new_order = Mock(return_value="new_order")
+        self.cahandler.profile = "profile"
+        self.cahandler.profile_ignore_unsupported = True
+        self.assertEqual("new_order", self.cahandler._order_new(acmeclient, "csr"))
+        acmeclient.new_order.assert_called_once_with(csr_pem="csr", profile="profile")
+
+    @patch("acme2certifier.cahandlers.acme_ca_handler.load_config")
+    def test_199_config_load_profile_ignore_unsupported(self, mock_load_cfg):
+        """profile_ignore_unsupported loads from the CAhandler section"""
+        parser = configparser.ConfigParser()
+        parser["CAhandler"] = {
+            "acme_url": "http://acme.example",
+            "acme_keyfile": "key.json",
+            "profile_ignore_unsupported": "True",
+        }
+        mock_load_cfg.return_value = parser
+        self.cahandler._config_load()
+        self.assertTrue(self.cahandler.profile_ignore_unsupported)
+
+    @patch("acme2certifier.cahandlers.acme_ca_handler.load_config")
+    def test_200_config_load_profile_ignore_unsupported_invalid(self, mock_load_cfg):
+        """invalid profile_ignore_unsupported keeps the default off"""
+        parser = configparser.ConfigParser()
+        parser["CAhandler"] = {
+            "acme_url": "http://acme.example",
+            "acme_keyfile": "key.json",
+            "profile_ignore_unsupported": "maybe",
+        }
+        mock_load_cfg.return_value = parser
+        with self.assertLogs("test_a2c", level="WARNING") as lcm:
+            self.cahandler._config_load()
+        self.assertFalse(self.cahandler.profile_ignore_unsupported)
+        self.assertTrue(
+            any(
+                "Failed to parse profile_ignore_unsupported parameter" in line
+                for line in lcm.output
+            )
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

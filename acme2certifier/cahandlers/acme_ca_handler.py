@@ -151,6 +151,7 @@ class CAhandler(object):
         self.key_size = 2048
         self.path_dic = {"directory_path": "/directory", "acct_path": "/acme/acct/"}
         self.profile = None
+        self.profile_ignore_unsupported = False
         self.profiles = {}
         self.ssl_verify = True
         self.profile_mapping_field = "profile"
@@ -213,6 +214,15 @@ class CAhandler(object):
         self.profile = config_dic.get(
             "CAhandler", self.profile_mapping_field, fallback=None
         )
+        try:
+            self.profile_ignore_unsupported = config_dic.getboolean(
+                "CAhandler", "profile_ignore_unsupported", fallback=False
+            )
+        except Exception as err:
+            self.logger.warning(
+                "Failed to parse profile_ignore_unsupported parameter: %s", err
+            )
+            self.profile_ignore_unsupported = False
 
         self.logger.debug("CAhandler._config_eab_load() ended")
 
@@ -762,6 +772,18 @@ class CAhandler(object):
 
         if self.profile:
             if not _new_order_supports_profile(acmeclient.new_order):
+                if self.profile_ignore_unsupported:
+                    self.logger.warning(
+                        "CAhandler._order_new() ACME profile '%s' ignored: "
+                        "installed acme library does not support the profile "
+                        "parameter",
+                        self.profile,
+                    )
+                    order = acmeclient.new_order(csr_pem=csr_pem)
+                    self.logger.debug(
+                        "CAhandler._order_new() ended with: %s", bool(order)
+                    )
+                    return order
                 error = (
                     f"ACME profile '{self.profile}' is configured, but the "
                     "installed acme library does not support the profile parameter"
