@@ -625,6 +625,13 @@ class CAhandler(object):
             return False
 
         short = san.lower().strip()
+        # a sibling fqdn never lifts a blocked_domainlist match of the shortname itself
+        if self.blocked_domainlist and self._list_check(short, self.blocked_domainlist):
+            self.logger.debug(
+                "CAhandler._shortname_allowed_for_san() ended with False (blocked_domainlist)"
+            )
+            return False
+
         for sibling in san_list:
             if not _is_covering_fqdn_sibling(self.logger, sibling):
                 continue

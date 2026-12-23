@@ -2904,6 +2904,39 @@ class TestACMEHandler(unittest.TestCase):
             self.cahandler._string_wlbl_check("*.foo.bar.", white_list, black_list)
         )
 
+    @patch("acme2certifier.cahandlers.openssl_ca_handler.csr_cn_get")
+    @patch("acme2certifier.acme_srv.helpers.domain_utils.csr_san_get")
+    def test_188_csr_check_shortname_blocked_domainlist_rejects(
+        self, mock_san, mock_cn
+    ):
+        """CSR check fails for a blocked shortname even if its sibling FQDN is fine"""
+        self.cahandler.allowed_domainlist = []
+        self.cahandler.blocked_domainlist = ["^vpn$"]
+        self.cahandler.allow_shortname_from_fqdn = True
+        mock_cn.return_value = None
+        mock_san.return_value = ["DNS:vpn.intra.net", "DNS:vpn"]
+        self.assertEqual((False, "vpn.intra.net"), self.cahandler._csr_check("csr"))
+        # same result when the shortname already fails the handler allowed_domainlist
+        self.cahandler.allowed_domainlist = [r".*\.intra\.net$"]
+        self.assertEqual((False, "vpn.intra.net"), self.cahandler._csr_check("csr"))
+        # shortnames not matching the blocked_domainlist keep the sibling exception
+        mock_san.return_value = ["DNS:host.intra.net", "DNS:host"]
+        self.assertEqual((True, "host.intra.net"), self.cahandler._csr_check("csr"))
+
+    def test_189_shortname_allowed_rejects_blocked_domainlist(self):
+        """shortname helper refuses a blocked name and accepts an unblocked one"""
+        self.cahandler.allow_shortname_from_fqdn = True
+        self.cahandler.allowed_domainlist = [r".*\.intra\.net$"]
+        self.cahandler.blocked_domainlist = ["^vpn$"]
+        self.assertFalse(
+            self.cahandler._shortname_allowed_for_san("VPN", ["vpn", "vpn.intra.net"])
+        )
+        self.assertTrue(
+            self.cahandler._shortname_allowed_for_san(
+                "host", ["host", "host.intra.net"]
+            )
+        )
+
 
 if __name__ == "__main__":
 
