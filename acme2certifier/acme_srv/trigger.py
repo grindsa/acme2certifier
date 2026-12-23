@@ -232,7 +232,7 @@ class Trigger(object):
 
     def _certificate_record_add(
         self, cert_bundle: str, cert_name: str, cert_raw: str
-    ) -> None:
+    ) -> bool:
         """Persist certificate bundle for a processing order."""
         try:
             self.dbstore.certificate_add(
@@ -243,6 +243,8 @@ class Trigger(object):
                 f"{DB_ERROR_MSG}: failed to add certificate during trigger processing: %s",
                 err_,
             )
+            return False
+        return True
 
     def _order_status_valid_set(self, order_name: str) -> None:
         """Mark the matching order as valid after certificate store."""
@@ -256,13 +258,20 @@ class Trigger(object):
 
     def _matched_certificates_store(
         self, cert_name_list: List[Dict[str, str]], cert_bundle: str, cert_raw: str
-    ) -> None:
+    ) -> bool:
         """Store certificates and mark related orders valid."""
+        stored = True
         for cert in cert_name_list:
-            self._certificate_record_add(cert_bundle, cert["cert_name"], cert_raw)
+            if not self._certificate_record_add(
+                cert_bundle, cert["cert_name"], cert_raw
+            ):
+                # do not touch the order: in processing the ca can deliver again
+                stored = False
+                continue
             order_name = cert.get("order_name")
             if order_name:
                 self._order_status_valid_set(order_name)
+        return stored
 
     def _cert_store(
         self, cert_bundle: str, cert_raw: str, cert_pem: str
@@ -292,8 +301,10 @@ class Trigger(object):
             self.logger.debug("Trigger._cert_store() ended")
             return (400, "certificate_name lookup failed", None)
 
-        self._matched_certificates_store(cert_name_list, cert_bundle, cert_raw)
+        stored = self._matched_certificates_store(cert_name_list, cert_bundle, cert_raw)
         self.logger.debug("Trigger._cert_store() ended")
+        if not stored:
+            return (500, "certificate store failed", None)
         return (200, "OK", None)
 
     def _eab_cahandler_profile(

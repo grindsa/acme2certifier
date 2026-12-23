@@ -1558,8 +1558,23 @@ class Certificate(object):
                 expire_uts,
                 poll_identifier,
             )
-            if result:
-                self._update_order_status({"name": order_name, "status": "valid"})
+            if not result:
+                # the ca issued this certificate but the database does not hold it.
+                # That is a failed enrollment, so the order must not turn valid.
+                # The log is then the only place to find it for revocation at the ca
+                self.logger.critical(
+                    f"{DB_ERROR_MSG}: certificate %s of order %s got issued but could not be stored: %s",
+                    certificate_name,
+                    order_name,
+                    certificate_raw,
+                )
+                return (
+                    None,
+                    self._handle_enrollment_error(
+                        DB_ERROR_MSG, None, order_name, certificate_name
+                    ),
+                )
+            self._update_order_status({"name": order_name, "status": "valid"})
             if self.hooks:
                 try:
                     self.hooks.success_hook(
@@ -1589,9 +1604,10 @@ class Certificate(object):
             self.logger.critical(
                 f"{DB_ERROR_MSG}: failed to store certificate: %s", err_
             )
-            error = self.err_msg_dic.get(
-                "serverinternal", "Unknown error"
-            )  # Ensure error is set
+            # report it like any failed enrollment: a (result, error, detail) tuple
+            error = self._handle_enrollment_error(
+                DB_ERROR_MSG, None, order_name, certificate_name
+            )
 
         self.logger.debug("Certificate._store_certificate_and_update_order() ended")
         return (result, error)
@@ -2943,6 +2959,14 @@ class Certificate(object):
             result = self._store_certificate_in_database(
                 certificate_name, certificate, certificate_raw, issue_uts, expire_uts
             )
+            if not result:
+                # leave order and poll_identifier untouched so the next poll retries
+                self.logger.critical(
+                    f"{DB_ERROR_MSG}: polled certificate %s of order %s could not be stored",
+                    certificate_name,
+                    order_name,
+                )
+                return None
 
             # Update order status to valid
             try:

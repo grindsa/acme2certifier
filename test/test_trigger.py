@@ -425,12 +425,16 @@ class TestACMEHandler(unittest.TestCase):
         self.trigger.dbstore.certificate_add.side_effect = Exception(
             "exc_trigger_order_add"
         )
-        with self.assertLogs("test_a2c", level="INFO") as lcm:
-            self.trigger._payload_process("payload")
+        with patch.object(self.trigger, "_order_status_valid_set") as mock_valid:
+            with self.assertLogs("test_a2c", level="INFO") as lcm:
+                result = self.trigger._payload_process("payload")
         self.assertIn(
             "CRITICAL:test_a2c:Database error: failed to add certificate during trigger processing: exc_trigger_order_add",
             lcm.output,
         )
+        # no certificate in the database, so no valid order and no OK for the ca
+        self.assertEqual((500, "certificate store failed", None), result)
+        mock_valid.assert_not_called()
 
     @patch("acme2certifier.acme_srv.trigger.load_config")
     def test_023_config_load(self, mock_load_cfg):

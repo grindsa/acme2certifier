@@ -591,10 +591,14 @@ class TestCertificate(unittest.TestCase):
                     "cert", "raw", "poll", "cert_name", "order", "csr"
                 )
                 self.assertIsNone(result)
-                self.assertEqual(error, "serverinternal")
+                self.assertEqual(error, (None, "serverinternal", "enrollment failed"))
             self.assertIn(
                 "CRITICAL:test_a2c:Database error: failed to store certificate: DB error",
                 lcm.output,
+            )
+            # the failed enrollment has to end the order
+            self.mock_repository.order_update.assert_called_once_with(
+                {"name": "order", "status": "invalid"}
             )
 
     def test_030_check_identifier_match(self):
@@ -1434,7 +1438,7 @@ class TestCertificate(unittest.TestCase):
                     "cert", "raw", "poll", "cert_name", "order", "csr"
                 )
                 self.assertIsNone(result)
-                self.assertEqual(error, "serverinternal")
+                self.assertEqual(error, (None, "serverinternal", "enrollment failed"))
             self.assertIn(
                 "CRITICAL:test_a2c:Database error: failed to store certificate: Database store error",
                 log.output,
@@ -5313,6 +5317,73 @@ class TestCertificate(unittest.TestCase):
             identifier_dic, ["abc"]
         )
         self.assertEqual(result, [False])
+
+    def test_320_store_certificate_and_update_order_store_failed(self):
+        """An issued certificate that was not stored counts as a failed enrollment."""
+        self.cert.hooks = MagicMock()
+        with patch.object(
+            self.cert, "_store_certificate_in_database", return_value=None
+        ):
+            with self.assertLogs("test_a2c", level="CRITICAL") as lcm:
+                result, error = self.cert._store_certificate_and_update_order(
+                    "cert", "raw", "poll", "cert_name", "order", "csr"
+                )
+        self.assertIsNone(result)
+        self.assertEqual(error, (None, "serverinternal", "enrollment failed"))
+        self.assertIn(
+            "CRITICAL:test_a2c:Database error: certificate cert_name of order order got issued but could not be stored: raw",
+            lcm.output,
+        )
+        self.mock_repository.order_update.assert_called_once_with(
+            {"name": "order", "status": "invalid"}
+        )
+        self.mock_repository.certificate_add.assert_called_once_with(
+            {"error": "Database error", "name": "cert_name", "poll_identifier": None}
+        )
+        self.cert.hooks.success_hook.assert_not_called()
+
+    def test_321_process_enrollment_store_failed(self):
+        """Finalize reports an error if the issued certificate was not stored."""
+        self.cert.config.cert_operations_log = "json"
+        self.cert.certificate_logger = MagicMock()
+        self.mock_repository.certificate_add.return_value = None
+        with (
+            patch.object(self.cert, "_execute_pre_enrollment_hooks", return_value=None),
+            patch.object(
+                self.cert,
+                "_process_certificate_enrollment",
+                return_value=(None, "cert", "raw", None, False),
+            ),
+            patch.object(
+                self.cert, "_check_issued_certificate_sans", return_value=None
+            ),
+            patch.object(self.cert, "_execute_post_enrollment_hooks"),
+            self.assertLogs("test_a2c", level="CRITICAL"),
+        ):
+            result = self.cert._process_enrollment_and_store_certificate(
+                "cert_name", "csr", "order"
+            )
+        self.assertEqual(result, (None, "serverinternal", "enrollment failed"))
+        self.mock_repository.order_update.assert_called_once_with(
+            {"name": "order", "status": "invalid"}
+        )
+        self.cert.certificate_logger.log_certificate_issuance.assert_not_called()
+
+    def test_322_handle_successful_certificate_poll_store_failed(self):
+        """A polled certificate that was not stored does not change the order."""
+        with patch.object(
+            self.cert, "_store_certificate_in_database", return_value=None
+        ):
+            with self.assertLogs("test_a2c", level="CRITICAL") as lcm:
+                result = self.cert._handle_successful_certificate_poll(
+                    "cert_name", "cert", "raw", "order"
+                )
+        self.assertIsNone(result)
+        self.assertIn(
+            "CRITICAL:test_a2c:Database error: polled certificate cert_name of order order could not be stored",
+            lcm.output,
+        )
+        self.mock_repository.order_update.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -1039,6 +1039,25 @@ class TestDjangoHandler(unittest.TestCase):
                     self.dbstore.certificate_account_check(aname, "MIIDAQAkMA0G"),
                 )
 
+    def test_054_certificate_add_sqlite_immediate(self) -> None:
+        """test certificate_add uses immediate SQLite transactions"""
+        acct = self._seed_account("acctCertImm")
+        self._seed_order(acct, "ordCertImm")
+        with patch.object(
+            self.dbstore,
+            "_sqlite_immediate_write",
+            wraps=self.dbstore._sqlite_immediate_write,
+        ) as mock_write:
+            cid = self.dbstore.certificate_add(
+                {"name": "certImm", "order": "ordCertImm", "csr": "csr"}
+            )
+            cid2 = self.dbstore.certificate_add(
+                {"name": "certImm", "cert": "cert-pem", "cert_raw": "raw"}
+            )
+        self.assertIsInstance(cid, int)
+        self.assertEqual(cid, cid2)
+        self._assert_sqlite_immediate_writes(mock_write, 2)
+
 
 class TestDjangoHandlerInitializeReload(unittest.TestCase):
     """cover initialize monkey_patches import for Django < 4 via reload"""
