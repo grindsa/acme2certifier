@@ -48,3 +48,5 @@ To enroll a certificate that includes a **TNAuthList** certificate extension, us
 ```sh
 acme.sh --server http://<server-name> --issue -d <fqdn>         --tnauth <TN Authorization List> --spctoken <Service Provider Code Token>         --standalone -w /tmp --debug 2 --output-insecure --force --log acme.log
 ```
+
+`-d` is required by acme.sh because the client uses that name as the certificate home directory. The CSR must not include that DNS name unless it is also an order identifier (mixed order). This client currently overwrites the order to TNAuthList-only, so mixed orders are out of scope: the CSR is nameless and carries the TNAuthList extension.

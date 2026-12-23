@@ -3773,7 +3773,7 @@ class TestACMEHandler(unittest.TestCase):
         self.assertFalse(self.dbstore.certificates_search("csr", "CSR1"))
 
     def test_181_orders_cahandler_backfill(self):
-        """empty orders.cahandler is filled; stored names stay unchanged"""
+        """issued empty orders.cahandler is filled; pending and stored names stay"""
         data_dic = {
             "alg": "alg1",
             "jwk": '{"key11": "val11", "key12": "val12"}',
@@ -3781,29 +3781,44 @@ class TestACMEHandler(unittest.TestCase):
             "name": "name1",
         }
         self.dbstore.account_add(data_dic)
-        self.dbstore.order_add(
-            {
-                "name": "ordEmpty",
-                "identifiers": "identifiers",
-                "account": "name1",
-                "status": 1,
-                "expires": "25",
-            }
+        for order_name in ("ordPend", "ordCsr", "ordIssued", "ordKept"):
+            self.dbstore.order_add(
+                {
+                    "name": order_name,
+                    "identifiers": "identifiers",
+                    "account": "name1",
+                    "status": 1,
+                    "expires": "25",
+                }
+            )
+        self.dbstore.certificate_add(
+            {"name": "certCsr", "csr": "csr-pending", "order": "ordCsr"}
         )
-        self.dbstore.order_add(
-            {
-                "name": "ordKept",
-                "identifiers": "identifiers",
-                "account": "name1",
-                "status": 1,
-                "expires": "25",
-            }
+        self.dbstore.certificate_add(
+            {"name": "certIss", "csr": "csr-issued", "order": "ordIssued"}
+        )
+        self.dbstore.certificate_add(
+            {"name": "certIss", "cert": "cert-issued", "cert_raw": "raw-cert"}
+        )
+        self.dbstore.certificate_add(
+            {"name": "certKept", "csr": "csr-kept", "order": "ordKept"}
+        )
+        self.dbstore.certificate_add(
+            {"name": "certKept", "cert": "cert-kept", "cert_raw": "raw-kept"}
         )
         self.dbstore.order_update({"name": "ordKept", "cahandler": "openssl"})
         self.assertEqual(1, self.dbstore.orders_cahandler_backfill("old"))
         self.assertEqual(
+            {"cahandler": ""},
+            self.dbstore.order_lookup("name", "ordPend", ["cahandler"]),
+        )
+        self.assertEqual(
+            {"cahandler": ""},
+            self.dbstore.order_lookup("name", "ordCsr", ["cahandler"]),
+        )
+        self.assertEqual(
             {"cahandler": "old"},
-            self.dbstore.order_lookup("name", "ordEmpty", ["cahandler"]),
+            self.dbstore.order_lookup("name", "ordIssued", ["cahandler"]),
         )
         self.assertEqual(
             {"cahandler": "openssl"},

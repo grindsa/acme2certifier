@@ -795,13 +795,20 @@ class DBstore(object):
         self._sqlite_immediate_write(_update_order)
 
     def orders_cahandler_backfill(self, handler_name: str) -> int:
-        """Set cahandler on orders that have no stored handler name."""
+        """Pin issued pre-migration orders that have no stored handler name."""
         self.logger.debug("DBStore.orders_cahandler_backfill(%s)", handler_name)
 
         def _backfill() -> int:
-            return Order.objects.filter(
-                Q(cahandler__isnull=True) | Q(cahandler="")
-            ).update(cahandler=handler_name)
+            issued_ids = (
+                Certificate.objects.exclude(cert_raw__isnull=True)
+                .exclude(cert_raw="")
+                .values_list("order_id", flat=True)
+            )
+            return (
+                Order.objects.filter(Q(cahandler__isnull=True) | Q(cahandler=""))
+                .filter(id__in=issued_ids)
+                .update(cahandler=handler_name)
+            )
 
         updated = self._sqlite_immediate_write(_backfill)
         self.logger.debug("DBStore.orders_cahandler_backfill() ended with: %s", updated)

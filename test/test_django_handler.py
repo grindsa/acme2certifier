@@ -1002,13 +1002,36 @@ class TestDjangoHandler(unittest.TestCase):
         self.assertEqual({"opened": True, "closed": True}, result)
 
     def test_052_orders_cahandler_backfill(self) -> None:
-        """empty orders.cahandler is filled; stored names stay unchanged"""
+        """issued empty orders.cahandler is filled; pending and stored names stay"""
         acct = self._seed_account("acctBf")
-        self._seed_order(acct, "ordEmpty")
+        self._seed_order(acct, "ordPend")
+        self._seed_order(acct, "ordCsr")
+        self._seed_order(acct, "ordIssued")
         self._seed_order(acct, "ordKept")
+        self.dbstore.certificate_add(
+            {"name": "certCsr", "order": "ordCsr", "csr": "csr-pending"}
+        )
+        self.dbstore.certificate_add(
+            {
+                "name": "certIss",
+                "order": "ordIssued",
+                "csr": "csr-issued",
+                "cert_raw": "raw-cert",
+            }
+        )
+        self.dbstore.certificate_add(
+            {
+                "name": "certKept",
+                "order": "ordKept",
+                "csr": "csr-kept",
+                "cert_raw": "raw-kept",
+            }
+        )
         self.dbstore.order_update({"name": "ordKept", "cahandler": "openssl"})
         self.assertEqual(1, self.dbstore.orders_cahandler_backfill("old"))
-        self.assertEqual("old", Order.objects.get(name="ordEmpty").cahandler)
+        self.assertEqual("", Order.objects.get(name="ordPend").cahandler)
+        self.assertEqual("", Order.objects.get(name="ordCsr").cahandler)
+        self.assertEqual("old", Order.objects.get(name="ordIssued").cahandler)
         self.assertEqual("openssl", Order.objects.get(name="ordKept").cahandler)
         self.assertEqual(0, self.dbstore.orders_cahandler_backfill("old"))
 

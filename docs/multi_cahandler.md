@@ -19,7 +19,7 @@ Classical single-handler setups are unchanged: omit `multi_handler` or set it to
 | --- | --- | --- |
 | `multi_handler` | `[CAhandler]` | Enable registry mode (`true` / `false`) |
 | `default_handler` | `[CAhandler]` | Registry name used when nothing else matches |
-| `former_handler` | `[CAhandler]` | Registry name of the CA that issued certificates before `multi_handler` was enabled. Used to fill empty `orders.cahandler` values. Defaults to `default_handler`. |
+| `former_handler` | `[CAhandler]` | Registry name of the CA that issued certificates before `multi_handler` was enabled. Used to fill empty `orders.cahandler` values on orders that already have an issued certificate. Defaults to `default_handler`. |
 | `handler_module` | `[CAhandler:<name>]` | Handler class for each named entry |
 | `profile_cahandler` | `[Order]` | Map ACME profile → registry name |
 | `cahandler_name` | EAB kid profile | Per-account handler override (kid level) |
@@ -135,7 +135,7 @@ Static profiles from `[Order] profiles` disable sync (unchanged classical behavi
 
 Multi-handler mode persists the chosen registry name on `orders.cahandler` at first enroll. Existing databases are migrated automatically (WSGI schema update / Django migration `0005_order_cahandler`).
 
-On the first multi-handler start, orders whose `cahandler` value is empty are filled with `former_handler`. If that key is omitted, `default_handler` is used. Orders that already store a handler name are left unchanged. Revoke and poll then keep using that stored name.
+On multi-handler start, orders that already have an issued certificate and an empty `cahandler` value are filled with `former_handler`. If that key is omitted, `default_handler` is used. Pending orders stay empty so first enroll can still resolve the handler from profile, domain routing, or EAB. Orders that already store a handler name are left unchanged. Revoke and poll then keep using that stored name.
 
 ## Migration from single handler
 

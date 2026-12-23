@@ -2056,12 +2056,16 @@ class DBstore(object):
         self.logger.debug("DBStore.order_update() ended")
 
     def orders_cahandler_backfill(self, handler_name: str) -> int:
-        """Set cahandler on orders that have no stored handler name."""
+        """Pin issued pre-migration orders that have no stored handler name."""
         self.logger.debug("DBStore.orders_cahandler_backfill(%s)", handler_name)
         self._db_open()
         self.cursor.execute(
             """UPDATE orders SET cahandler = :handler
-               WHERE cahandler IS NULL OR cahandler = ''""",
+               WHERE (cahandler IS NULL OR cahandler = '')
+                 AND id IN (
+                     SELECT order_id FROM certificate
+                     WHERE cert_raw IS NOT NULL AND cert_raw != ''
+                 )""",
             {"handler": handler_name},
         )
         updated = self.cursor.rowcount

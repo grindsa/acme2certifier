@@ -11,7 +11,7 @@ This is a high-level summary of the most important changes. For a full list of c
 - EAB kid profiles can override `[Renewalinfo]` `renewal_force`, `renewalthreshold_pctg`, `renewal_window_duration`, and `retry_after_timeout` for certificates issued to that account. See [`docs/ari.md`](docs/ari.md).
 - `[Renewalinfo] renewal_force_file` forces ARI renewal when a certificate serial or CN/DNS SAN matches the file. A match overrides an EAB `renewal_force: false`. The file is reread when it changes. See [`docs/ari.md`](docs/ari.md).
 - ML-DSA (FIPS 204 / RFC 9964) account keys (`ML-DSA-44` / `ML-DSA-65` / `ML-DSA-87`, JWK `kty: AKP`) for newAccount and subsequent kid-signed requests when the stack provides them. Pip installs require `jwcrypto>=1.5.9` and `cryptography>=49` ([`pyproject.toml`](pyproject.toml)). Ubuntu 26.04 companion `.deb`s (cryptography 49 + openssl 26.4 + jwcrypto 1.5.9) live in [grindsa/sbom `deb-repo/DEBs/ub26.04/`](https://github.com/grindsa/sbom/tree/main/deb-repo/DEBs/ub26.04) and are installed into a2c container images; EL RPMs are not backported. If the crypto stack lacks AKP/ML-DSA, registration fails with `badPublicKey`. See [`docs/ml-dsa.md`](docs/ml-dsa.md).
-- Optional `[CAhandler] former_handler` in multi-handler mode. Empty `orders.cahandler` values from before multi-handler was enabled are filled with this name. If omitted, `default_handler` is used. Set it when `default_handler` is a different CA from the one that issued the existing certificates. See [`docs/multi_cahandler.md`](docs/multi_cahandler.md).
+- Optional `[CAhandler] former_handler` in multi-handler mode. Empty `orders.cahandler` values on orders that already have an issued certificate are filled with this name. If omitted, `default_handler` is used. Set it when `default_handler` is a different CA from the one that issued the existing certificates. See [`docs/multi_cahandler.md`](docs/multi_cahandler.md).
 
 **Bug Fixes and Improvements**:
 
@@ -28,6 +28,7 @@ This is a high-level summary of the most important changes. For a full list of c
 - XCA refuses enrollment when the requested template cannot be loaded.
 - MS-ICPR refuses named-pipe login when the CA selects SMB1.
 - mscepces polls a pending request only on the CES origin that returned it.
+- Multi-handler backfill of empty `orders.cahandler` now pins only orders that already have an issued certificate, so pending orders still resolve the handler at first enroll.
 
 ## Changes in 0.47.3
 
