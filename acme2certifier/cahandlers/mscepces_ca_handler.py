@@ -15,6 +15,7 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlparse
 from xml.etree import ElementTree as ET
 
 import requests
@@ -604,6 +605,23 @@ def _poll_identifier_decode(
         return (poll_identifier or None, None)
     request_id, reference = poll_identifier.split(POLL_ID_SEPARATOR, 1)
     return (request_id or None, reference or None)
+
+
+def _url_origin(logger: object, url: Optional[str]) -> Optional[Tuple[str, str, int]]:
+    """Return the (scheme, host, port) a request to *url* connects to, or None."""
+    logger.debug("_url_origin(%s)", url)
+    try:
+        # Look at the URL the way requests rewrites it before sending: the raw
+        # string can parse to a different host ("https://other\@ces/").
+        prepared = requests.PreparedRequest()
+        prepared.prepare_url(url, None)
+        parsed = urlparse(prepared.url)
+        port = parsed.port or {"http": 80, "https": 443}.get(parsed.scheme)
+    except Exception:
+        return None
+    if not (parsed.scheme and parsed.hostname and port):
+        return None
+    return (parsed.scheme, parsed.hostname, port)
 
 
 def _username_token_fields(
@@ -1330,6 +1348,16 @@ class CAhandler(KerberosAuthMixin):
         response_xml = self._soap_post(ces_url, ACTION_WSTEP_RST, body)
         return _parse_wstep_response(self.logger, response_xml)
 
+    def _poll_reference_allowed(self, reference: str, ces_url: Optional[str]) -> bool:
+        """True when *reference* has the scheme, host and port of the CES *ces_url*."""
+        self.logger.debug(
+            "CAhandler._poll_reference_allowed(%s, ces_url=%s)", reference, ces_url
+        )
+        # Every poll request authenticates with the CES credentials, so the CES
+        # reply must not be able to redirect polling to a different endpoint.
+        origin = _url_origin(self.logger, reference)
+        return origin is not None and origin == _url_origin(self.logger, ces_url)
+
     def _result_from_issued_wstep(
         self, result: Dict[str, Any]
     ) -> Tuple[Optional[str], Optional[str], Optional[str], Optional[str]]:
@@ -1376,7 +1404,19 @@ class CAhandler(KerberosAuthMixin):
             request_id = result.get("request_id")
             if not request_id:
                 return ("Pending response missing RequestID", None, None, None)
-            reference = result.get("reference") or ces_url or self.ces_url
+            if POLL_ID_SEPARATOR in str(request_id):
+                # the part after the separator would be read back as the poll URL
+                return ("Pending response with invalid RequestID", None, None, None)
+            ces_url = ces_url or self.ces_url
+            reference = result.get("reference")
+            if reference and not self._poll_reference_allowed(reference, ces_url):
+                self.logger.warning(
+                    "Ignoring pending Reference URI %s (ces_url=%s)",
+                    reference,
+                    ces_url,
+                )
+                reference = None
+            reference = reference or ces_url
             return (
                 None,
                 None,
@@ -1558,7 +1598,9 @@ class CAhandler(KerberosAuthMixin):
         try:
             with self._kerberos_runtime_environment():
                 result = self._wstep_poll(request_id, ces_url)
-            error, cert_bundle, cert_raw, new_poll_id = self._result_from_wstep(result)
+            error, cert_bundle, cert_raw, new_poll_id = self._result_from_wstep(
+                result, ces_url=ces_url
+            )
             if result.get("status") == "denied":
                 rejected = True
             if new_poll_id:

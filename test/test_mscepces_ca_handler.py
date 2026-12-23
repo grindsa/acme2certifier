@@ -1300,10 +1300,11 @@ class TestMscepcesCaHandler(unittest.TestCase):
                 "status": "pending",
                 "request_id": "9",
                 "reference": "https://ces/CES",
-            }
+            },
+            ces_url="https://ces/service.svc/CES",
         )
         self.assertIsNone(err)
-        self.assertTrue(poll.startswith("9@@"))
+        self.assertEqual("9@@https://ces/CES", poll)
         err, _, _, _ = self.cahandler._result_from_wstep(
             {"status": "denied", "disposition": "Nope"}
         )
@@ -1933,6 +1934,77 @@ class TestMscepcesCaHandler(unittest.TestCase):
         self.assertEqual("1@@https://ces.example/CES", poll_id)
         self.assertFalse(rejected)
         mock_eab.assert_called_once()
+
+    def test_101_pending_reference_same_origin(self):
+        """pending Reference URI is kept only on the origin of the CES asked"""
+        ces_url = "https://ces.example.com/CES"
+        for reference in (
+            "https://ces.example.com/other/CES",
+            "https://CES.example.com:443/other/CES",
+        ):
+            _, _, _, poll = self.cahandler._result_from_wstep(
+                {"status": "pending", "request_id": "9", "reference": reference},
+                ces_url=ces_url,
+            )
+            self.assertEqual(f"9@@{reference}", poll)
+        for reference in (
+            "https://attacker.example/collect",
+            "https://ces.example.com:8443/CES",
+            "http://ces.example.com/CES",
+            "https://ces.example.com@attacker.example/CES",
+            "https://attacker.example\\@ces.example.com/CES",
+            "https://attacker.example#@ces.example.com/CES",
+            "https://ces.example.com:bad/CES",
+            "//ces.example.com/CES",
+            "CES",
+        ):
+            with self.assertLogs("test_a2c", level="WARNING") as lcm:
+                err, _, _, poll = self.cahandler._result_from_wstep(
+                    {"status": "pending", "request_id": "9", "reference": reference},
+                    ces_url=ces_url,
+                )
+            self.assertIsNone(err)
+            self.assertEqual(f"9@@{ces_url}", poll)
+            self.assertIn("Ignoring pending Reference URI", lcm.output[0])
+        # without a CES URL to compare against, a reference is never trusted
+        with self.assertLogs("test_a2c", level="WARNING"):
+            _, _, _, poll = self.cahandler._result_from_wstep(
+                {"status": "pending", "request_id": "9", "reference": ces_url}
+            )
+        self.assertNotIn(ces_url, poll)
+        # the RequestID cannot be used to carry a poll URL either
+        err, _, _, poll = self.cahandler._result_from_wstep(
+            {"status": "pending", "request_id": "9@@https://attacker.example/x"},
+            ces_url=ces_url,
+        )
+        self.assertIn("invalid RequestID", err)
+        self.assertIsNone(poll)
+
+    @patch(
+        "acme2certifier.cahandlers.mscepces_ca_handler.CAhandler._kerberos_bind_gssapi_creds",
+        return_value=(None, None),
+    )
+    @patch(
+        "acme2certifier.cahandlers.mscepces_ca_handler.CAhandler._kerberos_prepare_gssapi_backend",
+        return_value=None,
+    )
+    def test_102_poll_reference_same_origin(self, _mock_prepare, _mock_bind):
+        """poll stays on the polled CES if its response points to another host"""
+        self._set_enroll_ready()
+        with patch.object(
+            self.cahandler,
+            "_wstep_poll",
+            return_value={
+                "status": "pending",
+                "request_id": "22",
+                "reference": "https://attacker.example/collect",
+            },
+        ):
+            with self.assertLogs("test_a2c", level="WARNING"):
+                _, _, _, poll_id, _ = self.cahandler.poll(
+                    "c", "1@@https://ces.example/CES", TEST_CSR_B64
+                )
+        self.assertEqual("22@@https://ces.example/CES", poll_id)
 
     def _set_enroll_ready(self):
         """Set minimal fields for enroll/poll gssapi/username paths."""
