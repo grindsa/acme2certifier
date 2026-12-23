@@ -12,7 +12,7 @@ import logging
 import warnings
 import inspect
 from html.parser import HTMLParser
-from typing import List, Tuple
+from typing import Any, List, Mapping, Tuple
 import requests
 
 __version__ = "2.1.1"
@@ -25,6 +25,30 @@ DEPRECATIONWARNING = (
     "This function is deprecated. Use the method on the Certsrv class instead"
 )
 CHANNEL_BINDINGS_TLS_SERVER_END_POINT = "tls-server-end-point"
+
+# headers whose whole value is a secret: the login itself (Basic user/password,
+# NTLM or SPNEGO messages) or the session cookie; never log what they contain
+CREDENTIAL_HEADERS = frozenset(
+    ("authorization", "proxy-authorization", "cookie", "set-cookie")
+)
+CHALLENGE_HEADERS = frozenset(("www-authenticate", "proxy-authenticate"))
+CHALLENGE_TOKEN_REGEX = re.compile(
+    r"\b(NTLM|Negotiate|Kerberos)\s+[A-Za-z0-9+/._~-]+=*", re.IGNORECASE
+)
+
+
+def _headers_for_log(headers: Mapping[str, Any]) -> str:
+    """Render HTTP headers as log lines with secrets masked."""
+    lines = []
+    for key, value in headers.items():
+        key_l = str(key).lower()
+        if key_l in CREDENTIAL_HEADERS:
+            value = "<redacted>"
+        elif key_l in CHALLENGE_HEADERS:
+            # the list of offered schemes stays readable, only the token goes
+            value = CHALLENGE_TOKEN_REGEX.sub(r"\1 <redacted>", str(value))
+        lines.append("{0}: {1}".format(key, value))
+    return "\n".join(lines)
 
 
 class _SelectOptionValueParser(HTMLParser):
@@ -257,9 +281,7 @@ class Certsrv(object):
             "Sent %s request to %s, with headers:\n%s\n\nand body:\n%s",
             response.request.method,
             response.request.url,
-            "\n".join(
-                ["{0}: {1}".format(k, v) for k, v in response.request.headers.items()]
-            ),
+            _headers_for_log(response.request.headers),
             response.request.body,
         )
 
@@ -271,7 +293,7 @@ class Certsrv(object):
         logger.debug(
             "Recieved response:\nHTTP %s\n%s\n\n%s",
             response.status_code,
-            "\n".join(["{0}: {1}".format(k, v) for k, v in response.headers.items()]),
+            _headers_for_log(response.headers),
             debug_content,
         )
 

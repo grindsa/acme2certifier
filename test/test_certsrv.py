@@ -801,6 +801,68 @@ class TestCertsrv(unittest.TestCase):
         """_gssapi_creds_for_spnego returns None when no credentials given"""
         self.assertIsNone(self.mod.Certsrv._gssapi_creds_for_spnego(None))
 
+    def test_058_headers_for_log_credentials(self):
+        """_headers_for_log masks the value of credential and cookie headers"""
+        headers = {
+            "User-agent": "ua",
+            "Authorization": "Basic dXNlcjpwYXNzd29yZA==",
+            "proxy-authorization": "Basic cHJveHk6c2VjcmV0",
+            "Cookie": "ASPSESSIONID=abc",
+            "Set-Cookie": "ASPSESSIONID=def; path=/",
+        }
+        self.assertEqual(
+            "User-agent: ua\n"
+            "Authorization: <redacted>\n"
+            "proxy-authorization: <redacted>\n"
+            "Cookie: <redacted>\n"
+            "Set-Cookie: <redacted>",
+            self.mod._headers_for_log(headers),
+        )
+
+    def test_059_headers_for_log_challenges(self):
+        """_headers_for_log leaves offered schemes readable and masks their tokens"""
+        self.assertEqual(
+            'WWW-Authenticate: Negotiate, NTLM, Basic realm="ca"',
+            self.mod._headers_for_log(
+                {"WWW-Authenticate": 'Negotiate, NTLM, Basic realm="ca"'}
+            ),
+        )
+        self.assertEqual(
+            "WWW-Authenticate: NTLM <redacted>\n"
+            "Proxy-Authenticate: Negotiate <redacted>",
+            self.mod._headers_for_log(
+                {
+                    "WWW-Authenticate": "NTLM TlRMTVNTUAACAAAA+/8=",
+                    "Proxy-Authenticate": "Negotiate YIIabc==",
+                }
+            ),
+        )
+
+    def test_060_handle_response_no_credentials_in_log(self):
+        """_handle_response keeps logins, tokens and cookies out of the debug log"""
+        response = MagicMock()
+        response.request.method = "GET"
+        response.request.url = "https://example"
+        response.request.headers = {
+            "Authorization": "Basic dXNlcjpwYXNzd29yZA==",
+            "Cookie": "ASPSESSIONID=abc",
+        }
+        response.request.body = None
+        response.content = b"hello"
+        response.status_code = 200
+        response.headers = {
+            "Content-Type": "text/html",
+            "WWW-Authenticate": "Negotiate YIIabc==",
+            "Set-Cookie": "ASPSESSIONID=def; path=/",
+        }
+        with self.assertLogs(self.mod.logger, level="DEBUG") as lcm:
+            self.mod.Certsrv._handle_response(response)
+        log = "\n".join(lcm.output)
+        self.assertIn("Authorization: <redacted>", log)
+        self.assertIn("Content-Type: text/html", log)
+        for secret in ("dXNlcjpwYXNzd29yZA==", "ASPSESSIONID", "YIIabc=="):
+            self.assertNotIn(secret, log)
+
 
 if __name__ == "__main__":
     unittest.main()
