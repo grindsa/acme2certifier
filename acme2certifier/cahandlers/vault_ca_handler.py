@@ -87,6 +87,7 @@ class CAhandler(object):
             proxy=self.proxy,
             timeout=self.request_timeout,
             payload=None,
+            verify=self.ca_bundle,
             retries=self.request_retries,
             retry_backoff=self.request_retry_backoff,
         )
@@ -118,6 +119,7 @@ class CAhandler(object):
             proxy=self.proxy,
             timeout=self.request_timeout,
             payload=data,
+            verify=self.ca_bundle,
             retries=self.request_retries,
             retry_backoff=self.request_retry_backoff,
         )

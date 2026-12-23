@@ -81,6 +81,7 @@ class TestCAhandler(unittest.TestCase):
         self.assertEqual(
             ("status_code", {"foo": "bar"}), self.cahandler._api_post("url", "data")
         )
+        self.assertTrue(mock_req.call_args.kwargs["verify"])
 
     @patch("requests.post")
     def test_008__api_post(self, mock_req):
@@ -133,6 +134,7 @@ class TestCAhandler(unittest.TestCase):
         self.assertEqual(
             ("status_code", {"foo": "bar"}), self.cahandler._api_get("url")
         )
+        self.assertTrue(mock_req.call_args.kwargs["verify"])
 
     @patch("requests.get")
     def test_012__api_get(self, mock_req):
@@ -174,6 +176,7 @@ class TestCAhandler(unittest.TestCase):
         self.assertEqual(
             ("status_code", {"foo": "bar"}), self.cahandler._api_put("url", "data")
         )
+        self.assertTrue(mock_req.call_args.kwargs["verify"])
 
     @patch("requests.put")
     def test_015__api_put(self, mock_req):
@@ -854,6 +857,28 @@ class TestCAhandler(unittest.TestCase):
         self.assertIsNone(cert_raw)
         self.assertIsNone(poll_identifier)
         self.assertFalse(mock_api_post.called)
+
+    @patch.object(requests, "get")
+    def test_040__api_get_forwards_ca_bundle_false(self, mock_req):
+        """_api_get() honors ca_bundle False the same way as _api_post()."""
+        mockresponse = Mock()
+        mockresponse.status_code = 200
+        mockresponse.json = lambda: {"data": {}}
+        mock_req.return_value = mockresponse
+        self.cahandler.ca_bundle = False
+        self.assertEqual((200, {"data": {}}), self.cahandler._api_get("url"))
+        self.assertFalse(mock_req.call_args.kwargs["verify"])
+
+    @patch.object(requests, "put")
+    def test_041__api_put_forwards_ca_bundle_false(self, mock_req):
+        """_api_put() honors ca_bundle False the same way as _api_post()."""
+        mockresponse = Mock()
+        mockresponse.status_code = 200
+        mockresponse.json = lambda: {"data": {}}
+        mock_req.return_value = mockresponse
+        self.cahandler.ca_bundle = False
+        self.assertEqual((200, {"data": {}}), self.cahandler._api_put("url", "data"))
+        self.assertFalse(mock_req.call_args.kwargs["verify"])
 
 
 if __name__ == "__main__":
