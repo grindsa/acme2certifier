@@ -235,6 +235,11 @@ class CAhandler(object):
             ]
         )
 
+        # requested names are those of the csr; openssl otherwise copies
+        # subjectAltName from the reference certificate (cmp_cert/cmp_oldcert)
+        if "-san_nodefault" not in cmd_list:
+            cmd_list.append("-san_nodefault")
+
         # set timeouts if not configured
         if "-msg_timeout" not in cmd_list:
             cmd_list.extend(["-msg_timeout", "5"])

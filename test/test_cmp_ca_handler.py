@@ -459,6 +459,7 @@ class TestACMEHandler(unittest.TestCase):
             "/tmp/capubs.pem",
             "-certout",
             "/tmp/cert.pem",
+            "-san_nodefault",
             "-msg_timeout",
             "5",
             "-total_timeout",
@@ -486,6 +487,7 @@ class TestACMEHandler(unittest.TestCase):
             "/tmp/capubs.pem",
             "-certout",
             "/tmp/cert.pem",
+            "-san_nodefault",
             "-msg_timeout",
             "5",
             "-total_timeout",
@@ -511,6 +513,7 @@ class TestACMEHandler(unittest.TestCase):
             "/tmp/capubs.pem",
             "-certout",
             "/tmp/cert.pem",
+            "-san_nodefault",
             "-total_timeout",
             "10",
         ]
@@ -534,6 +537,7 @@ class TestACMEHandler(unittest.TestCase):
             "/tmp/capubs.pem",
             "-certout",
             "/tmp/cert.pem",
+            "-san_nodefault",
             "-msg_timeout",
             "5",
         ]
@@ -558,6 +562,7 @@ class TestACMEHandler(unittest.TestCase):
             "/tmp/capubs.pem",
             "-certout",
             "/tmp/cert.pem",
+            "-san_nodefault",
             "-msg_timeout",
             "5",
         ]
@@ -582,6 +587,7 @@ class TestACMEHandler(unittest.TestCase):
             "/tmp/capubs.pem",
             "-certout",
             "/tmp/cert.pem",
+            "-san_nodefault",
             "-msg_timeout",
             "5",
         ]
@@ -607,6 +613,7 @@ class TestACMEHandler(unittest.TestCase):
             "/tmp/capubs.pem",
             "-certout",
             "/tmp/cert.pem",
+            "-san_nodefault",
             "-msg_timeout",
             "5",
             "-ref",
@@ -810,6 +817,7 @@ class TestACMEHandler(unittest.TestCase):
             "/tmp/capubs.pem",
             "-certout",
             "/tmp/cert.pem",
+            "-san_nodefault",
             "-msg_timeout",
             "5",
             "-total_timeout",
@@ -832,6 +840,32 @@ class TestACMEHandler(unittest.TestCase):
             cmd = self.cahandler._opensslcmd_build()
         self.assertNotIn("keypass_value", "\n".join(log_ctx.output))
         self.assertNotIn("keypass_value", " ".join(cmd))
+
+    def test_060_opensslcmd_build(self):
+        """test _openssl_cmd_build() san_nodefault from config is not added twice"""
+        self.cahandler.openssl_bin = "openssl_bin"
+        self.cahandler.tmp_dir = "/tmp"
+        self.cahandler.ca_pubs_file = "/tmp/capubs.pem"
+        self.cahandler.cert_file = "/tmp/cert.pem"
+        self.cahandler.config_dic = {"cert": "ra_cert.pem", "san_nodefault": True}
+        result = [
+            "openssl_bin",
+            "cmp",
+            "-cert",
+            "ra_cert.pem",
+            "-san_nodefault",
+            "-csr",
+            "/tmp/csr.pem",
+            "-extracertsout",
+            "/tmp/capubs.pem",
+            "-certout",
+            "/tmp/cert.pem",
+            "-msg_timeout",
+            "5",
+            "-total_timeout",
+            "10",
+        ]
+        self.assertEqual(result, self.cahandler._opensslcmd_build())
 
 
 if __name__ == "__main__":
