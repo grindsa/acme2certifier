@@ -52,6 +52,7 @@ class ExternalAccountBinding:
     # time reveals when the stored key is too short for the chosen algorithm,
     # a case the dummy key cannot imitate.
     MAX_BINDING_LENGTH = 8192
+    _CHECK_ENDED_WITH_LOG_MSG = "ExternalAccountBinding.check() ended with: %s"
 
     def __init__(self, logger, eab_handler, server_name=None):
         self.logger = logger
@@ -256,9 +257,7 @@ class ExternalAccountBinding:
                 payload["externalaccountbinding"], err_msg_dic
             )
             if size_reject is not None:
-                self.logger.debug(
-                    "ExternalAccountBinding.check() ended with: %s", size_reject[0]
-                )
+                self.logger.debug(self._CHECK_ENDED_WITH_LOG_MSG, size_reject[0])
                 return size_reject
             jwk_compare = self.compare_jwk(
                 protected, payload["externalaccountbinding"]["payload"]
@@ -271,9 +270,7 @@ class ExternalAccountBinding:
                     request_url=request_url,
                 )
                 if url_reject is not None:
-                    self.logger.debug(
-                        "ExternalAccountBinding.check() ended with: %s", url_reject[0]
-                    )
+                    self.logger.debug(self._CHECK_ENDED_WITH_LOG_MSG, url_reject[0])
                     return url_reject
                 return self.verify(payload, err_msg_dic)
 
@@ -291,7 +288,7 @@ class ExternalAccountBinding:
             message = err_msg_dic["externalaccountrequired"]
             detail = "External account binding required"
             self.logger.warning("EAB required: externalAccountBinding missing or empty")
-        self.logger.debug("ExternalAccountBinding.check() ended with: %s", code)
+        self.logger.debug(self._CHECK_ENDED_WITH_LOG_MSG, code)
         return (code, message, detail)
 
 

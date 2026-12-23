@@ -260,6 +260,7 @@ class TestEmailHandler(unittest.TestCase):
         self.assertIsInstance(starttls_kwargs.get("context"), ssl.SSLContext)
         self.assertEqual(starttls_kwargs["context"].verify_mode, ssl.CERT_REQUIRED)
         self.assertTrue(starttls_kwargs["context"].check_hostname)
+        mock_server.ehlo.assert_called()
         mock_server.login.assert_called_once_with("test@test.com", "testpass")
         mock_server.send_message.assert_called_once()
         mock_server.quit.assert_called_once()

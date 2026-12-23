@@ -84,19 +84,22 @@ class DCERPCSessionError(rpcrt.DCERPCException):
 class ByteArray(NDRUniConformantArray):
     """conformant byte array"""
 
-    # pylint: disable=c0103
-    def pack(self, fieldName: str, fieldTypeOrClass: Any, soFar: int = 0) -> bytes:
+    def pack(
+        self, field_name: str, field_type_or_class: Any, so_far: int = 0
+    ) -> bytes:
         """pack a bytes value as a whole
 
         NDRArray.pack() builds its result by appending every item to an
         immutable bytes object, so its cost grows with the square of the
         array length, and the array may be a CSR of any size. Single bytes
         are neither converted nor aligned and can be handed over as they are."""
-        data = self.fields[fieldName]
+        data = self.fields[field_name]
         if isinstance(data, (bytes, bytearray)):
             self.setArraySize(len(data))
             return bytes(data)
-        return NDRUniConformantArray.pack(self, fieldName, fieldTypeOrClass, soFar)
+        return NDRUniConformantArray.pack(
+            self, field_name, field_type_or_class, so_far
+        )
 
 
 class PBYTE(NDRPOINTER):

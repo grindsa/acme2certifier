@@ -469,6 +469,32 @@ def csr_tnauthlist_extension_get(logger: logging.Logger, csr: str) -> Optional[s
     return value
 
 
+def _ca_basic_constraints_flags(value: x509.BasicConstraints) -> List[str]:
+    """CA flag requested by a basicConstraints extension."""
+    if value.ca:
+        return ["basicConstraints:CA"]
+    return []
+
+
+def _ca_key_usage_flags(value: x509.KeyUsage) -> List[str]:
+    """CA-related flags requested by a keyUsage extension."""
+    flags: List[str] = []
+    if value.key_cert_sign:
+        flags.append("keyUsage:keyCertSign")
+    if value.crl_sign:
+        flags.append("keyUsage:cRLSign")
+    return flags
+
+
+def _ca_extended_key_usage_flags(value: x509.ExtendedKeyUsage) -> List[str]:
+    """OCSP/any EKU flags requested by an extendedKeyUsage extension."""
+    return [
+        f"extendedKeyUsage:{_CA_EXTENDED_KEY_USAGES[usage]}"
+        for usage in value
+        if usage in _CA_EXTENDED_KEY_USAGES
+    ]
+
+
 def csr_ca_extensions_get(logger: logging.Logger, csr: str) -> List[str]:
     """CSR extensions that request CA or OCSP responder signing authority.
 
@@ -483,19 +509,11 @@ def csr_ca_extensions_get(logger: logging.Logger, csr: str) -> List[str]:
     for extension in csr_load(logger, csr).extensions:
         value = extension.value
         if isinstance(value, x509.BasicConstraints):
-            if value.ca:
-                ca_extensions.append("basicConstraints:CA")
+            ca_extensions.extend(_ca_basic_constraints_flags(value))
         elif isinstance(value, x509.KeyUsage):
-            if value.key_cert_sign:
-                ca_extensions.append("keyUsage:keyCertSign")
-            if value.crl_sign:
-                ca_extensions.append("keyUsage:cRLSign")
+            ca_extensions.extend(_ca_key_usage_flags(value))
         elif isinstance(value, x509.ExtendedKeyUsage):
-            for usage in value:
-                if usage in _CA_EXTENDED_KEY_USAGES:
-                    ca_extensions.append(
-                        f"extendedKeyUsage:{_CA_EXTENDED_KEY_USAGES[usage]}"
-                    )
+            ca_extensions.extend(_ca_extended_key_usage_flags(value))
 
     logger.debug("Helper.csr_ca_extensions_get() ended with: %s", ca_extensions)
     return ca_extensions

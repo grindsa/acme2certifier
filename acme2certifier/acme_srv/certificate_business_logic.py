@@ -13,6 +13,8 @@ from acme2certifier.acme_srv.helper import (
 )
 from acme2certifier.acme_srv.helpers.csr import csr_load
 
+INVALID_CSR_DETAIL = "Invalid CSR"
+
 # Import will be added when needed to avoid circular imports
 # from acme2certifier.acme_srv.certificate import CertificateConfig
 
@@ -70,7 +72,7 @@ class CertificateBusinessLogic:
             # Basic CSR validation
             if not csr:
                 code = 400
-                error = self.err_msg_dic.get("badcsr", "Invalid CSR")
+                error = self.err_msg_dic.get("badcsr", INVALID_CSR_DETAIL)
                 detail = "CSR is empty"
 
             else:
@@ -78,7 +80,7 @@ class CertificateBusinessLogic:
                 csr_obj = csr_load(self.logger, csr)
                 if not csr_obj:
                     code = 400
-                    error = self.err_msg_dic.get("badcsr", "Invalid CSR")
+                    error = self.err_msg_dic.get("badcsr", INVALID_CSR_DETAIL)
                     detail = "CSR format is invalid"
                 elif not csr_obj.is_signature_valid:
                     # proof of possession: the CSR must be signed by the key it carries
@@ -86,7 +88,7 @@ class CertificateBusinessLogic:
                         "CSR validation failed: self-signature does not verify"
                     )
                     code = 400
-                    error = self.err_msg_dic.get("badcsr", "Invalid CSR")
+                    error = self.err_msg_dic.get("badcsr", INVALID_CSR_DETAIL)
                     detail = "CSR signature is invalid"
         except Exception as err:
             self.logger.error(f"CSR validation error: {err}")

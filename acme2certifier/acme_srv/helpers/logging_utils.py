@@ -10,11 +10,13 @@ from typing import Any, Dict, Optional, Union
 import datetime
 from .config import load_config
 
+_LOG_MODIFIED = "- modified -"
+
 
 def _logger_nonce_modify(data_dic: Dict[str, str]) -> Dict[str, str]:
     """remove nonce from log entry"""
     if "header" in data_dic and "Replay-Nonce" in data_dic["header"]:
-        data_dic["header"]["Replay-Nonce"] = "- modified -"
+        data_dic["header"]["Replay-Nonce"] = _LOG_MODIFIED
     return data_dic
 
 
@@ -49,7 +51,7 @@ def _log_cert_content_enabled() -> bool:
 def _logger_token_modify(data_dic: Dict[str, str]) -> Dict[str, str]:
     """remove token from challenge"""
     if "token" in data_dic["data"]:
-        data_dic["data"]["token"] = "- modified -"
+        data_dic["data"]["token"] = _LOG_MODIFIED
     return data_dic
 
 
@@ -59,7 +61,7 @@ def _logger_challenges_modify(data_dic: Dict[str, str]) -> Dict[str, str]:
         for challenge in data_dic["data"]["challenges"]:
             if "token" in challenge:
                 challenge.update(
-                    (k, "- modified - ") for k, v in challenge.items() if k == "token"
+                    (k, f"{_LOG_MODIFIED} ") for k, v in challenge.items() if k == "token"
                 )
     return data_dic
 
@@ -74,7 +76,7 @@ def logger_keyauthorization_modify(
     """
     if isinstance(data_dic, dict) and "keyauthorization" in data_dic:
         data_dic = dict(data_dic)
-        data_dic["keyauthorization"] = "- modified -"
+        data_dic["keyauthorization"] = _LOG_MODIFIED
     return data_dic
 
 

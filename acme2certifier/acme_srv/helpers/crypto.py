@@ -194,6 +194,9 @@ def _verify_jws_with_key(
         return False, str(err)
 
 
+SIGNATURE_CHECK_ENDED_LOG = "Helper.signature_check() ended with: %s, %s"
+
+
 def signature_check(
     logger: logging.Logger, message: str, pub_key: Any, json_: bool = False
 ) -> Tuple[bool, Optional[str]]:
@@ -203,7 +206,7 @@ def signature_check(
     if not pub_key:
         logger.error("No pubkey specified.")
         result, error = False, "No key specified."
-        logger.debug("Helper.signature_check() ended with: %s, %s", result, error)
+        logger.debug(SIGNATURE_CHECK_ENDED_LOG, result, error)
         return (result, error)
 
     # Reject unsupported AKP before jwcrypto raises Unknown type "AKP".
@@ -218,11 +221,11 @@ def signature_check(
     if not jwkey:
         logger.error("No jwkey extracted")
         result = False
-        logger.debug("Helper.signature_check() ended with: %s, %s", result, error)
+        logger.debug(SIGNATURE_CHECK_ENDED_LOG, result, error)
         return (result, error)
 
     result, error = _verify_jws_with_key(logger, message, jwkey)
-    logger.debug("Helper.signature_check() ended with: %s, %s", result, error)
+    logger.debug(SIGNATURE_CHECK_ENDED_LOG, result, error)
     return (result, error)
 
 

@@ -33,7 +33,7 @@ CREDENTIAL_HEADERS = frozenset(
 )
 CHALLENGE_HEADERS = frozenset(("www-authenticate", "proxy-authenticate"))
 CHALLENGE_TOKEN_REGEX = re.compile(
-    r"\b(NTLM|Negotiate|Kerberos)\s+[A-Za-z0-9+/._~-]+=*", re.IGNORECASE
+    r"\b(NTLM|Negotiate|Kerberos)\s+[A-Z0-9+/._~-]+=*", re.IGNORECASE
 )
 
 

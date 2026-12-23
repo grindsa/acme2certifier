@@ -264,86 +264,69 @@ class CAhandler(object):
     ) -> Tuple[int, str, str]:
         self.logger.debug("CAhandler._certificate_revoke()")
 
-        code = None
-        message = None
-        detail = None
-
         # get error message
         err_dic = error_dic_get(self.logger)
 
         # get certificate information via rest by search for ca+ serial
         cert_dic = self._cert_get_properties(serial, ca_dic["href"])
-        if "certificates" in cert_dic:
-            if (
-                len(cert_dic["certificates"]) > 0
-                and "href" in cert_dic["certificates"][0]
-            ):
-                href = cert_dic["certificates"][0]["href"]
-                _err, held_dic = self._api_get_json(href)
-                held = None
-                if isinstance(held_dic, dict):
-                    held = (
-                        held_dic.get("certificate")
-                        or held_dic.get("pem")
-                        or held_dic.get("cert")
-                    )
-                if not cert_raw_equal(self.logger, cert, held):
-                    self.logger.error("Certificate was not issued by this CA")
-                    return (
-                        400,
-                        err_dic["serverinternal"],
-                        "Certificate was not issued by this CA",
-                    )
-                status_url = href + "/status"
-                if not self._api_url_allowed(status_url):
-                    # api credentials ride on the session - do not post outside api_host
-                    self.logger.warning(
-                        "Rejecting CA-provided URL %s (api_host=%s)",
-                        status_url,
-                        self.api_host,
-                    )
-                    return (
-                        500,
-                        err_dic["serverinternal"],
-                        "CA-provided URL host does not match configured api_host",
-                    )
-                # revoke the cert
-                data = {
-                    "newStatus": "revoked",
-                    "crlReason": rev_reason,
-                    "invalidityDate": rev_date,
-                }
-                cert_dic = self._api_post(status_url, data)
-                if not isinstance(cert_dic, dict):
-                    self.logger.error(
-                        "CA revocation returned an unexpected response"
-                    )
-                    return (
-                        500,
-                        err_dic["serverinternal"],
-                        "CA revocation failed",
-                    )
-                if "status" in cert_dic:
-                    code = 400
-                    message = err_dic["alreadyrevoked"]
-                    if "message" in cert_dic:
-                        detail = cert_dic["message"]
-                    else:
-                        detail = "no details"
-                else:
-                    code = 200
-                    message = None
-                    detail = None
-            else:
-                code = 404
-                message = err_dic["serverinternal"]
-                detail = "Cert path could not be found"
-        else:
-            code = 404
-            message = err_dic["serverinternal"]
-            detail = "Cert could not be found"
+        if "certificates" not in cert_dic:
+            return (404, err_dic["serverinternal"], "Cert could not be found")
+        if (
+            len(cert_dic["certificates"]) == 0
+            or "href" not in cert_dic["certificates"][0]
+        ):
+            return (404, err_dic["serverinternal"], "Cert path could not be found")
 
-        return (code, message, detail)
+        href = cert_dic["certificates"][0]["href"]
+        _err, held_dic = self._api_get_json(href)
+        held = None
+        if isinstance(held_dic, dict):
+            held = (
+                held_dic.get("certificate")
+                or held_dic.get("pem")
+                or held_dic.get("cert")
+            )
+        if not cert_raw_equal(self.logger, cert, held):
+            self.logger.error("Certificate was not issued by this CA")
+            return (
+                400,
+                err_dic["serverinternal"],
+                "Certificate was not issued by this CA",
+            )
+
+        status_url = href + "/status"
+        if not self._api_url_allowed(status_url):
+            # api credentials ride on the session - do not post outside api_host
+            self.logger.warning(
+                "Rejecting CA-provided URL %s (api_host=%s)",
+                status_url,
+                self.api_host,
+            )
+            return (
+                500,
+                err_dic["serverinternal"],
+                "CA-provided URL host does not match configured api_host",
+            )
+
+        # revoke the cert
+        data = {
+            "newStatus": "revoked",
+            "crlReason": rev_reason,
+            "invalidityDate": rev_date,
+        }
+        cert_dic = self._api_post(status_url, data)
+        if not isinstance(cert_dic, dict):
+            self.logger.error("CA revocation returned an unexpected response")
+            return (
+                500,
+                err_dic["serverinternal"],
+                "CA revocation failed",
+            )
+        if "status" in cert_dic:
+            if "message" in cert_dic:
+                return (400, err_dic["alreadyrevoked"], cert_dic["message"])
+            return (400, err_dic["alreadyrevoked"], "no details")
+        return (200, None, None)
 
     def _config_user_load(self, config_dic: Any):
         """load username"""

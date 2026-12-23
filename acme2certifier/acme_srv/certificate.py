@@ -86,6 +86,8 @@ from acme2certifier.acme_srv.helpers.otel import (
     tag_current_span,
 )
 
+CERT_CHAIN_REWRITE_FAILED_LOG = "Certificate chain rewrite failed: %s"
+
 
 # CertificateLogger moved from certificate_logger.py
 class CertificateLogger:
@@ -1149,6 +1151,104 @@ class Certificate(object):
         )
         return result
 
+    def _csr_binding_rejected(
+        self,
+        csr: str,
+        identifiers: List[Dict[str, str]],
+        tnauthlist_identifier_in: bool,
+    ) -> bool:
+        """True when the CSR carries names or content the order does not authorize."""
+        self.logger.debug("Certificate._csr_binding_rejected()")
+
+        # Reject SAN GeneralNames that binding never sees (URI, otherName, …).
+        unbound_san_types = csr_unbound_san_types(self.logger, csr)
+        result = False
+        if unbound_san_types:
+            self.logger.warning(
+                "CSR contains SAN types not covered by ACME binding: %s",
+                unbound_san_types,
+            )
+            result = True
+        elif self._csr_subject_cn_unbound(csr):
+            result = True
+        elif self._csr_extensions_unreadable(csr):
+            result = True
+        elif self._csr_subject_email_unbound(csr, identifiers):
+            result = True
+        elif self._csr_content_unbound(
+            csr, bool(self.config.tnauthlist_support and tnauthlist_identifier_in)
+        ):
+            result = True
+        elif self._csr_ca_extensions_requested(csr):
+            result = True
+
+        self.logger.debug("Certificate._csr_binding_rejected() ended with %s", result)
+        return result
+
+    def _validate_tnauthlist_identifiers_from_csr(
+        self,
+        identifier_dic: Dict[str, str],
+        identifiers: List[Dict[str, str]],
+        csr: str,
+    ) -> List[bool]:
+        """Compare a TNAuthList order with the CSR TNAuthList extension and names."""
+        self.logger.debug("Certificate._validate_tnauthlist_identifiers_from_csr()")
+        try:
+            tnauth_value = csr_tnauthlist_extension_get(self.logger, csr)
+            tnauthlist = [tnauth_value] if tnauth_value else []
+            identifier_status = self._validate_identifiers_against_tnauthlist(
+                identifier_dic, tnauthlist
+            )
+            identifier_status.extend(
+                self._validate_csr_name_binding(
+                    self._name_identifiers(identifiers), csr
+                )
+            )
+        except Exception as err_:
+            identifier_status = []
+            self.logger.warning(
+                "Error while parsing CSR for TNAuthList identifier check: %s", err_
+            )
+        self.logger.debug(
+            "Certificate._validate_tnauthlist_identifiers_from_csr() ended with %s",
+            identifier_status,
+        )
+        return identifier_status
+
+    def _validate_san_identifiers_from_csr(
+        self, identifiers: List[Dict[str, str]], csr: str
+    ) -> List[bool]:
+        """Compare order identifiers with CSR SAN and subject names."""
+        self.logger.debug("Certificate._validate_san_identifiers_from_csr()")
+        try:
+            if self.config.csr_binding_strict:
+                bound_names = csr_bound_names_get(
+                    self.logger,
+                    csr,
+                    email_identifier_rewrite=self.config.email_identifier_rewrite,
+                )
+                identifier_status = self._validate_identifiers_against_sans(
+                    identifiers, [], bound_names=bound_names
+                )
+            else:
+                san_list = csr_san_get(self.logger, csr)
+                identifier_status = self._validate_identifiers_against_sans(
+                    identifiers, san_list
+                )
+                # subset is fine, yet the subject CN has to be proven like a SAN
+                identifier_status.append(self._csr_names_in_order(identifiers, csr))
+        except Exception as err_:
+            identifier_status = []
+            self.logger.warning(
+                "Error while checking identifiers against SAN: %s",
+                err_,
+            )
+        self.logger.debug(
+            "Certificate._validate_san_identifiers_from_csr() ended with %s",
+            identifier_status,
+        )
+        return identifier_status
+
     def _load_and_validate_identifiers(
         self, identifier_dic: Dict[str, str], csr: str
     ) -> List[str]:
@@ -1162,69 +1262,16 @@ class Certificate(object):
         # do we need to check for tnauth
         tnauthlist_identifer_in = self._check_for_tnauth_identifiers(identifiers)
 
-        # Reject SAN GeneralNames that binding never sees (URI, otherName, …).
-        unbound_san_types = csr_unbound_san_types(self.logger, csr)
-        if unbound_san_types:
-            self.logger.warning(
-                "CSR contains SAN types not covered by ACME binding: %s",
-                unbound_san_types,
-            )
-            identifier_status = [False]
-        elif self._csr_subject_cn_unbound(csr):
-            identifier_status = [False]
-        elif self._csr_extensions_unreadable(csr):
-            identifier_status = [False]
-        elif self._csr_subject_email_unbound(csr, identifiers):
-            identifier_status = [False]
-        elif self._csr_content_unbound(
-            csr, bool(self.config.tnauthlist_support and tnauthlist_identifer_in)
-        ):
-            identifier_status = [False]
-        elif self._csr_ca_extensions_requested(csr):
+        if self._csr_binding_rejected(csr, identifiers, tnauthlist_identifer_in):
             identifier_status = [False]
         elif self.config.tnauthlist_support and tnauthlist_identifer_in:
-            try:
-                tnauth_value = csr_tnauthlist_extension_get(self.logger, csr)
-                tnauthlist = [tnauth_value] if tnauth_value else []
-                identifier_status = self._validate_identifiers_against_tnauthlist(
-                    identifier_dic, tnauthlist
-                )
-                identifier_status.extend(
-                    self._validate_csr_name_binding(
-                        self._name_identifiers(identifiers), csr
-                    )
-                )
-            except Exception as err_:
-                identifier_status = []
-                self.logger.warning(
-                    "Error while parsing CSR for TNAuthList identifier check: %s", err_
-                )
+            identifier_status = self._validate_tnauthlist_identifiers_from_csr(
+                identifier_dic, identifiers, csr
+            )
         else:
-            try:
-                if self.config.csr_binding_strict:
-                    bound_names = csr_bound_names_get(
-                        self.logger,
-                        csr,
-                        email_identifier_rewrite=self.config.email_identifier_rewrite,
-                    )
-                    identifier_status = self._validate_identifiers_against_sans(
-                        identifiers, [], bound_names=bound_names
-                    )
-                else:
-                    san_list = csr_san_get(self.logger, csr)
-                    identifier_status = self._validate_identifiers_against_sans(
-                        identifiers, san_list
-                    )
-                    # subset is fine, yet the subject CN has to be proven like a SAN
-                    identifier_status.append(
-                        self._csr_names_in_order(identifiers, csr)
-                    )
-            except Exception as err_:
-                identifier_status = []
-                self.logger.warning(
-                    "Error while checking identifiers against SAN: %s",
-                    err_,
-                )
+            identifier_status = self._validate_san_identifiers_from_csr(
+                identifiers, csr
+            )
 
         self.logger.debug(
             "Certificate._load_and_validate_identifiers() ended with %s",
@@ -1488,17 +1535,13 @@ class Certificate(object):
                 try:
                     profile = self._eab_cahandler_profile(csr)
                 except EabProfileLookupError as err:
-                    self.logger.error(
-                        "Certificate chain rewrite failed: %s", err
-                    )
+                    self.logger.error(CERT_CHAIN_REWRITE_FAILED_LOG, err)
                     return "EAB profile lookup failed", None, None
                 overlay_error, factory = handler_factory.eab_chain_overlay(
                     self.logger, profile
                 )
                 if overlay_error:
-                    self.logger.error(
-                        "Certificate chain rewrite failed: %s", overlay_error
-                    )
+                    self.logger.error(CERT_CHAIN_REWRITE_FAILED_LOG, overlay_error)
                     self.logger.debug(
                         "Certificate._cert_bundle_rewrite() ended with error"
                     )
@@ -1507,7 +1550,7 @@ class Certificate(object):
                 self.logger, certificate
             )
             if rewrite_error:
-                self.logger.error("Certificate chain rewrite failed: %s", rewrite_error)
+                self.logger.error(CERT_CHAIN_REWRITE_FAILED_LOG, rewrite_error)
                 self.logger.debug("Certificate._cert_bundle_rewrite() ended with error")
                 return rewrite_error, None, None
 

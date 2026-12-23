@@ -638,6 +638,14 @@ class CAhandler(KerberosAuthMixin):
         if self.krb5_config:
             self.logger.info("Load krb5config from %s", self.krb5_config)
 
+    def _enrollment_prerequisites_met(self) -> bool:
+        """Return True when host/url, credentials, and template are present."""
+        return bool(
+            (self.host or self.url)
+            and self._credentials_are_configured()
+            and self.template
+        )
+
     def _enroll(self, csr: str) -> Tuple[str, str, str]:
         """enroll certificate"""
         self.logger.debug("CAhandler._enroll()")
@@ -710,11 +718,7 @@ class CAhandler(KerberosAuthMixin):
 
         self._parameter_overwrite(csr)
 
-        if not (
-            (self.host or self.url)
-            and self._credentials_are_configured()
-            and self.template
-        ):
+        if not self._enrollment_prerequisites_met():
             self.logger.error("%s", CONFIGURATION_ERROR_DETAIL)
             error = CONFIGURATION_ERROR_DETAIL
             self.logger.debug("Certificate.enroll() ended")
@@ -731,38 +735,43 @@ class CAhandler(KerberosAuthMixin):
         )
         if error:
             self.logger.error("EAB profile check failed: %s", error)
-        else:
-            self._eab_kerberos_profile_apply(kerberos_before)
-            # Re-check after profile: kid profiles may override url.
-            https_error = self._enrollment_url_https_check()
-            if https_error:
-                error = https_error
-            else:
-                error = self._allowed_templates_check()
-                if error:
-                    self.logger.error("Template allowlist check failed: %s", error)
-                else:
-                    kerberos_error = self._kerberos_prepare_gssapi_backend()
-                    if kerberos_error:
-                        self.logger.error(
-                            "Kerberos backend setup failed: %s", kerberos_error
-                        )
-                        self._kerberos_cleanup_temporary_ccache()
-                        return (kerberos_error, None, None, None)
+            self._kerberos_cleanup_temporary_ccache()
+            self.logger.debug("Certificate.enroll() ended")
+            return (error, cert_bundle, cert_raw, None)
 
-                    gssapi_creds, gssapi_creds_error = (
-                        self._kerberos_gssapi_creds_from_cache()
-                    )
-                    if gssapi_creds_error:
-                        self.logger.error(
-                            "Kerberos credential load failed: %s", gssapi_creds_error
-                        )
-                        self._kerberos_cleanup_temporary_ccache()
-                        return (gssapi_creds_error, None, None, None)
-                    self._gssapi_creds = gssapi_creds
-                    # explicit GSSAPI creds for the TGT; KRB5_CONFIG scoped for TGS/SPNEGO
-                    with self._kerberos_runtime_environment():
-                        error, cert_bundle, cert_raw = self._enroll(csr)
+        self._eab_kerberos_profile_apply(kerberos_before)
+        # Re-check after profile: kid profiles may override url.
+        https_error = self._enrollment_url_https_check()
+        if https_error:
+            self._kerberos_cleanup_temporary_ccache()
+            self.logger.debug("Certificate.enroll() ended")
+            return (https_error, cert_bundle, cert_raw, None)
+
+        error = self._allowed_templates_check()
+        if error:
+            self.logger.error("Template allowlist check failed: %s", error)
+            self._kerberos_cleanup_temporary_ccache()
+            self.logger.debug("Certificate.enroll() ended")
+            return (error, cert_bundle, cert_raw, None)
+
+        kerberos_error = self._kerberos_prepare_gssapi_backend()
+        if kerberos_error:
+            self.logger.error("Kerberos backend setup failed: %s", kerberos_error)
+            self._kerberos_cleanup_temporary_ccache()
+            return (kerberos_error, None, None, None)
+
+        gssapi_creds, gssapi_creds_error = self._kerberos_gssapi_creds_from_cache()
+        if gssapi_creds_error:
+            self.logger.error(
+                "Kerberos credential load failed: %s", gssapi_creds_error
+            )
+            self._kerberos_cleanup_temporary_ccache()
+            return (gssapi_creds_error, None, None, None)
+
+        self._gssapi_creds = gssapi_creds
+        # explicit GSSAPI creds for the TGT; KRB5_CONFIG scoped for TGS/SPNEGO
+        with self._kerberos_runtime_environment():
+            error, cert_bundle, cert_raw = self._enroll(csr)
 
         self._kerberos_cleanup_temporary_ccache()
         self.logger.debug("Certificate.enroll() ended")

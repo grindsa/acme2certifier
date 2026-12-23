@@ -1323,6 +1323,12 @@ class Challenge:
                 )
             self.config.validation_disabled = False
 
+        self._apply_eab_challenge_type_settings(settings, eab_kid)
+
+    def _apply_eab_challenge_type_settings(
+        self, settings: Dict[str, bool], eab_kid: str
+    ) -> None:
+        """Apply per-kid challenge type support flags from an EAB profile."""
         challenge_types_changed = False
         for key in CHALLENGE_TYPE_SUPPORT_KEYS:
             if key not in settings:

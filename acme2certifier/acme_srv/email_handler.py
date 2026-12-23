@@ -188,19 +188,7 @@ or application."""
                 msg.attach(part2)
 
             # Connect to SMTP server (verify TLS certificates / hostname)
-            tls_context = self._ssl_context()
-            if self.smtp_use_tls:
-                server = smtplib.SMTP(
-                    self.smtp_server, self.smtp_port, timeout=self.connection_timeout
-                )
-                server.starttls(context=tls_context)
-            else:
-                server = smtplib.SMTP_SSL(
-                    self.smtp_server,
-                    self.smtp_port,
-                    timeout=self.connection_timeout,
-                    context=tls_context,
-                )
+            server = self._smtp_connect()
 
             # Authenticate and send
             if self.username and self.password:
@@ -256,6 +244,23 @@ or application."""
         # Opt-out only when email_ssl_verify=False (lab / untrusted mail certs).
         return ssl._create_unverified_context()  # NOSONAR
 
+    def _smtp_connect(self) -> smtplib.SMTP:
+        """Open SMTP and upgrade with STARTTLS, or use implicit TLS."""
+        tls_context = self._ssl_context()
+        if self.smtp_use_tls:
+            smtp = smtplib.SMTP(
+                self.smtp_server, self.smtp_port, timeout=self.connection_timeout
+            )
+            smtp.starttls(context=tls_context)
+            smtp.ehlo()
+            return smtp
+        return smtplib.SMTP_SSL(
+            self.smtp_server,
+            self.smtp_port,
+            timeout=self.connection_timeout,
+            context=tls_context,
+        )
+
     def _imap_connect(self):
         """Connect to IMAP server and set timeout."""
         self.logger.debug("EmailHandler._imap_connect()")
@@ -309,6 +314,64 @@ or application."""
             return False
         return True
 
+    def _emails_search_criteria(self, subject: Optional[str]) -> List[str]:
+        """Build IMAP search criteria for unread mail, optionally filtered by subject."""
+        criteria = ["UNSEEN"]
+        if subject:
+            # Mailbox is shared; skip unread mail that cannot belong to this challenge.
+            quoted_subject = subject.replace("\\", "\\\\").replace('"', '\\"')
+            criteria.extend(["SUBJECT", f'"{quoted_subject}"'])
+        return criteria
+
+    def _email_body_fetch(self, mail, email_id) -> Optional[bytes]:
+        """Return a peek-fetched body when it is within size and multipart limits."""
+        size = self._email_size_get(mail, email_id)
+        if size is not None and size > MAX_EMAIL_SIZE:
+            self.logger.warning(
+                "EmailHandler.receive(): skipping email: size %s, limit %s",
+                size,
+                MAX_EMAIL_SIZE,
+            )
+            # Leave oversized mail unread; it may belong to another challenge.
+            return None
+        # RFC 3501: BODY.PEEK[] reads the message without setting \Seen.
+        status, msg_data = mail.fetch(email_id, "(BODY.PEEK[])")
+        if status != "OK":
+            return None
+        email_body = msg_data[0][1]
+        if not self._email_body_allowed(email_body):
+            return None
+        return email_body
+
+    def _email_parse_and_filter(
+        self, email_id, email_body: bytes, callback
+    ) -> tuple[bool, Any]:
+        """Parse one message and apply the optional callback filter."""
+        try:
+            email_message = email.message_from_bytes(email_body)
+            parsed_email = self._email_parse(email_message)
+            if not callback:
+                return True, parsed_email
+            result = callback(parsed_email)
+        except Exception as err:
+            # one broken or hostile email must not end the scan of the mailbox
+            self.logger.error("Failed to process email %s: %s", email_id, err)
+            return False, None
+
+        if result:
+            self.logger.info("Email passed filter")
+            return True, result
+        self.logger.debug("EmailHandler.receive(): email did not pass filter")
+        # Leave rejected mail untouched; it may belong to another challenge.
+        return False, None
+
+    def _email_seen_flag_update(self, mail, email_id, mark_as_read: bool) -> None:
+        """Set or clear the IMAP \\Seen flag for one message."""
+        if mark_as_read:
+            mail.store(email_id, "+FLAGS", "\\Seen")
+        else:
+            mail.store(email_id, "-FLAGS", "\\Seen")
+
     def _emails_fetch(
         self,
         mail,
@@ -319,60 +382,26 @@ or application."""
         """Fetch unread emails and process them."""
         self.logger.debug("EmailHandler._emails_fetch()")
         emails = []
-        criteria = ["UNSEEN"]
-        if subject:
-            # Mailbox is shared; skip unread mail that cannot belong to this challenge.
-            quoted_subject = subject.replace("\\", "\\\\").replace('"', '\\"')
-            criteria.extend(["SUBJECT", f'"{quoted_subject}"'])
-        status, messages = mail.search(None, *criteria)
+        status, messages = mail.search(None, *self._emails_search_criteria(subject))
         if status != "OK":
             return emails
 
-        email_ids = messages[0].split()
-        for email_id in email_ids:
-            size = self._email_size_get(mail, email_id)
-            if size is not None and size > MAX_EMAIL_SIZE:
-                self.logger.warning(
-                    "EmailHandler.receive(): skipping email: size %s, limit %s",
-                    size,
-                    MAX_EMAIL_SIZE,
-                )
-                # Leave oversized mail unread; it may belong to another challenge.
+        for email_id in messages[0].split():
+            email_body = self._email_body_fetch(mail, email_id)
+            if email_body is None:
                 continue
-            # RFC 3501: BODY.PEEK[] reads the message without setting \Seen.
-            status, msg_data = mail.fetch(email_id, "(BODY.PEEK[])")
-            if status != "OK":
-                continue
-            email_body = msg_data[0][1]
-            if not self._email_body_allowed(email_body):
-                continue
-            try:
-                email_message = email.message_from_bytes(email_body)
-                parsed_email = self._email_parse(email_message)
-                result = callback(parsed_email) if callback else None
-            except Exception as err:
-                # one broken or hostile email must not end the scan of the mailbox
-                self.logger.error("Failed to process email %s: %s", email_id, err)
+            accepted, value = self._email_parse_and_filter(
+                email_id, email_body, callback
+            )
+            if not accepted:
                 continue
 
             if callback:
-                if result:
-                    self.logger.info("Email passed filter")
-                    emails = (
-                        result  # return this email only if callback returns a value
-                    )
-                else:
-                    self.logger.debug("EmailHandler.receive(): email did not pass filter")
-                    # Leave rejected mail untouched; it may belong to another challenge.
-                    continue
+                emails = value  # return this email only if callback returns a value
             else:
-                emails.append(parsed_email)
+                emails.append(value)
 
-            # Mark as read/unread
-            if mark_as_read:
-                mail.store(email_id, "+FLAGS", "\\Seen")
-            else:
-                mail.store(email_id, "-FLAGS", "\\Seen")
+            self._email_seen_flag_update(mail, email_id, mark_as_read)
 
             if callback:
                 # The filter accepted this email.

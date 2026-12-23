@@ -239,20 +239,8 @@ class EABhandler(EABhandlerBase, EabProfileMixin):
         """
         return code == 404 and isinstance(content, dict) and not content.get("errors")
 
-    def _kid_secret_get(
-        self, kid: str, strict: bool = False
-    ) -> Optional[Dict[str, Any]]:
-        """Fetch and normalize one kid secret from Vault / OpenBao.
-
-        A lookup which fails yields None by default. With ``strict`` set it
-        raises EABStoreError, so None only says the kid has no usable secret.
-        """
-        self.logger.debug("EABhandler._kid_secret_get(%s)", kid)
-        cached = self._cache_get(kid)
-        if cached is not None:
-            self.logger.debug("EABhandler._kid_secret_get() cache hit")
-            return cached
-
+    def _kid_secret_config_ok(self, kid: str, strict: bool) -> bool:
+        """True when kid lookup can proceed against Vault / OpenBao."""
         if not kid or not self.vault_url or not self.vault_token:
             self.logger.warning(
                 "MAC key retrieval failed: kid=%s vault_url=%s token_set=%s",
@@ -262,14 +250,19 @@ class EABhandler(EABhandlerBase, EabProfileMixin):
             )
             if strict and kid:
                 raise EABStoreError("vault_url or vault_token is not configured")
-            return None
+            return False
 
         if not self._kid_is_safe(kid):
             self.logger.warning(
                 "Rejected unsafe EAB kid for Vault path lookup: %r", kid
             )
-            return None
+            return False
+        return True
 
+    def _kid_secret_response_get(
+        self, kid: str, strict: bool
+    ) -> Optional[Dict[str, Any]]:
+        """GET one KV secret; None means missing or unusable without raising."""
         try:
             code, content = self._api_get(self._secret_url(kid))
         except Exception as err:
@@ -285,12 +278,38 @@ class EABhandler(EABhandlerBase, EabProfileMixin):
             if strict and not self._secret_not_found(code, content):
                 raise EABStoreError(f"Vault request failed: http_code={code}")
             return None
+        return content
 
+    @staticmethod
+    def _kv_secret_data(content: Dict[str, Any]) -> Any:
+        """Unwrap KV v2 ``data.data`` when present."""
         raw_data = content.get("data", {})
         if isinstance(raw_data, dict):
             raw_data = raw_data.get("data", raw_data)
+        return raw_data
 
-        profile = self._payload_normalize(raw_data)
+    def _kid_secret_get(
+        self, kid: str, strict: bool = False
+    ) -> Optional[Dict[str, Any]]:
+        """Fetch and normalize one kid secret from Vault / OpenBao.
+
+        A lookup which fails yields None by default. With ``strict`` set it
+        raises EABStoreError, so None only says the kid has no usable secret.
+        """
+        self.logger.debug("EABhandler._kid_secret_get(%s)", kid)
+        cached = self._cache_get(kid)
+        if cached is not None:
+            self.logger.debug("EABhandler._kid_secret_get() cache hit")
+            return cached
+
+        if not self._kid_secret_config_ok(kid, strict):
+            return None
+
+        content = self._kid_secret_response_get(kid, strict)
+        if content is None:
+            return None
+
+        profile = self._payload_normalize(self._kv_secret_data(content))
         if profile is None:
             self.logger.warning(
                 "MAC key retrieval failed: kid=%s could not normalize payload", kid

@@ -5,7 +5,7 @@ Implements source address validation for challenges, including forward and rever
 address checking capabilities.
 """
 
-from typing import Dict, Any, List
+from typing import Any, Callable, Dict, List, Optional
 import json
 from .base import ChallengeValidator, ChallengeContext, ValidationResult
 
@@ -72,29 +72,9 @@ class SourceAddressValidator(ChallengeValidator):
 
         # Get source address from context
         source_address = getattr(context, "source_address", None)
-        if not source_address:
-            if self.forward_check or self.reverse_check:
-                self.logger.debug(
-                    "SourceAddressValidator.perform_validation(): "
-                    "No source address provided with address checks enabled"
-                )
-                return ValidationResult(
-                    success=False,
-                    invalid=True,
-                    error_message=json.dumps(
-                        {
-                            "status": 400,
-                            "type": ACME_ERROR_UNAUTHORIZED,
-                            "detail": "Source address check failed: no source address provided",
-                        }
-                    ),
-                    details={"message": "No source address provided"},
-                )
-            return ValidationResult(
-                success=True,
-                invalid=False,
-                details={"message": "No source address provided, skipping validation"},
-            )
+        missing_source = self._missing_source_result(source_address)
+        if missing_source is not None:
+            return missing_source
 
         validation_details = {
             "source_address": source_address,
@@ -103,6 +83,56 @@ class SourceAddressValidator(ChallengeValidator):
             "reverse_check": self.reverse_check,
         }
 
+        identifier_error = self._unsupported_identifier_result(
+            context, validation_details, validate_fqdn
+        )
+        if identifier_error is not None:
+            return identifier_error
+
+        check_error = self._run_address_checks(
+            context, source_address, validation_details
+        )
+        if check_error is not None:
+            return check_error
+
+        return ValidationResult(success=True, invalid=False, details=validation_details)
+
+    def _missing_source_result(
+        self, source_address: Optional[str]
+    ) -> Optional[ValidationResult]:
+        """Return a result when the request has no source address."""
+        if source_address:
+            return None
+        if self.forward_check or self.reverse_check:
+            self.logger.debug(
+                "SourceAddressValidator.perform_validation(): "
+                "No source address provided with address checks enabled"
+            )
+            return ValidationResult(
+                success=False,
+                invalid=True,
+                error_message=json.dumps(
+                    {
+                        "status": 400,
+                        "type": ACME_ERROR_UNAUTHORIZED,
+                        "detail": "Source address check failed: no source address provided",
+                    }
+                ),
+                details={"message": "No source address provided"},
+            )
+        return ValidationResult(
+            success=True,
+            invalid=False,
+            details={"message": "No source address provided, skipping validation"},
+        )
+
+    def _unsupported_identifier_result(
+        self,
+        context: ChallengeContext,
+        validation_details: Dict[str, Any],
+        validate_fqdn: Callable[..., bool],
+    ) -> Optional[ValidationResult]:
+        """Refuse identifiers that address checks cannot vouch for."""
         # An address identifies one host; a wildcard certificate covers every
         # name one label below the domain, including names whose own records
         # point elsewhere. Refuse wildcards whenever an address check is on.
@@ -154,8 +184,15 @@ class SourceAddressValidator(ChallengeValidator):
                 ),
                 details=validation_details,
             )
+        return None
 
-        # Perform forward address check
+    def _run_address_checks(
+        self,
+        context: ChallengeContext,
+        source_address: str,
+        validation_details: Dict[str, Any],
+    ) -> Optional[ValidationResult]:
+        """Run enabled forward and reverse checks; return a failure result."""
         if self.forward_check:
             self.logger.debug(
                 "SourceAddressValidator.perform_validation(): Performing forward address check"
@@ -165,7 +202,6 @@ class SourceAddressValidator(ChallengeValidator):
             )
             validation_details.update(forward_result)
             if not forward_result.get("forward_check_passed", False):
-
                 self.logger.debug(
                     "SourceAddressValidator.perform_validation(): Forward address check failed"
                 )
@@ -182,7 +218,6 @@ class SourceAddressValidator(ChallengeValidator):
                     details=validation_details,
                 )
 
-        # Perform reverse address check
         if self.reverse_check:
             self.logger.debug(
                 "SourceAddressValidator.perform_validation(): Performing reverse address check"
@@ -208,8 +243,7 @@ class SourceAddressValidator(ChallengeValidator):
                     ),
                     details=validation_details,
                 )
-
-        return ValidationResult(success=True, invalid=False, details=validation_details)
+        return None
 
     def _perform_forward_check(
         self, domain: str, source_address: str, dns_servers: List[str]

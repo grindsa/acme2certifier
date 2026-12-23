@@ -302,48 +302,64 @@ def allowed_domainlist_check(
     return error
 
 
+def _san_entry_value(san: str, dns_only: bool) -> Optional[str]:
+    """Return the SAN value, or None if the entry is skipped."""
+    lowered = san.lower()
+    if dns_only:
+        # maxsplit=1 keeps IPv6 values intact (IP:2001:db8::1)
+        san_type, san_value = lowered.split(":", 1)
+        if san_type == "ip":
+            return None
+        return san_value
+    # split without maxsplit: IPv6 values fail unpacking and land on check_list
+    _san_type, san_value = lowered.split(":")
+    return san_value
+
+
+def _san_entries_collect(
+    logger: logging.Logger, csr: str, dns_only: bool
+) -> Tuple[List[str], List[str]]:
+    """Build SAN value list and parse-failure list from a CSR."""
+    san_list: List[str] = []
+    check_list: List[str] = []
+    for san in csr_san_get(logger, csr) or []:
+        try:
+            san_value = _san_entry_value(san, dns_only)
+            if san_value is not None:
+                san_list.append(san_value)
+        except Exception:
+            # force check to fail as something went wrong during parsing
+            check_list.append(san)
+            logger.debug(
+                "Helper.sancheck_lists_create(): san_list parsing failed at entry: %s",
+                san,
+            )
+    return san_list, check_list
+
+
+def _cn_append_to_san_list(
+    logger: logging.Logger, csr: str, san_list: List[str], dns_only: bool
+) -> None:
+    """Append the CSR common name to san_list when it is not already present."""
+    cn = csr_cn_get(logger, csr)
+    if not cn:
+        return
+    cn = cn.lower()
+    if dns_only and validate_ip(logger, cn):
+        return
+    if cn not in san_list:
+        logger.debug("Helper.sancheck_lists_create()): append cn to san_list")
+        san_list.append(cn)
+
+
 def sancheck_lists_create(
     logger, csr: str, include_cn: bool = True, dns_only: bool = False
 ) -> Tuple[List[str], List[str]]:
     """create lists for san check"""
     logger.debug("Helper.sancheck_lists_create()")
 
-    check_list = []
-    san_list = []
-
-    # get sans and build a list
-    _san_list = csr_san_get(logger, csr)
-
-    if _san_list:
-        for san in _san_list:
-            try:
-                # SAN list must be modified/filtered)
-                if dns_only:
-                    san_type, san_value = san.lower().split(":", 1)
-                    if san_type == "ip":
-                        continue
-                else:
-                    _san_type, san_value = san.lower().split(":")
-                san_list.append(san_value)
-            except Exception:
-                # force check to fail as something went wrong during parsing
-                check_list.append(san)
-                logger.debug(
-                    "Helper.sancheck_lists_create(): san_list parsing failed at entry: %s",
-                    san,
-                )
-
+    san_list, check_list = _san_entries_collect(logger, csr, dns_only)
     if include_cn:
-        # get common name and attach it to san_list
-        cn = csr_cn_get(logger, csr)
-
-        if cn:
-            cn = cn.lower()
-            if dns_only and validate_ip(logger, cn):
-                cn = None
-            if cn and cn not in san_list:
-                # append cn to san_list
-                logger.debug("Helper.sancheck_lists_create()): append cn to san_list")
-                san_list.append(cn)
+        _cn_append_to_san_list(logger, csr, san_list, dns_only)
 
     return (san_list, check_list)

@@ -873,18 +873,14 @@ class Authorization(object):
         if jit_valid:
             self._apply_jit_validation_success(authz_name, auth_details, authz_info)
         else:
-            if auth_details and not read_only:
+            if not read_only:
                 # Apply EAB profile and prevalidation whitelist logic
                 self._apply_eab_and_prevalidation_whitelist(
                     authz_name, auth_details, id_type, id_value, authz_info
                 )
             # Get challenge set
             try:
-                eab_kid = (
-                    auth_details.get("order__account__eab_kid")
-                    if auth_details
-                    else None
-                )
+                eab_kid = auth_details.get("order__account__eab_kid")
                 authz_info["challenges"] = (
                     self.challenge_manager.get_challenge_set_for_authorization(
                         authz_name,

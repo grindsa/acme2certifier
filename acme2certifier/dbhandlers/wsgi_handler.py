@@ -2155,6 +2155,6 @@ class DBstore(object):
 
 # wrap all methods: a connection which stays open after an error keeps its
 # transaction pending and with it the database locked for every other request
-for _name, _method in list(vars(DBstore).items()):
+for _name, _method in vars(DBstore).items():
     if callable(_method) and _name not in ("__init__", "_db_abort"):
         setattr(DBstore, _name, _db_abort_on_error(_method))

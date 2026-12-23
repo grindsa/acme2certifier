@@ -2,7 +2,7 @@
 """CA handler using HashiCorp Vault"""
 
 from __future__ import print_function
-from typing import Tuple, Dict, List
+from typing import Tuple, Dict, List, Optional
 import datetime
 import os
 import json
@@ -336,6 +336,26 @@ class CAhandler(object):
         self.logger.debug("CAhandler.poll() ended")
         return (error, cert_bundle, cert_raw, poll_identifier, rejected)
 
+    def _held_certificate_get(self, cert_serial: str) -> Optional[str]:
+        """Return the certificate Vault stores for this serial, if any."""
+        self.logger.debug("CAhandler._held_certificate_get()")
+
+        held = None
+        held_code, held_content = self._api_get(
+            f"{self.vault_url}/v1/{self.vault_path}/cert/{cert_serial}"
+        )
+        if held_code in (200, 201) and isinstance(held_content, dict):
+            held = (held_content.get("data") or {}).get("certificate")
+
+        self.logger.debug("CAhandler._held_certificate_get() ended")
+        return held
+
+    def _revoke_error_detail(self, content: Dict[str, str]) -> str:
+        """Extract Vault revoke error detail."""
+        if "errors" in content:
+            return json.dumps(content["errors"])
+        return json.dumps(content)
+
     def revoke(
         self,
         certificate_raw: str,
@@ -351,53 +371,46 @@ class CAhandler(object):
 
         cert_serial = cert_serial_get(self.logger, certificate_raw, hexformat=True)
 
-        if cert_serial:
-            self.logger.debug("Certificate serial number found: %s", cert_serial)
-
-            # modify handler configuration in case of eab profiling
-            if self.eab_profiling:
-                eab_profile_revocation_check(self.logger, self, certificate_raw)
-
-            if self.enrollment_config_log:
-                # log enrollment config
-                self.enrollment_config_log_skip_list.extend(
-                    ["enrollment_config_log_skip_list", "enrollment_config_log"]
-                )
-                enrollment_config_log(
-                    self.logger, self, self.enrollment_config_log_skip_list
-                )
-
-            # reformat serial number
-            cert_serial = ":".join(
-                cert_serial[i : i + 2] for i in range(0, len(cert_serial), 2)
-            ).lower()
-            held_code, held_content = self._api_get(
-                f"{self.vault_url}/v1/{self.vault_path}/cert/{cert_serial}"
-            )
-            held = None
-            if held_code in (200, 201) and isinstance(held_content, dict):
-                held = (held_content.get("data") or {}).get("certificate")
-            if not cert_raw_equal(self.logger, certificate_raw, held):
-                self.logger.error("Certificate was not issued by this CA")
-                return (
-                    400,
-                    "urn:ietf:params:acme:error:serverInternal",
-                    "Certificate was not issued by this CA",
-                )
-            data_dic = {"serial_number": f"{cert_serial}"}
-            revoke_url = f"{self.vault_url}/v1/{self.vault_path}/revoke"
-            code, content = self._api_post(revoke_url, data_dic)
-            if code not in (200, 201):
-                detail = (
-                    json.dumps(content["errors"])
-                    if "errors" in content
-                    else json.dumps(content)
-                )
-                self.logger.error("Failed to revoke certificate: %s", detail)
-        else:
+        if not cert_serial:
             self.logger.error("Failed to get certificate serial number")
             code = 500
             detail = "Failed to parse certificate serial"
+            self.logger.debug("Certificate.revoke() ended")
+            return (code, message, detail)
+
+        self.logger.debug("Certificate serial number found: %s", cert_serial)
+
+        # modify handler configuration in case of eab profiling
+        if self.eab_profiling:
+            eab_profile_revocation_check(self.logger, self, certificate_raw)
+
+        if self.enrollment_config_log:
+            # log enrollment config
+            self.enrollment_config_log_skip_list.extend(
+                ["enrollment_config_log_skip_list", "enrollment_config_log"]
+            )
+            enrollment_config_log(
+                self.logger, self, self.enrollment_config_log_skip_list
+            )
+
+        # reformat serial number
+        cert_serial = ":".join(
+            cert_serial[i : i + 2] for i in range(0, len(cert_serial), 2)
+        ).lower()
+        held = self._held_certificate_get(cert_serial)
+        if not cert_raw_equal(self.logger, certificate_raw, held):
+            self.logger.error("Certificate was not issued by this CA")
+            return (
+                400,
+                "urn:ietf:params:acme:error:serverInternal",
+                "Certificate was not issued by this CA",
+            )
+        data_dic = {"serial_number": f"{cert_serial}"}
+        revoke_url = f"{self.vault_url}/v1/{self.vault_path}/revoke"
+        code, content = self._api_post(revoke_url, data_dic)
+        if code not in (200, 201):
+            detail = self._revoke_error_detail(content)
+            self.logger.error("Failed to revoke certificate: %s", detail)
 
         self.logger.debug("Certificate.revoke() ended")
         return (code, message, detail)
