@@ -326,9 +326,9 @@ class DBstore(object):
             )
         else:
             if "expire_uts" not in data_dic:
-                data_dic["expire_uts"] = 0
+                data_dic["expire_uts"] = exists["expire_uts"]
             if "issue_uts" not in data_dic:
-                data_dic["issue_uts"] = 0
+                data_dic["issue_uts"] = exists["issue_uts"]
             if "replaced" not in data_dic:
                 data_dic["replaced"] = exists["replaced"]
 

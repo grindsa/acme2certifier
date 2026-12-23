@@ -3852,6 +3852,87 @@ class TestACMEHandler(unittest.TestCase):
         )
         self.assertFalse([line for line in lcm.output if "secret_token1" in line])
 
+    def test_183_certificate_add_keeps_dates(self):
+        """certificate_add without dates leaves the stored dates untouched"""
+        data_dic = {
+            "alg": "alg1",
+            "jwk": '{"key11": "val11", "key12": "val12"}',
+            "contact": "contact1",
+            "name": "name1",
+        }
+        self.dbstore.account_add(data_dic)
+        data_dic = {
+            "name": "ordDates",
+            "identifiers": "identifiers",
+            "account": "name1",
+            "status": 1,
+            "expires": "25",
+        }
+        self.dbstore.order_add(data_dic)
+        data_dic = {"name": "certDates", "csr": "csr1", "order": "ordDates"}
+        cid = self.dbstore.certificate_add(data_dic)
+        data_dic = {
+            "name": "certDates",
+            "cert": "cert",
+            "cert_raw": "cert_raw",
+            "issue_uts": 1000,
+            "expire_uts": 2000,
+        }
+        self.assertEqual(cid, self.dbstore.certificate_add(data_dic))
+        # same keys as the serial/aki backfill in Renewalinfo: no dates
+        data_dic = {
+            "name": "certDates",
+            "cert": "cert",
+            "cert_raw": "cert_raw",
+            "serial": "serial",
+            "aki": "aki",
+        }
+        self.assertEqual(cid, self.dbstore.certificate_add(data_dic))
+        row = dict_from_row(self.dbstore._certificate_search("name", "certDates"))
+        self.assertEqual("serial", row["serial"])
+        self.assertEqual("aki", row["aki"])
+        self.assertEqual(1000, row["issue_uts"])
+        self.assertEqual(2000, row["expire_uts"])
+
+    def test_184_certificate_add_updates_dates(self):
+        """certificate_add stores issue_uts/expire_uts it is given, a 0 included"""
+        data_dic = {
+            "alg": "alg1",
+            "jwk": '{"key11": "val11", "key12": "val12"}',
+            "contact": "contact1",
+            "name": "name1",
+        }
+        self.dbstore.account_add(data_dic)
+        data_dic = {
+            "name": "ordDates",
+            "identifiers": "identifiers",
+            "account": "name1",
+            "status": 1,
+            "expires": "25",
+        }
+        self.dbstore.order_add(data_dic)
+        data_dic = {"name": "certDates", "csr": "csr1", "order": "ordDates"}
+        cid = self.dbstore.certificate_add(data_dic)
+        data_dic = {
+            "name": "certDates",
+            "cert": "cert",
+            "cert_raw": "cert_raw",
+            "issue_uts": 1000,
+            "expire_uts": 2000,
+        }
+        self.assertEqual(cid, self.dbstore.certificate_add(data_dic))
+        data_dic = {
+            "name": "certDates",
+            "cert": "cert2",
+            "cert_raw": "cert_raw2",
+            "issue_uts": 3000,
+            "expire_uts": 0,
+        }
+        self.assertEqual(cid, self.dbstore.certificate_add(data_dic))
+        row = dict_from_row(self.dbstore._certificate_search("name", "certDates"))
+        self.assertEqual(3000, row["issue_uts"])
+        self.assertEqual(0, row["expire_uts"])
+
 
 if __name__ == "__main__":
 
