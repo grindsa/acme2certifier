@@ -404,6 +404,65 @@ class TestMsWcceRpc(unittest.TestCase):
         mock_dyn.connect.assert_called_once_with()
         mock_dyn.bind.assert_called_once_with(self.interface)
 
+    @patch("impacket.dcerpc.v5.transport.SMBConnection")
+    def test_025_get_dce_rpc_from_string_binding_smb1(self, mock_smb):
+        """named pipe connect is refused before the login when SMB1 is selected"""
+        from acme2certifier.cahandlers.ms_icpr.rpc import (
+            get_dce_rpc_from_string_binding,
+        )
+        from impacket.dcerpc.v5 import rpcrt
+        from impacket.smb import SMB_DIALECT
+
+        mock_smb.return_value.getDialect.return_value = SMB_DIALECT
+        for do_kerberos in (False, True):
+            dce = get_dce_rpc_from_string_binding(
+                "ncacn_np:10.0.0.1[\\pipe\\cert]",
+                self._target(),
+                do_kerberos=do_kerberos,
+            )
+            with self.assertLogs(level="ERROR") as lcm:
+                with self.assertRaises(rpcrt.DCERPCException) as err:
+                    dce.connect()
+            self.assertIn("SMB1 is not supported", str(err.exception))
+            self.assertIn("10.0.0.1 selected SMB1", lcm.output[0])
+        mock_smb.return_value.login.assert_not_called()
+        mock_smb.return_value.kerberosLogin.assert_not_called()
+        mock_smb.return_value.connectTree.assert_not_called()
+        smb_server = mock_smb.return_value.getSMBServer.return_value
+        self.assertEqual(2, smb_server.close_session.call_count)
+
+    @patch("impacket.dcerpc.v5.transport.SMBConnection")
+    def test_026_get_dce_rpc_from_string_binding_smb2(self, mock_smb):
+        """named pipe connect still logs in when SMB2 or SMB3 is selected"""
+        from acme2certifier.cahandlers.ms_icpr.rpc import (
+            get_dce_rpc_from_string_binding,
+        )
+        from impacket.smb3structs import (
+            SMB2_DIALECT_002,
+            SMB2_DIALECT_21,
+            SMB2_DIALECT_30,
+            SMB2_DIALECT_311,
+        )
+
+        for dialect in (
+            SMB2_DIALECT_002,
+            SMB2_DIALECT_21,
+            SMB2_DIALECT_30,
+            SMB2_DIALECT_311,
+        ):
+            mock_smb.reset_mock()
+            mock_smb.return_value.getDialect.return_value = dialect
+            dce = get_dce_rpc_from_string_binding(
+                "ncacn_np:10.0.0.1[\\pipe\\cert]", self._target()
+            )
+            dce.connect()
+            mock_smb.return_value.login.assert_called_once_with(
+                "user", "pass", "DOMAIN", "", ""
+            )
+            mock_smb.return_value.connectTree.assert_called_once_with("IPC$")
+            smb_server = mock_smb.return_value.getSMBServer.return_value
+            smb_server.close_session.assert_not_called()
+
 
 class TestMsWcceRequest(unittest.TestCase):
     """tests for ms_icpr.request"""

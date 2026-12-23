@@ -4,7 +4,30 @@
 import logging
 from impacket import uuid
 from impacket.dcerpc.v5 import epm, rpcrt, transport
+from impacket.smb import SMB_DIALECT
 from acme2certifier.cahandlers.ms_icpr.target import Target
+
+
+def _refuse_smb1(rpctransport: transport.SMBTransport) -> None:
+    """refuse the login on a named pipe transport if the server picks SMB1"""
+    # The dialect is chosen by the server: impacket proposes "NT LM 0.12"
+    # together with SMB2/3 and carries on with the answer. In SMB1 the server
+    # also dictates the login, down to NTLMv1 or the password in cleartext.
+    # So we hook in between the negotiation and the first use of credentials.
+    setup_smb_connection = rpctransport.setup_smb_connection
+
+    def _setup_smb_connection() -> None:
+        setup_smb_connection()
+        smb_connection = rpctransport.get_smb_connection()
+        if smb_connection.getDialect() == SMB_DIALECT:
+            smb_connection.getSMBServer().close_session()
+            logging.error(
+                "%s selected SMB1 for the named pipe connection. Login refused."
+                % rpctransport.getRemoteHost()
+            )
+            raise rpcrt.DCERPCException("SMB1 is not supported")
+
+    rpctransport.setup_smb_connection = _setup_smb_connection
 
 
 def get_dce_rpc_from_string_binding(
@@ -25,6 +48,8 @@ def get_dce_rpc_from_string_binding(
     target.do_kerberos = do_kerberos
 
     rpctransport = transport.DCERPCTransportFactory(string_binding)
+    if isinstance(rpctransport, transport.SMBTransport):
+        _refuse_smb1(rpctransport)
 
     rpctransport.setRemoteHost(target_ip)
     rpctransport.setRemoteName(remote_name)
