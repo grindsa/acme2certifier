@@ -110,6 +110,8 @@ _ENROLLMENT_CONFIG_LOG_DEFAULT_SKIPLIST = [
     "auth",
     "vault_token",
     "eab_mac_key",
+    "eab_hmac_key",
+    "dns_update_script_variables",
     "credential_dic",
     "headers",
 ]
@@ -146,6 +148,21 @@ def _enrollment_key_is_sensitive(key: str, skiplist: set) -> bool:
     return parameter_name_is_secret(key)
 
 
+def _enrollment_value_for_log(key: str, value: object) -> object:
+    """Return the value to log for an attribute, hiding logins embedded in it."""
+    if key in ("proxy", "cfssl_url"):
+        # Lazy import to avoid circular dependency
+        from .network import proxy_url_for_log  # pylint: disable=C0415
+
+        # a proxy or CFSSL url can contain user:password@; mask a copy
+        if isinstance(value, dict):
+            return {
+                scheme: proxy_url_for_log(target) for scheme, target in value.items()
+            }
+        return proxy_url_for_log(value)
+    return value
+
+
 def enrollment_config_log(
     logger: logging.Logger, obj: object, handler_skiplist: List[str] = None
 ):
@@ -167,6 +184,7 @@ def enrollment_config_log(
         for key, value in obj.__dict__.items():
             if _enrollment_key_is_sensitive(key, skiplist):
                 continue
+            value = _enrollment_value_for_log(key, value)
             enroll_parameter_list.append(f"{key}: {value}")
         logger.info("Enrollment configuration: %s", enroll_parameter_list)
 
