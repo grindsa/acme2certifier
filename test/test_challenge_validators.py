@@ -3042,6 +3042,68 @@ class TestSourceAddressValidator(unittest.TestCase):
             self.assertFalse(result.invalid)
             mock_forward.assert_called_once()
 
+    @patch.object(SourceAddressValidator, "_perform_reverse_check")
+    @patch.object(SourceAddressValidator, "_perform_forward_check")
+    def test_127_perform_validation_non_hostname_value_rejected(
+        self, mock_forward, mock_reverse
+    ):
+        """A dns value that is not a host name is refused before any lookup.
+
+        With email_identifier_rewrite a mailbox is kept as a dns identifier."""
+        for authorization_value in (
+            "ceo@mail.example.com",
+            "foo_bar.example.com",
+            "",
+            None,
+        ):
+            with self.subTest(authorization_value=authorization_value):
+                context = ChallengeContext(
+                    challenge_name="test",
+                    token="test_token",
+                    jwk_thumbprint="test_thumb",
+                    authorization_type="dns",
+                    authorization_value=authorization_value,
+                )
+                context.source_address = "192.168.1.1"
+                context.dns_servers = []
+
+                result = self.validator.perform_validation(context)
+
+                self.assertFalse(result.success)
+                self.assertTrue(result.invalid)
+                self.assertIn("is not a host name", result.error_message)
+                self.assertEqual(
+                    result.details["authorization_value"], authorization_value
+                )
+                mock_forward.assert_not_called()
+                mock_reverse.assert_not_called()
+
+    @patch.object(SourceAddressValidator, "_perform_forward_check")
+    def test_128_perform_validation_hostname_case_insensitive(self, mock_forward):
+        """A mixed-case host name is passed on to the forward check as it is."""
+        validator = SourceAddressValidator(
+            self.logger, forward_check=True, reverse_check=False
+        )
+        mock_forward.return_value = {
+            "forward_check_passed": True,
+            "resolved_ips": ["192.168.1.1"],
+        }
+        context = ChallengeContext(
+            challenge_name="test",
+            token="test_token",
+            jwk_thumbprint="test_thumb",
+            authorization_type="dns",
+            authorization_value="WWW.Example.com",
+        )
+        context.source_address = "192.168.1.1"
+        context.dns_servers = []
+
+        result = validator.perform_validation(context)
+
+        self.assertTrue(result.success)
+        self.assertFalse(result.invalid)
+        mock_forward.assert_called_once_with("WWW.Example.com", "192.168.1.1", [])
+
 
 class TestDnsPersistChallengeValidator(unittest.TestCase):
     """Test cases for DnsPersistChallengeValidator."""
