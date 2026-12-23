@@ -3247,7 +3247,9 @@ def test_274_http01_single_get_caps_header_section(logger: logging.Logger) -> No
         assert "HTTP-01 response read failed" in err
         assert f"exceeds {HTTP01_MAX_WIRE_BYTES} bytes" in err
 
-    # chunk size -1 must not read the rest of the connection in one piece
+    # chunk size -1 must not read the rest of the connection in one piece.
+    # urllib3 < 2.8.1 accepts -1 and the wire cap stops the read; 2.8.1 rejects
+    # the size as InvalidChunkLength before any payload is taken.
     req, status, err = _get(
         b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
         b"-1\r\n" + b"A" * (HTTP01_MAX_WIRE_BYTES + 1024)
@@ -3260,7 +3262,11 @@ def test_274_http01_single_get_caps_header_section(logger: logging.Logger) -> No
         body, err = _http01_read_body_capped(logger, req)
         assert body is None
         assert err is not None
-        assert f"exceeds {HTTP01_MAX_WIRE_BYTES} bytes" in err
+        assert (
+            f"exceeds {HTTP01_MAX_WIRE_BYTES} bytes" in err
+            or "InvalidChunkLength" in err
+            or "Connection broken" in err
+        )
 
 
 def test_275_header_info_get_bound_to_enrollment_certificate(
