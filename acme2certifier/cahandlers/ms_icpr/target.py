@@ -5,6 +5,8 @@ import logging
 import socket
 from dns.resolver import Resolver
 
+logger = logging.getLogger(__name__)
+
 
 def is_ip(hostname: str) -> bool:
     """check if sring is an ip"""
@@ -67,7 +69,7 @@ class DnsResolver:
     def resolve(self, hostname: str) -> str:
         """Try to resolve the hostname with DNS first, then try a local resolve"""
         if hostname in self.mappings:
-            logging.debug(
+            logger.debug(
                 "Resolved %s from cache: %s" % (repr(hostname), self.mappings[hostname])
             )
             return self.mappings[hostname]
@@ -77,9 +79,9 @@ class DnsResolver:
 
         ip_addr = None
         if self.resolver.nameservers[0] is None:
-            logging.debug("Trying to resolve %s locally" % repr(hostname))
+            logger.debug("Trying to resolve %s locally" % repr(hostname))
         else:
-            logging.debug(
+            logger.debug(
                 "Trying to resolve %s at %s"
                 % (repr(hostname), repr(self.resolver.nameservers[0]))
             )
@@ -90,7 +92,7 @@ class DnsResolver:
 
             ip_addr = answers[0].to_text()
         except Exception as err_:
-            logging.debug("Error resolving %s : %s" % (repr(hostname), err_))
+            logger.debug("Error resolving %s : %s" % (repr(hostname), err_))
 
         if ip_addr is None:
             try:
@@ -99,7 +101,7 @@ class DnsResolver:
                 ip_addr = None
 
         if ip_addr is None:
-            logging.warning("Failed to resolve: %s" % hostname)
+            logger.warning("Failed to resolve: %s" % hostname)
             return hostname
 
         self.mappings[hostname] = ip_addr
@@ -129,7 +131,7 @@ class Target:
             domain = ""
 
         if password == "" and username != "" and no_pass is not True:
-            logging.warning(
+            logger.warning(
                 "Empty password supplied for user '%s'. Continuing without interactive prompt.",
                 username,
             )

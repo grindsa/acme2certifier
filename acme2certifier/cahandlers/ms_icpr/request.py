@@ -23,6 +23,8 @@ from acme2certifier.cahandlers.ms_icpr.errors import translate_error_code
 from acme2certifier.cahandlers.ms_icpr.rpc import get_dce_rpc
 from acme2certifier.cahandlers.ms_icpr.target import Target
 
+logger = logging.getLogger(__name__)
+
 NAME = "req"
 MSRPC_UUID_ICPR = uuidtup_to_bin(("91ae6020-9e3c-11cf-8d7c-00aa00c091be", "0.0"))
 
@@ -54,7 +56,7 @@ def ca_chain_pem_from_cms(
     try:
         certificates = load_der_pkcs7_certificates(cms_der)
     except Exception as err:
-        logging.warning("Failed to parse CMS certificate chain from pctbCert: %s", err)
+        logger.warning("Failed to parse CMS certificate chain from pctbCert: %s", err)
         return None
 
     pem_parts = []
@@ -174,20 +176,20 @@ def _extract_issued_certificate(
     """Parse issued leaf PEM and optional CA chain from an enrollment response."""
     cert_der = _blob_bytes(response["pctbEncodedCert"])
     if not cert_der:
-        logging.error("Certificate request was issued but no certificate was returned")
+        logger.error("Certificate request was issued but no certificate was returned")
         return None, None
 
     cert_pem = der_to_pem(cert_der)
     cms_der = _blob_bytes(response["pctbCert"])
     if not cms_der:
-        logging.debug("Enrollment response did not include pctbCert chain data")
+        logger.debug("Enrollment response did not include pctbCert chain data")
         return cert_pem, None
 
     certificate_chain = ca_chain_pem_from_cms(cms_der, cert_der)
     if certificate_chain:
-        logging.info("Extracted CA certificate chain from enrollment response")
+        logger.info("Extracted CA certificate chain from enrollment response")
     else:
-        logging.warning(
+        logger.warning(
             "Enrollment response contained pctbCert but no CA "
             "certificates could be extracted"
         )
@@ -203,12 +205,12 @@ def _log_enrollment_error(error_code: int, disposition_message: Optional[str]) -
     """Log a non-issued, non-pending enrollment disposition."""
     error_msg = translate_error_code(error_code)
     if "unknown error code" in error_msg:
-        logging.error(
+        logger.error(
             "Got unknown error while trying to request certificate: (%s): %s"
             % (error_msg, disposition_message)
         )
         return
-    logging.error("Got error while trying to request certificate: %s" % error_msg)
+    logger.error("Got error while trying to request certificate: %s" % error_msg)
 
 
 class Request:
@@ -256,7 +258,7 @@ class Request:
         try:
             self.dce.disconnect()
         except Exception as err:
-            logging.warning("Failed to disconnect DCE/RPC session: %s", err)
+            logger.warning("Failed to disconnect DCE/RPC session: %s", err)
         finally:
             self.dce = None
 
@@ -283,7 +285,7 @@ class Request:
             raise ConnectionError("DCE/RPC connection to CA server is not available")
 
         request = self._build_cert_request(csr_pem_to_der(csr))
-        logging.info("Requesting certificate")
+        logger.info("Requesting certificate")
         response: Any = _dce_request(self.dce, request)
 
         error_code = response["pdwDisposition"]
@@ -295,14 +297,14 @@ class Request:
         certificate_chain = None
 
         if error_code == 3:
-            logging.info("Successfully requested certificate")
+            logger.info("Successfully requested certificate")
             cert_pem, certificate_chain = _extract_issued_certificate(response)
         elif error_code == 5:
-            logging.warning("Certificate request is pending approval")
+            logger.warning("Certificate request is pending approval")
         else:
             _log_enrollment_error(error_code, disposition_message)
 
-        logging.info("Request ID is %d" % request_id)
+        logger.info("Request ID is %d" % request_id)
         return {
             "request_id": request_id,
             "disposition": error_code,

@@ -4,6 +4,7 @@
 import logging
 import logging.handlers
 import os
+import re
 import sys
 import copy
 from typing import Any, Dict, Optional, Union
@@ -289,13 +290,59 @@ def config_debug_get(config_dic: Any = None) -> bool:
 
 
 def apply_log_levels(debug: bool) -> None:
-    """Set root/acme2certifier/HTTP logger levels from the ACME debug flag."""
+    """Set acme2certifier/HTTP logger levels from the ACME debug flag.
+
+    The root logger is pinned to INFO whatever the flag says: all imported
+    libraries inherit its level, and some write credentials at DEBUG (pyspnego
+    and requests_gssapi log whole NTLM/Negotiate tokens).
+    """
     log_mode = logging.DEBUG if debug else logging.INFO
-    logging.getLogger().setLevel(log_mode)
+    logging.getLogger().setLevel(logging.INFO)
     logging.getLogger("acme2certifier").setLevel(log_mode)
     http_level = logging.DEBUG if debug else logging.WARNING
     logging.getLogger("urllib3").setLevel(http_level)
     logging.getLogger("requests").setLevel(http_level)
+
+
+# C0 and C1 control characters without the tab, plus U+2028 / U+2029
+_LOG_CONTROL_CHARS = re.compile(r"[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029]")
+
+
+def _log_control_char_escape(match: re.Match[str]) -> str:
+    """Return the visible escape (``\\n``, ``\\x1b``) of one control character."""
+    return match.group().encode("unicode_escape").decode("ascii")
+
+
+class ControlCharFilter(logging.Filter):
+    """Keep a log message on one line by escaping control characters (CWE-117).
+
+    Values sent by a client (JWS ``url``, ``nonce``, ``kid``, ...) reach the log
+    before the request is authenticated, so a line break in one of them must
+    not open a new log line. The formatter adds tracebacks after the filters
+    have run; those keep their line breaks.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            message = record.getMessage()
+        except Exception:  # noqa: BLE001 — wrong format args: the handler reports it
+            return True
+        if _LOG_CONTROL_CHARS.search(message):
+            record.msg = _LOG_CONTROL_CHARS.sub(_log_control_char_escape, message)
+            record.args = None
+        return True
+
+
+def _attach_control_char_filter(logger: logging.Logger) -> None:
+    """Add :class:`ControlCharFilter` to the ACME and root loggers and their handlers.
+
+    The handlers need it too: a child logger (e.g. ``acme2certifier.db_handler``)
+    passes records to its parents' handlers, not through the parents' logger filters.
+    """
+    for target in (logger, logging.getLogger()):
+        for filterer in [target] + list(target.handlers):
+            if not any(isinstance(f, ControlCharFilter) for f in filterer.filters):
+                filterer.addFilter(ControlCharFilter())
 
 
 def logger_setup(debug: bool) -> logging.Logger:
@@ -303,7 +350,6 @@ def logger_setup(debug: bool) -> logging.Logger:
     # Apply levels before load_config() so Helper.load_config DEBUG cannot leak
     # when ACME debug is off.
     apply_log_levels(debug)
-    log_mode = logging.DEBUG if debug else logging.INFO
 
     config_dic = load_config()
 
@@ -312,7 +358,10 @@ def logger_setup(debug: bool) -> logging.Logger:
     if "Helper" in config_dic and "log_format" in config_dic["Helper"]:
         log_format = config_dic["Helper"]["log_format"]
 
-    logging.basicConfig(format=log_format, datefmt="%Y-%m-%d %H:%M:%S", level=log_mode)
+    # installs the root handler; debug is switched on per logger, never on root
+    logging.basicConfig(
+        format=log_format, datefmt="%Y-%m-%d %H:%M:%S", level=logging.INFO
+    )
     # basicConfig is a no-op when handlers already exist; still apply the
     # requested level so urllib3/requests do not keep DEBUG from an earlier setup.
     apply_log_levels(debug)
@@ -321,6 +370,8 @@ def logger_setup(debug: bool) -> logging.Logger:
     formatter = logging.Formatter(fmt=log_format, datefmt="%Y-%m-%d %H:%M:%S")
     _attach_syslog_handler(logger, config_dic, formatter)
     _attach_file_handler(logger, config_dic, formatter)
+    # All handlers exist now (stderr/syslog/file): no client value may add a log line.
+    _attach_control_char_filter(logger)
     # Safe when OTEL is off (zeros); real IDs once init_otel enables tracing.
     from .otel import install_log_correlation  # pylint: disable=c0415
 

@@ -9,6 +9,7 @@ core package stays free of an OpenTelemetry dependency.
 import base64
 import json
 import logging
+import re
 import threading
 import time
 from collections import OrderedDict
@@ -16,6 +17,7 @@ from contextlib import contextmanager
 from typing import Any, Callable, Dict, FrozenSet, Iterator, Optional, Set, Tuple, Union
 
 from .config import load_config
+from .network import proxy_url_for_log
 
 _SECTION = "OpenTelemetry"
 _DEFAULT_ENDPOINT = "http://127.0.0.1:4318"
@@ -186,6 +188,25 @@ def _otlp_traces_endpoint(base: str) -> str:
     return f"{base}{_OTLP_TRACES_PATH}"
 
 
+def _endpoint_for_log(endpoint: str) -> str:
+    """Return the endpoint URL for log output, with its userinfo masked."""
+    return str(proxy_url_for_log(endpoint))
+
+
+def _detail_for_log(detail: Any, endpoint: str) -> str:
+    """Return ``detail`` as text with the endpoint userinfo masked.
+
+    An exporter error may quote the whole URL or, for a URL that does not
+    parse, only the userinfo up to its first ``/``, ``?`` or ``#``.
+    """
+    text = str(detail)
+    userinfo = endpoint.split("://", 1)[-1].rpartition("@")[0]
+    for secret in (userinfo, re.split("[/?#]", userinfo, maxsplit=1)[0]):
+        if secret:
+            text = text.replace(secret, "***")
+    return text
+
+
 def _config_db_span_methods(config_dic: Any, logger: logging.Logger) -> FrozenSet[str]:
     """Parse ``db_span_methods`` JSON list; missing/invalid → default allowlist."""
     if _SECTION not in config_dic:
@@ -323,6 +344,7 @@ def init_otel(logger: Optional[logging.Logger] = None) -> bool:
             sdk["OTLPSpanExporter"](endpoint=traces_endpoint),
             log,
             kind="spans",
+            endpoint=endpoint,
         )
         tracer_provider.add_span_processor(sdk["BatchSpanProcessor"](span_exporter))
         sdk["trace"].set_tracer_provider(tracer_provider)
@@ -337,6 +359,7 @@ def init_otel(logger: Optional[logging.Logger] = None) -> bool:
                 sdk["OTLPMetricExporter"](endpoint=metrics_endpoint),
                 log,
                 kind="metrics",
+                endpoint=endpoint,
             )
             metric_reader = sdk["PeriodicExportingMetricReader"](metric_exporter)
             meter_provider = sdk["MeterProvider"](
@@ -350,7 +373,10 @@ def init_otel(logger: Optional[logging.Logger] = None) -> bool:
                 "OpenTelemetry: metrics_export is False; traces only (no /v1/metrics)"
             )
     except Exception as err:  # noqa: BLE001 — never break ACME boot
-        log.error("OpenTelemetry: initialization failed (%s); NoOp", err)
+        log.error(
+            "OpenTelemetry: initialization failed (%s); NoOp",
+            _detail_for_log(err, endpoint),
+        )
         _tracer = None
         _meter = None
         return False
@@ -360,7 +386,7 @@ def init_otel(logger: Optional[logging.Logger] = None) -> bool:
     log.warning(
         "OpenTelemetry support is experimental "
         "(endpoint=%s, service_name=%s, sample_ratio=%s, metrics_export=%s)",
-        endpoint,
+        _endpoint_for_log(endpoint),
         service_name,
         sample_ratio,
         metrics_export,
@@ -431,10 +457,12 @@ class _ResilientExporter:
         logger: logging.Logger,
         *,
         kind: str,
+        endpoint: str = "",
     ) -> None:
         self._inner = inner
         self._logger = logger
         self._kind = kind
+        self._endpoint = endpoint
         self._lock = threading.Lock()
         self._reported = False
 
@@ -457,7 +485,9 @@ class _ResilientExporter:
             return self._inner.shutdown(*args, **kwargs)
         except Exception as err:  # noqa: BLE001
             self._logger.critical(
-                "OpenTelemetry: %s exporter shutdown failed: %s", self._kind, err
+                "OpenTelemetry: %s exporter shutdown failed: %s",
+                self._kind,
+                _detail_for_log(err, self._endpoint),
             )
             return None
 
@@ -494,6 +524,7 @@ class _ResilientExporter:
             return False
 
     def _report_failure(self, detail: Any) -> None:
+        detail = _detail_for_log(detail, self._endpoint)
         with self._lock:
             first = not self._reported
             self._reported = True

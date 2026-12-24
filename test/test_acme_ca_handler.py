@@ -710,30 +710,36 @@ class TestACMEHandler(unittest.TestCase):
 
     @patch("json.loads")
     @patch("josepy.JWKRSA.fields_from_json")
+    @patch("acme2certifier.cahandlers.acme_ca_handler.CAhandler._keyfile_mode_check")
     @patch("builtins.open", mock_open(read_data="csv_dump"), create=True)
     @patch("os.path.exists")
-    def test_034__user_key_load(self, mock_file, mock_key, mock_json):
+    def test_034__user_key_load(self, mock_file, mock_chk, mock_key, mock_json):
         """test user_key_load for an existing file"""
+        self.cahandler.acme_keyfile = "acme_keyfile"
         mock_file.return_value = True
         mock_key.return_value = "loaded_key"
         mock_json.return_value = {"foo": "foo"}
         self.assertEqual("loaded_key", self.cahandler._user_key_load())
         self.assertTrue(mock_key.called)
         self.assertTrue(mock_json.called)
+        mock_chk.assert_called_once_with("acme_keyfile")
         self.assertFalse(self.cahandler.account)
 
     @patch("json.loads")
     @patch("josepy.JWKRSA.fields_from_json")
+    @patch("acme2certifier.cahandlers.acme_ca_handler.CAhandler._keyfile_mode_check")
     @patch("builtins.open", mock_open(read_data="csv_dump"), create=True)
     @patch("os.path.exists")
-    def test_035__user_key_load(self, mock_file, mock_key, mock_json):
+    def test_035__user_key_load(self, mock_file, mock_chk, mock_key, mock_json):
         """test user_key_load for an existing file"""
+        self.cahandler.acme_keyfile = "acme_keyfile"
         mock_file.return_value = True
         mock_key.return_value = "loaded_key"
         mock_json.return_value = {"account": "account"}
         self.assertEqual("loaded_key", self.cahandler._user_key_load())
         self.assertTrue(mock_key.called)
         self.assertTrue(mock_json.called)
+        mock_chk.assert_called_once_with("acme_keyfile")
         self.assertEqual("account", self.cahandler.account)
 
     @patch("json.dumps")
@@ -4169,6 +4175,91 @@ class TestACMEHandler(unittest.TestCase):
                 for line in lcm.output
             )
         )
+
+    def test_201_keyfile_mode_check_restricts(self):
+        """_keyfile_mode_check sets a key file with group or other access to 0600"""
+        import stat
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "acme_account.json")
+            for mode in (0o644, 0o640, 0o604, 0o666):
+                with open(path, "w", encoding="utf8") as fso:
+                    fso.write('{"k":1}')
+                os.chmod(path, mode)
+                with self.assertLogs("test_a2c", level="WARNING") as lcm:
+                    self.cahandler._keyfile_mode_check(path)
+                self.assertEqual(0o600, stat.S_IMODE(os.stat(path).st_mode))
+                self.assertIn(
+                    f"WARNING:test_a2c:File permissions {mode:o} for acme_keyfile '{path}' were too permissive and have been changed to 600. Replace the account key if other local users had access to it.",
+                    lcm.output,
+                )
+
+    @patch("os.chmod")
+    @patch("os.stat")
+    def test_202_keyfile_mode_check_unchanged(self, mock_stat, mock_chmod):
+        """_keyfile_mode_check does not touch a key file only its owner can access"""
+        for st_mode in (0o100600, 0o100400):
+            mock_stat.return_value = Mock(st_mode=st_mode)
+            with self.assertLogs("test_a2c", level="DEBUG") as lcm:
+                self.cahandler._keyfile_mode_check("acme_keyfile")
+            self.assertEqual(
+                ["DEBUG:test_a2c:CAhandler._keyfile_mode_check(acme_keyfile)"],
+                lcm.output,
+            )
+            self.assertFalse(mock_chmod.called)
+
+    @patch("os.chmod")
+    @patch("os.stat")
+    def test_203_keyfile_mode_check_chmod_fails(self, mock_stat, mock_chmod):
+        """_keyfile_mode_check reports a failing chmod as error without raising"""
+        mock_stat.return_value = Mock(st_mode=0o100644)
+        mock_chmod.side_effect = PermissionError("ex_chmod")
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            self.cahandler._keyfile_mode_check("acme_keyfile")
+        mock_chmod.assert_called_once_with("acme_keyfile", 0o600)
+        self.assertEqual(
+            [
+                "ERROR:test_a2c:Could not restrict file permissions for acme_keyfile 'acme_keyfile' to 600: ex_chmod"
+            ],
+            lcm.output,
+        )
+
+    @patch("os.chmod")
+    @patch("os.stat")
+    def test_204_keyfile_mode_check_stat_fails(self, mock_stat, mock_chmod):
+        """_keyfile_mode_check reports a failing stat as error without raising"""
+        mock_stat.side_effect = OSError("ex_stat")
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            self.cahandler._keyfile_mode_check("acme_keyfile")
+        self.assertFalse(mock_chmod.called)
+        self.assertIn(
+            "ERROR:test_a2c:Could not restrict file permissions for acme_keyfile 'acme_keyfile' to 600: ex_stat",
+            lcm.output,
+        )
+
+    def test_205__user_key_load_restricts_existing_keyfile(self):
+        """_user_key_load loads a 0644 key file of a release before 0.46 as 0600"""
+        import stat
+        import tempfile
+
+        key_dic = self._generate_full_jwk().to_json()
+        key_dic["account"] = "account"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "acme_account.json")
+            with open(path, "w", encoding="utf8") as fso:
+                fso.write(json.dumps(key_dic))
+            os.chmod(path, 0o644)
+            self.cahandler.acme_keyfile = path
+            with self.assertLogs("test_a2c", level="INFO") as lcm:
+                user_key = self.cahandler._user_key_load()
+            self.assertIsInstance(user_key, josepy.JWKRSA)
+            self.assertEqual("account", self.cahandler.account)
+            self.assertEqual(0o600, stat.S_IMODE(os.stat(path).st_mode))
+            self.assertIn("INFO:test_a2c:Account account found in keyfile", lcm.output)
+            self.assertTrue(
+                any("were too permissive" in line for line in lcm.output), lcm.output
+            )
 
 
 if __name__ == "__main__":

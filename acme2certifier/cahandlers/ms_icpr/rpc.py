@@ -7,6 +7,8 @@ from impacket.dcerpc.v5 import epm, rpcrt, transport
 from impacket.smb import SMB_DIALECT
 from acme2certifier.cahandlers.ms_icpr.target import Target
 
+logger = logging.getLogger(__name__)
+
 
 def _refuse_smb1(rpctransport: transport.SMBTransport) -> None:
     """refuse the login on a named pipe transport if the server picks SMB1"""
@@ -21,7 +23,7 @@ def _refuse_smb1(rpctransport: transport.SMBTransport) -> None:
         smb_connection = rpctransport.get_smb_connection()
         if smb_connection.getDialect() == SMB_DIALECT:
             smb_connection.getSMBServer().close_session()
-            logging.error(
+            logger.error(
                 "%s selected SMB1 for the named pipe connection. Login refused."
                 % rpctransport.getRemoteHost()
             )
@@ -82,23 +84,23 @@ def get_dynamic_endpoint(interface: bytes, target: str, timeout: int = 5):
     rpctransport = transport.DCERPCTransportFactory(string_binding)
     rpctransport.set_connect_timeout(timeout)
     dce = rpctransport.get_dce_rpc()
-    logging.debug(
+    logger.debug(
         "Trying to resolve dynamic endpoint %s" % repr(uuid.bin_to_string(interface))
     )
     try:
         dce.connect()
     except Exception as err_:
-        logging.warning("Failed to connect to endpoint mapper: %s" % err_)
+        logger.warning("Failed to connect to endpoint mapper: %s" % err_)
         return None
     try:
         endpoint = epm.hept_map(target, interface, protocol="ncacn_ip_tcp", dce=dce)
-        logging.debug(
+        logger.debug(
             "Resolved dynamic endpoint %s to %s"
             % (repr(uuid.bin_to_string(interface)), repr(endpoint))
         )
         return endpoint
     except Exception:
-        logging.debug(
+        logger.debug(
             "Failed to resolve dynamic endpoint %s"
             % repr(uuid.bin_to_string(interface))
         )
@@ -125,17 +127,17 @@ def get_dce_rpc(
             auth_level=auth_level,
             do_kerberos=do_kerberos,
         )
-        logging.debug("Trying to connect to endpoint: %s" % string_binding)
+        logger.debug("Trying to connect to endpoint: %s" % string_binding)
         try:
             dce.connect()
         except Exception as err_:
             if verbose:
-                logging.warning(
+                logger.warning(
                     "Failed to connect to endpoint %s: %s" % (string_binding, err_)
                 )
             return None
 
-        logging.debug("Connected to endpoint: %s" % string_binding)
+        logger.debug("Connected to endpoint: %s" % string_binding)
 
         dce.bind(interface)
 
@@ -152,7 +154,7 @@ def get_dce_rpc(
             # Possible errors:
             # - TCP Port 135 is firewalled off
             # - CertSvc is not running
-            logging.error("Failed to get dynamic TCP endpoint for CertSvc")
+            logger.error("Failed to get dynamic TCP endpoint for CertSvc")
             return None
 
         dce = _try_binding(string_binding, auth_level=auth_level_dyn)

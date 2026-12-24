@@ -347,7 +347,7 @@ class TestACMEHandler(unittest.TestCase):
             lcm.output,
         )
         self.assertIn(
-            "ERROR:test_a2c:Failed to parse key file content as YAML: could not determine a constructor for the tag 'tag:yaml.org,2002:value'\n  in \"<unicode string>\", line 1, column 9:\n    foobar: =\n            ^",
+            "ERROR:test_a2c:Failed to parse key file content as YAML: ConstructorError at line 1 column 9",
             lcm.output,
         )
 
@@ -676,6 +676,23 @@ class TestACMEHandler(unittest.TestCase):
             "ERROR:test_a2c:No key_file specified for EAB profile loading.",
             lcm.output,
         )
+
+    def test_061_keyfile_content_load_no_secret_in_log(self):
+        """EABhandler.keyfile_content_load() a YAML error must not quote the key file"""
+        for content in (
+            "kid:\n  cahandler:\n    api_password: %topsecret\n",
+            "kid:\n  cahandler:\n    api_password: !topsecret\n",
+            "kid:\n  cahandler:\n    api_password: *topsecret\n",
+            "kid:\n\thmac: topsecret\n",
+            '{"kid": {"hmac": "topsecret',
+            '{"kid": {"hmac": "topsecret" "cahandler": {}}}',
+        ):
+            with self.assertLogs("test_a2c", level="DEBUG") as lcm:
+                self.assertFalse(self.eabhandler.keyfile_content_load(content))
+            self.assertIn(
+                "Failed to parse key file content as YAML", "".join(lcm.output)
+            )
+            self.assertNotIn("topsecret", "".join(lcm.output))
 
 
 if __name__ == "__main__":

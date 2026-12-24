@@ -669,6 +669,8 @@ class CAhandler(object):
 
         if os.path.exists(self.acme_keyfile):
             self.logger.debug("CAhandler._user_key_load() opening user_key")
+            # a key file written by a release before 0.46 may be group/world accessible
+            self._keyfile_mode_check(self.acme_keyfile)
             with open(self.acme_keyfile, "r", encoding="utf8") as keyf:
 
                 user_key_dic = json.loads(keyf.read())
@@ -689,6 +691,25 @@ class CAhandler(object):
 
         self.logger.debug("CAhandler._user_key_load() ended with: %s", bool(user_key))
         return user_key
+
+    def _keyfile_mode_check(self, path: str) -> None:
+        """Tighten the mode of the existing key file at *path* to 0600 if needed."""
+        self.logger.debug("CAhandler._keyfile_mode_check(%s)", path)
+        try:
+            st_mode = os.stat(path).st_mode
+            if st_mode & 0o077:
+                os.chmod(path, 0o600)
+                self.logger.warning(
+                    "File permissions %s for acme_keyfile '%s' were too permissive and have been changed to 600. Replace the account key if other local users had access to it.",
+                    oct(st_mode)[-3:],
+                    path,
+                )
+        except Exception as err:
+            self.logger.error(
+                "Could not restrict file permissions for acme_keyfile '%s' to 600: %s",
+                path,
+                err,
+            )
 
     def _keyfile_write(self, path: str, content: str) -> None:
         """Write *content* to *path* with mode 0600 (create or replace)."""

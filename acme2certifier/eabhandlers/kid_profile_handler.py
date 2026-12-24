@@ -23,10 +23,20 @@ class EABhandler(KeyFileEABhandler, EabProfileMixin):
             try:
                 profiles_dic = yaml.safe_load(key_file_content)
             except Exception as err:
-                self.logger.error("Failed to parse key file content as YAML: %s", err)
+                # the text of a YAML error repeats parts of the key file (hmac,
+                # cahandler credentials), so only its type and position are logged
+                position = ""
+                mark = getattr(err, "problem_mark", None)
+                if mark:
+                    position = f" at line {mark.line + 1} column {mark.column + 1}"
+                detail = f"{type(err).__name__}{position}"
+                self.logger.error(
+                    "Failed to parse key file content as YAML: %s",
+                    detail,
+                )
                 if strict:
                     raise EABStoreError(
-                        f"key file content could not be parsed: {err}"
+                        f"key file content could not be parsed: {detail}"
                     ) from err
                 profiles_dic = {}
         if strict and not isinstance(profiles_dic, dict):

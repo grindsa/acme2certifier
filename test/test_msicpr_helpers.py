@@ -932,6 +932,19 @@ class TestMsWcceRequest(unittest.TestCase):
         # after parsing, the array is a list with one bytes object per byte
         self.assertEqual(data, parsed.getData())
 
+    def test_045_debug_logged_below_acme2certifier(self):
+        """ms_icpr modules log via their own acme2certifier.* logger, not via root"""
+        from acme2certifier.cahandlers.ms_icpr import request, rpc, target
+
+        for module in (request, rpc, target):
+            self.assertEqual(module.__name__, module.logger.name)
+        with patch("acme2certifier.cahandlers.ms_icpr.target.Resolver"):
+            resolver = target.DnsResolver()
+        resolver.mappings["host.example"] = "10.0.0.1"
+        with self.assertLogs("acme2certifier", level="DEBUG") as lcm:
+            self.assertEqual("10.0.0.1", resolver.resolve("host.example"))
+        self.assertTrue(any("from cache: 10.0.0.1" in msg for msg in lcm.output))
+
 
 if __name__ == "__main__":
 

@@ -1557,3 +1557,144 @@ def test_056_disabled_and_attribute_edge_returns() -> None:
         "opentelemetry.trace.get_current_span", side_effect=RuntimeError("trace")
     ):
         otel_mod.tag_current_span({otel_mod.ATTR_CAHANDLER: "openssl"})
+
+
+def test_057_init_otel_endpoint_userinfo_not_logged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The exporters get the endpoint login; the start-up record masks it."""
+    exporter_calls: list = []
+
+    def _exporter(**kwargs: Any) -> Any:
+        exporter_calls.append(kwargs)
+        return MagicMock()
+
+    sdk = MagicMock()
+    sdk_dic = {
+        name: sdk
+        for name in (
+            "metrics",
+            "trace",
+            "MeterProvider",
+            "PeriodicExportingMetricReader",
+            "Resource",
+            "TracerProvider",
+            "BatchSpanProcessor",
+            "ALWAYS_ON",
+            "ParentBasedTraceIdRatio",
+        )
+    }
+    sdk_dic["OTLPSpanExporter"] = _exporter
+    sdk_dic["OTLPMetricExporter"] = _exporter
+
+    logger = logging.getLogger("otel-endpoint-userinfo")
+    with patch.object(
+        otel_mod,
+        "load_config",
+        return_value=_cfg(
+            opentelemetry_support="True",
+            endpoint="https://acme-ra:S3cret@collector.example.com",
+            metrics_export="True",
+        ),
+    ):
+        with patch.object(otel_mod, "_import_otel_sdk", return_value=sdk_dic):
+            with caplog.at_level(logging.DEBUG):
+                assert otel_mod.init_otel(logger) is True
+    assert [call["endpoint"] for call in exporter_calls] == [
+        "https://acme-ra:S3cret@collector.example.com/v1/traces",
+        "https://acme-ra:S3cret@collector.example.com/v1/metrics",
+    ]
+    messages = [r.getMessage() for r in caplog.records]
+    assert any("endpoint=https://***@collector.example.com," in m for m in messages)
+    assert not any("S3cret" in m for m in messages)
+
+
+def test_058_init_otel_setup_failure_endpoint_userinfo_not_logged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A setup error quoting the endpoint URL is logged with userinfo masked."""
+
+    def _exporter(**kwargs: Any) -> Any:
+        raise ValueError(f"invalid endpoint {kwargs['endpoint']}")
+
+    sdk = MagicMock()
+    sdk_dic = {
+        name: sdk for name in ("trace", "Resource", "TracerProvider", "ALWAYS_ON")
+    }
+    sdk_dic["OTLPSpanExporter"] = _exporter
+
+    with patch.object(
+        otel_mod,
+        "load_config",
+        return_value=_cfg(
+            opentelemetry_support="True",
+            endpoint="https://acme-ra:S3cret@collector.example.com",
+        ),
+    ):
+        with patch.object(otel_mod, "_import_otel_sdk", return_value=sdk_dic):
+            with caplog.at_level(logging.DEBUG):
+                assert otel_mod.init_otel() is False
+    messages = [r.getMessage() for r in caplog.records]
+    assert any(
+        "initialization failed (invalid endpoint "
+        "https://***@collector.example.com/v1/traces)" in m
+        for m in messages
+    )
+    assert not any("S3cret" in m for m in messages)
+
+
+def test_059_resilient_exporter_endpoint_userinfo_not_logged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Export and shutdown failures are logged with the endpoint userinfo masked."""
+    endpoint = "http://acme-ra:S3c/ret@collector.example.com:4318"
+
+    class _Failing:
+        def __init__(self, detail: str) -> None:
+            self._detail = detail
+
+        def export(self, _batch: Any) -> Any:
+            raise ValueError(self._detail)
+
+        def shutdown(self) -> None:
+            raise ValueError(self._detail)
+
+    logger = logging.getLogger("otel-resilient-userinfo")
+    with caplog.at_level(logging.DEBUG, logger="otel-resilient-userinfo"):
+        for detail in (
+            # whole URL quoted, then only the userinfo ahead of the first "/"
+            f"Failed to parse: {endpoint}/v1/traces",
+            "Failed to parse: 'acme-ra:S3c' is not a valid host or port",
+        ):
+            wrapper = otel_mod._ResilientExporter(
+                _Failing(detail), logger, kind="spans", endpoint=endpoint
+            )
+            wrapper.export([])
+            wrapper.export([])
+            wrapper.shutdown()
+    messages = [r.getMessage() for r in caplog.records]
+    assert len(messages) == 6
+    assert any(
+        "Failed to parse: http://***@collector.example.com:4318/v1/traces" in m
+        for m in messages
+    )
+    assert any(
+        "Failed to parse: '***' is not a valid host or port" in m for m in messages
+    )
+    assert not any("S3c" in m for m in messages)
+
+
+def test_060_endpoint_for_log() -> None:
+    """Log helpers mask userinfo and leave text without a login untouched."""
+    assert (
+        otel_mod._endpoint_for_log("http://127.0.0.1:4318") == "http://127.0.0.1:4318"
+    )
+    assert (
+        otel_mod._endpoint_for_log("http://user:p@ss/w@otel:4318/v1/traces")
+        == "http://***@otel:4318/v1/traces"
+    )
+    assert otel_mod._detail_for_log("connection refused", "") == "connection refused"
+    assert (
+        otel_mod._detail_for_log("connection refused", "http://127.0.0.1:4318")
+        == "connection refused"
+    )

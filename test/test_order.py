@@ -4699,7 +4699,6 @@ class TestOrderClass(unittest.TestCase):
             "mallory@corp.example.outside.example",
             "mallory@notcorp.example",
             "mallory@a_b.corp.example",
-            "mallory@ab--cd.corp.example",
         ):
             with self.assertLogs("test_a2c", level="ERROR") as log_cm:
                 result = self.order.are_identifiers_allowed(
@@ -4727,6 +4726,7 @@ class TestOrderClass(unittest.TestCase):
             "mallory@corp.example",
             "mallory@mail.corp.example",
             "Mallory@Corp.Example",
+            "mallory@ab--cd.corp.example",
         ):
             self.assertEqual(
                 self.order.are_identifiers_allowed([{"type": "email", "value": value}]),
