@@ -20,6 +20,7 @@ from acme2certifier.acme_srv.helper import (
     error_dic_get,
     load_config,
     ca_handler_load,
+    cahandler_lookup,
     uts_now,
     cert_serial_get,
     cert_aki_get,
@@ -199,6 +200,7 @@ class Renewalinfo(object):
         self._force_missing_logged = False
         self.repository = RenewalinfoRepository(self.dbstore, self.logger)
         self.cahandler = None
+        self.cahandler_registry = None
 
     def _assign_config_option(
         self,
@@ -884,6 +886,23 @@ class Renewalinfo(object):
         )
         return (serial, aki)
 
+    def _cahandler_match(self, renewalinfo_string: str) -> bool:
+        """True when the default handler may answer ARI for this certid."""
+        self.logger.debug("Renewalinfo._cahandler_match()")
+        if not (self.cahandler_registry and self.cahandler_registry.multi_handler):
+            return True
+        try:
+            cert_dic = self._lookup_certificate_by_renewalinfo(renewalinfo_string)
+        except Exception as err_:
+            self.logger.error("Error when looking up certificate: %s", err_)
+            return False
+        if not cert_dic or not cert_dic.get("cert_raw"):
+            return True
+        stored_name = cahandler_lookup(self.logger, cert_raw=cert_dic["cert_raw"])
+        result = not stored_name or stored_name == getattr(self.cahandler, "name", None)
+        self.logger.debug("Renewalinfo._cahandler_match() ended with: %s", result)
+        return result
+
     def get(self, url: str) -> Dict[str, str]:
         """Get renewal information (backwards compatible public method)"""
         self.logger.debug("Renewalinfo.get()")
@@ -893,8 +912,10 @@ class Renewalinfo(object):
 
         renewalinfo_string = self._parse_renewalinfo_string_from_url(url)
         self._effective_config = self.config
-        if self.config.renewalinfo_lookup and hasattr(
-            self.cahandler, "lookup_renewalinfo"
+        if (
+            self.config.renewalinfo_lookup
+            and hasattr(self.cahandler, "lookup_renewalinfo")
+            and self._cahandler_match(renewalinfo_string)
         ):
             with self.cahandler(None, self.logger) as ca_handler:
                 # get renewal info from CA handler
