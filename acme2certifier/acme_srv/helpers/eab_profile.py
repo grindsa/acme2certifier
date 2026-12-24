@@ -44,7 +44,7 @@ def list_regex_check(logger: logging.Logger, entry: str, list_: List[str]) -> bo
 
     A leading ``*.`` is a DNS wildcard and is checked with
     :func:`is_domain_whitelisted`. Every other entry stays a Python regular
-    expression.
+    expression. Both kinds are matched case-insensitively.
     """
     logger.debug("EABhandler._list_regex_check()")
     # a trailing DNS root dot names the same host: host.foo.bar. equals host.foo.bar
@@ -57,7 +57,9 @@ def list_regex_check(logger: logging.Logger, entry: str, list_: List[str]) -> bo
                 check_result = True
                 break
             continue
-        regex_compiled = re.compile(pattern)
+        # host names carry no case and the shipped callers hand entry over in
+        # lower case: an entry spelled "^DC01\\.foo\\.bar$" has to match as well
+        regex_compiled = re.compile(pattern, re.IGNORECASE)
         if bool(regex_compiled.search(entry)):
             check_result = True
             break

@@ -7,7 +7,11 @@ import sys
 import os
 import unittest
 import configparser
+import base64
 import datetime
+import tempfile
+import threading
+import time
 from unittest.mock import patch, mock_open, Mock
 from OpenSSL import crypto
 import hashlib
@@ -2126,6 +2130,8 @@ class TestACMEHandler(unittest.TestCase):
         self.assertTrue(mock_name.called)
         self.assertTrue(mock_nameattr.called)
 
+    @patch("acme2certifier.cahandlers.openssl_ca_handler.CAhandler._crl_save")
+    @patch("acme2certifier.cahandlers.openssl_ca_handler.fcntl.flock")
     @patch(
         "acme2certifier.cahandlers.openssl_ca_handler.cert_issued_by",
         return_value=True,
@@ -2156,10 +2162,12 @@ class TestACMEHandler(unittest.TestCase):
         mock_file,
         mock_datetime,
         mock_issued,
+        mock_flock,
+        mock_save,
     ):
         """test revoke)()"""
         self.cahandler.issuer_dict = {"issuing_ca_crl": "issuing_ca_crl"}
-        mock_ca_load.return_value = ("ca_key", "ca_cert")
+        mock_ca_load.return_value = ("ca_key", Mock())
         mock_serial.return_value = 42
         mock_crl = Mock()
         mock_crl.issuer = "issuer"
@@ -2178,8 +2186,12 @@ class TestACMEHandler(unittest.TestCase):
         self.assertTrue(mock_revoke.called)
         self.assertTrue(mock_file.called)
         self.assertTrue(mock_now.called)
-        mock_issued.assert_called_with(self.logger, "cert", "ca_cert")
+        self.assertTrue(mock_flock.called)
+        self.assertTrue(mock_save.called)
+        mock_issued.assert_called_with(self.logger, "cert", mock_ca_load.return_value[1])
 
+    @patch("acme2certifier.cahandlers.openssl_ca_handler.CAhandler._crl_save")
+    @patch("acme2certifier.cahandlers.openssl_ca_handler.fcntl.flock")
     @patch(
         "acme2certifier.cahandlers.openssl_ca_handler.cert_issued_by",
         return_value=True,
@@ -2210,6 +2222,8 @@ class TestACMEHandler(unittest.TestCase):
         mock_file,
         mock_datetime,
         mock_issued,
+        mock_flock,
+        mock_save,
     ):
         """test revoke)()"""
         self.cahandler.issuer_dict = {"issuing_ca_crl": "issuing_ca_crl"}
@@ -2232,7 +2246,11 @@ class TestACMEHandler(unittest.TestCase):
         self.assertTrue(mock_revoke.called)
         self.assertTrue(mock_file.called)
         self.assertTrue(mock_now.called)
+        self.assertTrue(mock_flock.called)
+        self.assertTrue(mock_save.called)
 
+    @patch("acme2certifier.cahandlers.openssl_ca_handler.CAhandler._crl_save")
+    @patch("acme2certifier.cahandlers.openssl_ca_handler.fcntl.flock")
     @patch(
         "acme2certifier.cahandlers.openssl_ca_handler.cert_issued_by",
         return_value=True,
@@ -2265,6 +2283,8 @@ class TestACMEHandler(unittest.TestCase):
         mock_datetime,
         mock_instance,
         mock_issued,
+        mock_flock,
+        mock_save,
     ):
         """test revoke)()"""
         self.cahandler.issuer_dict = {"issuing_ca_crl": "issuing_ca_crl"}
@@ -2294,6 +2314,8 @@ class TestACMEHandler(unittest.TestCase):
         self.assertFalse(mock_revoke.called)
         self.assertTrue(mock_file.called)
         self.assertTrue(mock_now.called)
+        self.assertTrue(mock_flock.called)
+        self.assertFalse(mock_save.called)
 
     @patch("acme2certifier.cahandlers.openssl_ca_handler.datetime")
     @patch("acme2certifier.cahandlers.openssl_ca_handler.CAhandler._cert_expiry_get")
@@ -2934,6 +2956,397 @@ class TestACMEHandler(unittest.TestCase):
         self.assertTrue(
             self.cahandler._shortname_allowed_for_san(
                 "host", ["host", "host.intra.net"]
+            )
+        )
+
+    def _crl_test_ca_create(self, tmp_dir):
+        """create root ca, issuing ca and a leaf certificate for crl tests"""
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from cryptography.x509.oid import NameOID
+
+        now = datetime.datetime.now(datetime.timezone.utc)
+
+        def _cert_create(subject, issuer, public_key, signing_key, is_ca):
+            """sign a certificate"""
+            return (
+                x509.CertificateBuilder()
+                .subject_name(subject)
+                .issuer_name(issuer)
+                .public_key(public_key)
+                .serial_number(x509.random_serial_number())
+                .not_valid_before(now - datetime.timedelta(days=1))
+                .not_valid_after(now + datetime.timedelta(days=30))
+                .add_extension(
+                    x509.BasicConstraints(ca=is_ca, path_length=None), critical=True
+                )
+                .sign(signing_key, hashes.SHA256())
+            )
+
+
+        root_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "root-ca")])
+        sub_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "sub-ca")])
+        leaf_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "leaf")])
+        root_key = ec.generate_private_key(ec.SECP256R1())
+        sub_key = ec.generate_private_key(ec.SECP256R1())
+        leaf_key = ec.generate_private_key(ec.SECP256R1())
+        sub_cert = _cert_create(
+            sub_name, root_name, sub_key.public_key(), root_key, True
+        )
+        leaf_cert = _cert_create(
+            leaf_name, sub_name, leaf_key.public_key(), sub_key, False
+        )
+
+        with open(os.path.join(tmp_dir, "sub-ca-key.pem"), "wb") as fso:
+            fso.write(
+                sub_key.private_bytes(
+                    serialization.Encoding.PEM,
+                    serialization.PrivateFormat.PKCS8,
+                    serialization.NoEncryption(),
+                )
+            )
+        with open(os.path.join(tmp_dir, "sub-ca-cert.pem"), "wb") as fso:
+            fso.write(sub_cert.public_bytes(serialization.Encoding.PEM))
+
+        self.cahandler.issuer_dict = {
+            "issuing_ca_key": os.path.join(tmp_dir, "sub-ca-key.pem"),
+            "issuing_ca_cert": os.path.join(tmp_dir, "sub-ca-cert.pem"),
+            "issuing_ca_crl": os.path.join(tmp_dir, "sub-ca-crl.pem"),
+        }
+        # the leaf the way an acme client sends it in a revokeCert request
+        leaf_b64 = (
+            base64.urlsafe_b64encode(leaf_cert.public_bytes(serialization.Encoding.DER))
+            .decode()
+            .rstrip("=")
+        )
+        return (root_name, sub_key, sub_cert, leaf_cert, leaf_b64)
+
+    def test_190_revoke_crl_created(self):
+        """crl created by revoke() is issued by the issuing ca and not expired"""
+        from cryptography import x509
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            _root_name, sub_key, sub_cert, leaf_cert, leaf_b64 = (
+                self._crl_test_ca_create(tmp_dir)
+            )
+            self.assertEqual((200, None, None), self.cahandler.revoke(leaf_b64))
+            with open(self.cahandler.issuer_dict["issuing_ca_crl"], "rb") as fso:
+                crl = x509.load_pem_x509_crl(fso.read())
+
+        self.assertEqual(sub_cert.subject, crl.issuer)
+        self.assertNotEqual(sub_cert.issuer, crl.issuer)
+        self.assertTrue(crl.is_signature_valid(sub_key.public_key()))
+        self.assertEqual(
+            datetime.timedelta(days=7),
+            crl.next_update_utc - crl.last_update_utc,
+        )
+        self.assertIsNotNone(
+            crl.get_revoked_certificate_by_serial_number(leaf_cert.serial_number)
+        )
+
+    def test_191_revoke_crl_existing(self):
+        """revoke() keeps the entries of an existing crl and corrects its issuer"""
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root_name, sub_key, sub_cert, leaf_cert, leaf_b64 = (
+                self._crl_test_ca_create(tmp_dir)
+            )
+            # crl as older versions wrote it: named after the parent ca and expired
+            crl_dt = datetime.datetime.now(datetime.timezone.utc).replace(
+                microsecond=0
+            ) - datetime.timedelta(days=1)
+            old_crl = (
+                x509.CertificateRevocationListBuilder()
+                .issuer_name(root_name)
+                .last_update(crl_dt)
+                .next_update(crl_dt)
+                .add_revoked_certificate(
+                    x509.RevokedCertificateBuilder()
+                    .serial_number(4711)
+                    .revocation_date(crl_dt)
+                    .build()
+                )
+                .sign(sub_key, hashes.SHA256())
+            )
+            with open(self.cahandler.issuer_dict["issuing_ca_crl"], "wb") as fso:
+                fso.write(old_crl.public_bytes(serialization.Encoding.PEM))
+
+            self.assertEqual((200, None, None), self.cahandler.revoke(leaf_b64))
+            with open(self.cahandler.issuer_dict["issuing_ca_crl"], "rb") as fso:
+                crl = x509.load_pem_x509_crl(fso.read())
+            # revoking the same certificate once more must be refused
+            self.assertEqual(
+                (
+                    400,
+                    "urn:ietf:params:acme:error:alreadyRevoked",
+                    "Certificate has already been revoked",
+                ),
+                self.cahandler.revoke(leaf_b64),
+            )
+
+        self.assertEqual(sub_cert.subject, crl.issuer)
+        self.assertTrue(crl.is_signature_valid(sub_key.public_key()))
+        self.assertEqual(
+            datetime.timedelta(days=7),
+            crl.next_update_utc - crl.last_update_utc,
+        )
+        self.assertGreater(
+            crl.next_update_utc, datetime.datetime.now(datetime.timezone.utc)
+        )
+        self.assertIsNotNone(crl.get_revoked_certificate_by_serial_number(4711))
+        self.assertIsNotNone(
+            crl.get_revoked_certificate_by_serial_number(leaf_cert.serial_number)
+        )
+
+    def test_192_crl_lock(self):
+        """CAhandler._crl_lock() excludes a second holder and is freed on exit"""
+        import fcntl
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            self.cahandler.issuer_dict = {"issuing_ca_crl": f"{tmp_dir}/crl.pem"}
+            with self.cahandler._crl_lock():
+                # taking the lock must not leave an empty crl behind
+                self.assertEqual(["crl.pem.lock"], os.listdir(tmp_dir))
+                with open(f"{tmp_dir}/crl.pem.lock", "ab") as lockf:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(lockf, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with open(f"{tmp_dir}/crl.pem.lock", "ab") as lockf:
+                fcntl.flock(lockf, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_193_crl_lock(self):
+        """CAhandler._crl_lock() is freed when the update raises"""
+        import fcntl
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            self.cahandler.issuer_dict = {"issuing_ca_crl": f"{tmp_dir}/crl.pem"}
+            with self.assertRaises(ValueError):
+                with self.cahandler._crl_lock():
+                    raise ValueError("update failed")
+            with open(f"{tmp_dir}/crl.pem.lock", "ab") as lockf:
+                fcntl.flock(lockf, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_194_crl_save(self):
+        """CAhandler._crl_save() writes a new crl and replaces an existing one"""
+        crl = Mock()
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            self.cahandler.issuer_dict = {"issuing_ca_crl": f"{tmp_dir}/crl.pem"}
+            crl.public_bytes.return_value = b"crl1"
+            self.cahandler._crl_save(crl)
+            with open(f"{tmp_dir}/crl.pem", "rb") as fso:
+                self.assertEqual(b"crl1", fso.read())
+            # the mode set on the crl must still be there after an update
+            os.chmod(f"{tmp_dir}/crl.pem", 0o640)
+            crl.public_bytes.return_value = b"crl2"
+            self.cahandler._crl_save(crl)
+            with open(f"{tmp_dir}/crl.pem", "rb") as fso:
+                self.assertEqual(b"crl2", fso.read())
+            self.assertEqual(0o640, os.stat(f"{tmp_dir}/crl.pem").st_mode & 0o777)
+            self.assertEqual(["crl.pem"], os.listdir(tmp_dir))
+
+    def test_195_crl_save(self):
+        """CAhandler._crl_save() writes to the target of a symlinked crl"""
+        crl = Mock()
+        crl.public_bytes.return_value = b"crl2"
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            os.mkdir(f"{tmp_dir}/pub")
+            with open(f"{tmp_dir}/pub/crl.pem", "wb") as fso:
+                fso.write(b"crl1")
+            os.symlink(f"{tmp_dir}/pub/crl.pem", f"{tmp_dir}/crl.pem")
+            self.cahandler.issuer_dict = {"issuing_ca_crl": f"{tmp_dir}/crl.pem"}
+            self.cahandler._crl_save(crl)
+            self.assertTrue(os.path.islink(f"{tmp_dir}/crl.pem"))
+            with open(f"{tmp_dir}/pub/crl.pem", "rb") as fso:
+                self.assertEqual(b"crl2", fso.read())
+            self.assertEqual(["crl.pem"], os.listdir(f"{tmp_dir}/pub"))
+
+    @patch("os.replace")
+    def test_196_crl_save(self, mock_replace):
+        """CAhandler._crl_save() leaves the old crl in place if the update fails"""
+        crl = Mock()
+        crl.public_bytes.return_value = b"crl2"
+        mock_replace.side_effect = OSError("replace failed")
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            with open(f"{tmp_dir}/crl.pem", "wb") as fso:
+                fso.write(b"crl1")
+            self.cahandler.issuer_dict = {"issuing_ca_crl": f"{tmp_dir}/crl.pem"}
+            with self.assertRaises(OSError):
+                self.cahandler._crl_save(crl)
+            with open(f"{tmp_dir}/crl.pem", "rb") as fso:
+                self.assertEqual(b"crl1", fso.read())
+            self.assertEqual(["crl.pem"], os.listdir(tmp_dir))
+
+    @patch(
+        "acme2certifier.cahandlers.openssl_ca_handler.cert_issued_by",
+        return_value=True,
+    )
+    @patch("acme2certifier.cahandlers.openssl_ca_handler.cert_serial_get")
+    def test_197_revoke(self, mock_serial, mock_issued):
+        """CAhandler.revoke() keeps every entry when revocations run in parallel"""
+        from cryptography import x509
+
+        mock_serial.side_effect = lambda _logger, cert: int(cert)
+        crlobject_build = self.cahandler._crlobject_build
+
+        def crlobject_build_slow(ca_cert, serial):
+            """hold the update between read and write until the others are in"""
+            result = crlobject_build(ca_cert, serial)
+            time.sleep(0.2)
+            return result
+
+        serial_list = [1, 2, 3]
+        result_list = []
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            self.cahandler.issuer_dict = {
+                "issuing_ca_key": self.dir_path + "/ca/sub-ca-key.pem",
+                "passphrase": b"Test1234",
+                "issuing_ca_cert": self.dir_path + "/ca/sub-ca-cert.pem",
+                "issuing_ca_crl": f"{tmp_dir}/crl.pem",
+            }
+            thread_list = [
+                threading.Thread(
+                    target=lambda serial=serial: result_list.append(
+                        self.cahandler.revoke(str(serial))
+                    )
+                )
+                for serial in serial_list
+            ]
+            with patch.object(
+                self.cahandler, "_crlobject_build", side_effect=crlobject_build_slow
+            ):
+                for thread in thread_list:
+                    thread.start()
+                for thread in thread_list:
+                    thread.join()
+            with open(f"{tmp_dir}/crl.pem", "rb") as fso:
+                crl = x509.load_pem_x509_crl(fso.read())
+            self.assertEqual([(200, None, None)] * len(serial_list), result_list)
+            self.assertEqual(serial_list, sorted(entry.serial_number for entry in crl))
+            # revoking one of them again is refused on the basis of the crl
+            self.assertEqual(
+                (
+                    400,
+                    "urn:ietf:params:acme:error:alreadyRevoked",
+                    "Certificate has already been revoked",
+                ),
+                self.cahandler.revoke("1"),
+            )
+        self.assertTrue(mock_issued.called)
+
+    def test_198_string_wlbl_check(self):
+        """CAhandler._string_wlbl_check blocked_domainlist wildcard with a label refused by IDNA2008"""
+        white_list = []
+        black_list = ["*.eu--west.bar.foo"]
+        self.assertFalse(
+            self.cahandler._string_wlbl_check(
+                "host.eu--west.bar.foo", white_list, black_list
+            )
+        )
+        self.assertTrue(
+            self.cahandler._string_wlbl_check("host.bar.foo", white_list, black_list)
+        )
+
+    def test_199_string_wlbl_check(self):
+        """CAhandler._string_wlbl_check blocked_domainlist wildcard which can never match blocks all"""
+        white_list = ["*.bar.foo"]
+        entry_list = ["host.blocked.bar.foo", "block-all.bar.foo", "host.bar.foo"]
+        invalid_list = [
+            r"*.blocked\.bar\.foo",
+            "*.blocked.bar.foo$",
+            "*.*.bar.foo",
+            "*.",
+        ]
+        for invalid in invalid_list:
+            black_list = ["faulty.bar.foo$", invalid]
+            for entry in entry_list:
+                with self.assertLogs("test_a2c", level="INFO") as lcm:
+                    self.assertFalse(
+                        self.cahandler._string_wlbl_check(entry, white_list, black_list)
+                    )
+                self.assertIn(
+                    f"ERROR:test_a2c:Invalid wildcard entry in blocked_domainlist. Block all domains: {[invalid]}",
+                    lcm.output,
+                )
+
+    def test_200_string_wlbl_check(self):
+        """CAhandler._string_wlbl_check valid wildcard and regex entries in blocked_domainlist"""
+        white_list = ["*.bar.foo"]
+        black_list = ["*.blocked.bar.foo", r"faulty\.bar\.foo$"]
+        self.assertFalse(
+            self.cahandler._string_wlbl_check(
+                "host.blocked.bar.foo", white_list, black_list
+            )
+        )
+        self.assertFalse(
+            self.cahandler._string_wlbl_check("faulty.bar.foo", white_list, black_list)
+        )
+        self.assertTrue(
+            self.cahandler._string_wlbl_check("host.bar.foo", white_list, black_list)
+        )
+
+    @patch("acme2certifier.cahandlers.openssl_ca_handler.csr_cn_get")
+    @patch("acme2certifier.cahandlers.openssl_ca_handler.chk_san_lists_get")
+    def test_201_csr_check(self, mock_san, mock_cn):
+        """CAhandler._csr_check refuses a name below a blocked wildcard which can never match"""
+        mock_san.return_value = (["host.blocked.bar.foo"], [])
+        mock_cn.return_value = None
+        self.cahandler.allowed_domainlist = ["*.bar.foo"]
+        self.cahandler.blocked_domainlist = [r"*.blocked\.bar\.foo"]
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            self.assertEqual(
+                (False, "host.blocked.bar.foo"), self.cahandler._csr_check("csr")
+            )
+        self.assertIn(
+            "WARNING:test_a2c:CSR check failed: domain not allowed by allowed_domainlist/blocked_domainlist",
+            lcm.output,
+        )
+
+    def test_202_list_regex_check_case_insensitive(self):
+        """CAhandler._list_regex_check ignores case of a regex entry"""
+        self.assertTrue(
+            self.cahandler._list_regex_check("dc01.foo.bar", [r"^DC01\.foo\.bar$"])
+        )
+        self.assertTrue(
+            self.cahandler._list_regex_check("DC01.foo.bar", [r"^dc01\.foo\.bar$"])
+        )
+        self.assertFalse(
+            self.cahandler._list_regex_check("dc02.foo.bar", [r"^DC01\.foo\.bar$"])
+        )
+        # upper-case escapes (\S, \D) still mean what they meant
+        self.assertTrue(self.cahandler._list_regex_check("dc01.foo.bar", [r"^\S+$"]))
+        self.assertFalse(self.cahandler._list_regex_check("dc01.foo.bar", [r"^\D+$"]))
+
+    def test_203_string_wlbl_check_case_insensitive(self):
+        """CAhandler._string_wlbl_check blocked/allowed regex entry with capital letters"""
+        self.assertFalse(
+            self.cahandler._string_wlbl_check("dc01.foo.bar", [], [r"^DC01\.foo\.bar$"])
+        )
+        self.assertTrue(
+            self.cahandler._string_wlbl_check("dc02.foo.bar", [], [r"^DC01\.foo\.bar$"])
+        )
+        # a wildcard entry of the same list behaves alike
+        self.assertFalse(
+            self.cahandler._string_wlbl_check(
+                "a.vault.foo.bar", [], ["*.VAULT.foo.bar"]
+            )
+        )
+        self.assertTrue(
+            self.cahandler._string_wlbl_check("dc01.foo.bar", [r"\.FOO\.bar$"], [])
+        )
+        # an allow-list expression that excludes a prefix must keep the name out
+        self.assertFalse(
+            self.cahandler._string_wlbl_check(
+                "dc01.foo.bar", [r"^(?!DC)[^.]+\.foo\.bar$"], []
+            )
+        )
+
+    def test_204_string_wlbl_check_wildcard_covers_capital_regex_host(self):
+        """CAhandler._string_wlbl_check wildcard covers a host blocked by a capitalised regex"""
+        self.assertFalse(
+            self.cahandler._string_wlbl_check(
+                "*.foo.bar", ["*.foo.bar"], [r"^DC01\.foo\.bar$"]
             )
         )
 

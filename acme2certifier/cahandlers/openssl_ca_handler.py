@@ -6,7 +6,9 @@ import os
 import datetime
 import json
 import re
-from typing import Any, List, Tuple, Dict, Optional
+import shutil
+from contextlib import contextmanager
+from typing import Any, Iterator, List, Tuple, Dict, Optional
 import base64
 import uuid
 from cryptography import x509
@@ -21,6 +23,12 @@ from cryptography.x509 import (
     SubjectAlternativeName,
 )
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover
+    # no fcntl on this platform - crl updates run without a lock
+    fcntl = None
 
 # pylint: disable=e0401
 from acme2certifier.acme_srv.helper import (
@@ -48,7 +56,10 @@ from acme2certifier.acme_srv.helper import (
     is_single_label_name,
     is_shortname_denied,
 )
-from acme2certifier.acme_srv.helpers.domain_utils import _is_covering_fqdn_sibling
+from acme2certifier.acme_srv.helpers.domain_utils import (
+    _is_covering_fqdn_sibling,
+    encode_domain,
+)
 from acme2certifier.acme_srv.helpers.eab_profile import (
     chk_san_lists_get,
     list_regex_check,
@@ -58,6 +69,8 @@ from acme2certifier.acme_srv.helpers.global_variables import CONFIGURATION_ERROR
 
 BLOCK_ALL_DOMAIN = "block.all"
 ACME_ERR_SERVER_INTERNAL = "urn:ietf:params:acme:error:serverInternal"
+# days between thisUpdate and nextUpdate of the crl (as stated in docs/openssl.md)
+CRL_NEXT_UPDATE_DAYS = 7
 _TRIGGER_ENDED_WITH_ERROR = "CAhandler.trigger() ended with error: %s"
 _SHORTNAME_ALLOWED_ENDED_FALSE = (
     "CAhandler._shortname_allowed_for_san() ended with False"
@@ -738,7 +751,7 @@ class CAhandler(object):
                     break
                 label = hostname_entry.group(1).replace("\\", "").split(".", 1)[0]
                 if label and "*" not in label:
-                    regex_compiled = re.compile(pattern)
+                    regex_compiled = re.compile(pattern, re.IGNORECASE)
                     if bool(regex_compiled.search(f"{label.lower()}.{zone}")):
                         check_result = True
                         break
@@ -765,6 +778,28 @@ class CAhandler(object):
         self.logger.debug("CAhandler._pemcertchain_generate() ended")
         return pem_chain
 
+    def _blocklist_invalid_check(self, black_list: List[str]) -> bool:
+        """check blocked_domainlist for wildcard entries which can never match"""
+        self.logger.debug("CAhandler._blocklist_invalid_check()")
+
+        # entries starting with *. are DNS wildcards; what follows has to be a hostname
+        invalid_list = [
+            pattern
+            for pattern in black_list
+            if pattern.startswith("*.")
+            and not encode_domain(self.logger, pattern.lower().strip())
+        ]
+        if invalid_list:
+            self.logger.error(
+                "Invalid wildcard entry in blocked_domainlist. Block all domains: %s",
+                invalid_list,
+            )
+
+        self.logger.debug(
+            "CAhandler._blocklist_invalid_check() ended with: %s", bool(invalid_list)
+        )
+        return bool(invalid_list)
+
     def _string_wlbl_check(
         self, entry: str, white_list: List[str], black_list: List[str]
     ) -> bool:
@@ -782,6 +817,9 @@ class CAhandler(object):
                 # we need to check blocked_domainlist if there is a blocked_domainlist and wl check passed
                 if self._list_check(entry, black_list):
                     self.logger.debug("%s in black_list", entry)
+                elif self._blocklist_invalid_check(black_list):
+                    # fail closed if a block entry cannot be evaluated
+                    self.logger.debug("%s refused as black_list is invalid", entry)
                 elif self._wildcard_blocked_check(entry, black_list):
                     # the wildcard cert would also be valid for a blocked host below it
                     self.logger.debug("%s covers a name in black_list", entry)
@@ -1109,7 +1147,8 @@ class CAhandler(object):
                 crl_data = fso.read()
                 crl = x509.load_pem_x509_crl(crl_data, default_backend())
             builder = x509.CertificateRevocationListBuilder()
-            builder = builder.issuer_name(crl.issuer)
+            # issuer of the crl is the ca signing it - not the name stored in the file
+            builder = builder.issuer_name(ca_cert.subject)
             # add crl certificates from file to the new crl object
             for revserial in crl:
                 builder = builder.add_revoked_certificate(revserial)  # pragma: no cover
@@ -1123,11 +1162,53 @@ class CAhandler(object):
                 self.issuer_dict["issuing_ca_crl"],
             )
             builder = x509.CertificateRevocationListBuilder()
-            builder = builder.issuer_name(ca_cert.issuer)
+            builder = builder.issuer_name(ca_cert.subject)
             ret = None
 
         self.logger.debug("CAhandler._crlobject_build() ended")
         return (builder, ret)
+
+    @contextmanager
+    def _crl_lock(self) -> Iterator[None]:
+        """allow one crl update at a time (threads and worker processes)"""
+        self.logger.debug("CAhandler._crl_lock()")
+
+        # every update swaps the crl for a new file, so the lock is taken on
+        # a companion file that stays in place
+        crl_file = os.path.realpath(self.issuer_dict["issuing_ca_crl"])
+        with open(f"{crl_file}.lock", "ab") as lockf:
+            if fcntl:
+                # closing the file gives the lock back
+                fcntl.flock(lockf, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                self.logger.debug("CAhandler._crl_lock() ended")
+
+    def _crl_save(self, crl: x509.CertificateRevocationList) -> None:
+        """write crl to disk"""
+        self.logger.debug("CAhandler._crl_save()")
+
+        # follow symlinks - the file they point to is the one to be replaced
+        crl_file = os.path.realpath(self.issuer_dict["issuing_ca_crl"])
+
+        # the new crl is written to a file of its own and renamed afterwards.
+        # That way the crl on disk is always complete, even if we get interrupted
+        tmp_file = f"{crl_file}.{uuid.uuid4().hex}.tmp"
+        try:
+            with open(tmp_file, "wb") as fso:
+                fso.write(crl.public_bytes(serialization.Encoding.PEM))
+                fso.flush()
+                os.fsync(fso.fileno())
+            if os.path.exists(crl_file):
+                # the new file takes over the mode of the crl it replaces
+                shutil.copymode(crl_file, tmp_file)
+            os.replace(tmp_file, crl_file)
+        finally:
+            if os.path.exists(tmp_file):
+                os.unlink(tmp_file)
+
+        self.logger.debug("CAhandler._crl_save() ended")
 
     def _revoke_return(self, code: int, message: str = None, detail: str = None):
         """Build revoke response tuple."""
@@ -1200,37 +1281,39 @@ class CAhandler(object):
                 "Certificate was not issued by this CA",
             )
 
-        # build crl object
-        builder, ret = self._crlobject_build(ca_cert, serial)
+        # reading the crl, adding the entry and writing it back is one step.
+        # Two revocations overlapping here would lose the entry of the first writer
+        with self._crl_lock():
+            # build crl object
+            builder, ret = self._crlobject_build(ca_cert, serial)
 
-        if isinstance(ret, x509.RevokedCertificate):
-            self.logger.warning("Certificate revoke failed: already revoked")
-            return self._revoke_return(
-                400,
-                "urn:ietf:params:acme:error:alreadyRevoked",
-                "Certificate has already been revoked",
+            if isinstance(ret, x509.RevokedCertificate):
+                self.logger.warning("Certificate revoke failed: already revoked")
+                return self._revoke_return(
+                    400,
+                    "urn:ietf:params:acme:error:alreadyRevoked",
+                    "Certificate has already been revoked",
+                )
+
+            # this is the revocation operation
+            revoked_dt = datetime.datetime.strptime(rev_date, rev_date_format)
+            revoked_entry = (
+                x509.RevokedCertificateBuilder()
+                .serial_number(serial)
+                .revocation_date(revoked_dt)
+                .build(default_backend())
+            )
+            builder = builder.add_revoked_certificate(revoked_entry)
+
+            # Sign the CRL
+            crl = (
+                builder.last_update(revoked_dt)
+                .next_update(revoked_dt + datetime.timedelta(days=CRL_NEXT_UPDATE_DAYS))
+                .sign(ca_key, hashes.SHA256())
             )
 
-        # this is the revocation operation
-        revoked_dt = datetime.datetime.strptime(rev_date, rev_date_format)
-        revoked_entry = (
-            x509.RevokedCertificateBuilder()
-            .serial_number(serial)
-            .revocation_date(revoked_dt)
-            .build(default_backend())
-        )
-        builder = builder.add_revoked_certificate(revoked_entry)
-
-        # Sign the CRL
-        crl = (
-            builder.last_update(revoked_dt)
-            .next_update(revoked_dt)
-            .sign(ca_key, hashes.SHA256())
-        )
-
-        # Save CRL
-        with open(self.issuer_dict["issuing_ca_crl"], "wb") as fso:
-            fso.write(crl.public_bytes(serialization.Encoding.PEM))
+            # Save CRL
+            self._crl_save(crl)
 
         self.logger.debug("CAhandler.revoke() ended")
         return self._revoke_return(200)
