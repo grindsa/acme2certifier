@@ -28,6 +28,11 @@ _TRIGGER_SIG_HEADER_ALIASES = frozenset(
         "x-a2c-trigger-signature",
     )
 )
+# a key file line built from these characters alone is JSON structure, never a secret
+_JSON_PUNCTUATION = "[]{}, \t"
+# Each step of the chain walk retries all bundle certificates as issuer, and
+# some handlers take the bundle from the sender: keep it short.
+_TRIGGER_MAX_BUNDLE_CERTS = 20
 
 
 def trigger_signature_from_headers(headers: Optional[Dict[str, Any]]) -> Optional[str]:
@@ -58,22 +63,27 @@ def _normalize_key_list(raw_keys: List[Any]) -> List[str]:
 
 def _load_keys_from_file(logger: logging.Logger, path: str) -> List[str]:
     logger.debug("trigger_auth._load_keys_from_file(%s)", path)
-    with open(path, "r", encoding="utf-8") as handle:
+    # utf-8-sig swallows a leading byte order mark (same as for acme_srv.cfg)
+    with open(path, "r", encoding="utf-8-sig") as handle:
         content = handle.read()
-    stripped = content.strip()
-    if not stripped:
+    # blank and comment lines go first, so they cannot hide the file format
+    lines = [
+        line
+        for line in content.splitlines(keepends=True)
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+    if not lines:
         return []
-    if stripped.startswith("["):
-        parsed = json.loads(stripped)
+    if lines[0].lstrip().startswith(("[", "{")):
+        # JSON is parsed in one piece, there is no fallback to line mode
+        parsed = json.loads("".join(lines))
         if not isinstance(parsed, list):
             raise ValueError("hmac_keys_file JSON must be a list")
         return _normalize_key_list(parsed)
-    keys: List[str] = []
-    for line in content.splitlines():
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        keys.append(line)
+    keys = [line.strip() for line in lines]
+    if any(not key.strip(_JSON_PUNCTUATION) for key in keys):
+        # JSON after e.g. a "//" comment: a bare bracket must not load as a secret
+        raise ValueError("hmac_keys_file must be a JSON list or one secret per line")
     return keys
 
 
@@ -382,6 +392,14 @@ def trigger_cert_chain_verify(
     leaf, trust_certs = loaded
 
     candidates = _bundle_intermediates(logger, leaf, bundle_pem)
+    if len(candidates) > _TRIGGER_MAX_BUNDLE_CERTS:
+        logger.warning(
+            "Trigger cert chain verify failed: cert_bundle has %s certificates "
+            "besides the leaf (max %s)",
+            len(candidates),
+            _TRIGGER_MAX_BUNDLE_CERTS,
+        )
+        return False
     verified = _walk_cert_chain_to_trust(
         logger, leaf, candidates + trust_certs, trust_certs
     )
