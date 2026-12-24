@@ -5,7 +5,7 @@ import logging
 from typing import List, Optional, Tuple
 import idna
 from .csr import csr_san_get, csr_cn_get
-from .validation import validate_ip, validate_network
+from .validation import _dns_name_valid, validate_ip, validate_network
 
 
 def encode_domain(logger, domain: str) -> bytes:
@@ -20,7 +20,12 @@ def encode_domain(logger, domain: str) -> bytes:
     try:
         encoded_domain = idna.encode(domain)
     except Exception as err:
-        logger.error(f"Invalid domain format in csr: {err}")
+        if _dns_name_valid(domain):
+            # a plain letter-digit-hyphen hostname needs no IDNA conversion; keep
+            # it as it is when IDNA2008 refuses it (e.g. eu--west.example.com)
+            encoded_domain = domain.encode("ascii")
+        else:
+            logger.error(f"Invalid domain format in csr: {err}")
 
     return encoded_domain
 

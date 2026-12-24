@@ -119,8 +119,8 @@ class TestDomainUtils:
         capture_logs: Callable[..., AbstractContextManager[Any]],
     ) -> None:
         """exception"""
-        list_ = ["example.com", "*.bar.foo"]
-        entry = "foo.bar.foo"
+        list_ = ["example_1.com", "*.bar_1.foo"]
+        entry = "foo.bar_1.foo"
         mock_idna.side_effect = Exception("idna error")
         with capture_logs("test_a2c", level="INFO") as lcm:
             assert not is_domain_whitelisted(logger, entry, list_)
@@ -162,13 +162,13 @@ class TestDomainUtils:
         capture_logs: Callable[..., AbstractContextManager[Any]],
     ) -> None:
         """exception"""
-        list_ = ["example.com", "*.bar.foo"]
-        entry = "foo.bar.foo"
+        list_ = ["example_1.com", "*.bar_1.foo"]
+        entry = "foo.bar_1.foo"
         mock_idna.side_effect = [Exception("idna error"), "bar"]
         with capture_logs("test_a2c", level="INFO") as lcm:
             assert not is_domain_whitelisted(logger, entry, list_)
         assert (
-            "ERROR:test_a2c:Invalid pattern configured in allowed_domainlist: *.bar.foo"
+            "ERROR:test_a2c:Invalid pattern configured in allowed_domainlist: *.bar_1.foo"
             in lcm.output
         )
 
@@ -420,9 +420,10 @@ class TestDomainUtils:
     ) -> None:
         """A domain idna refuses to encode is not whitelisted and does not raise."""
         list_ = ["example.com", "*.example.com"]
-        for entry in ("a_b.example.com", "ab--cd.example.com", "a..example.com"):
+        for entry in ("a_b.example.com", "a..example.com"):
             assert not is_domain_whitelisted(logger, entry, list_)
         assert is_domain_whitelisted(logger, "ab-cd.example.com", list_)
+        assert is_domain_whitelisted(logger, "ab--cd.example.com", list_)
 
     def test_048_is_domain_whitelisted_trailing_root_dot(
         self, logger: logging.Logger
@@ -440,6 +441,31 @@ class TestDomainUtils:
         assert is_domain_whitelisted(logger, "host.bar.foo", ["host.bar.foo."])
         assert pattern_check(logger, "www.example.com.", "*.example.com")
         assert not pattern_check(logger, "example.com.", "*.example.com")
+
+    def test_049_is_domain_whitelisted_hostname_rejected_by_idna(
+        self, logger: logging.Logger
+    ) -> None:
+        """A hostname refused by IDNA2008 is still matched, as plain ASCII."""
+        list_ = ["*.eu--west.bar.foo", "r3---a.bar.foo"]
+        assert is_domain_whitelisted(logger, "host.eu--west.bar.foo", list_)
+        assert is_domain_whitelisted(logger, "*.eu--west.bar.foo", list_)
+        assert is_domain_whitelisted(logger, "r3---a.bar.foo", list_)
+        assert not is_domain_whitelisted(logger, "eu--west.bar.foo", list_)
+        assert not is_domain_whitelisted(logger, "host.eu-west.bar.foo", list_)
+        assert is_domain_whitelisted(logger, "r3---a.bar.foo", ["*.bar.foo"])
+
+    def test_050_is_domain_whitelisted_invalid_pattern(
+        self,
+        logger: logging.Logger,
+        capture_logs: Callable[..., AbstractContextManager[Any]],
+    ) -> None:
+        """A pattern which is no hostname at all keeps matching nothing."""
+        with capture_logs("test_a2c", level="INFO") as lcm:
+            assert not is_domain_whitelisted(logger, "a.b.bar.foo", ["*.*.bar.foo"])
+        assert (
+            "ERROR:test_a2c:Invalid pattern configured in allowed_domainlist: *.*.bar.foo"
+            in lcm.output
+        )
 
 
 if __name__ == "__main__":
