@@ -410,10 +410,16 @@ class Renewalinfo(object):
         return self.repository.get_certificate_by_certid(certid_hex)
 
     def _lookup_certificate_by_serial_and_aki(
-        self, serial: str, aki: str
+        self, serial: Optional[str], aki: Optional[str]
     ) -> Dict[str, str]:
         self.logger.debug("Renewalinfo._lookup_certificate_by_serial_and_aki()")
         cert_dic = {}
+        if not serial or not aki:
+            # None/empty would search serial IS NULL and match unissued rows
+            self.logger.debug(
+                "Renewalinfo._lookup_certificate_by_serial_and_aki() ended: serial or aki missing"
+            )
+            return cert_dic
         cert_list = self.repository.get_certificates_by_serial(serial)
         if not cert_list and serial and serial.startswith("0"):
             cert_list = self.repository.get_certificates_by_serial(serial.lstrip("0"))

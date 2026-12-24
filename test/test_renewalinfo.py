@@ -1833,6 +1833,58 @@ class TestRenewalinfo(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(payload["suggestedWindow"]["start"], "forced")
 
+    def test_096_lookup_certificate_by_serial_and_aki_missing(self):
+        """Lookup without serial or AKI returns nothing and skips the database."""
+        self.renewalinfo.repository.get_certificates_by_serial.return_value = [
+            {"aki": None, "name": "unissued", "order__account__name": "owner"},
+            {"aki": "", "name": "unissued2", "order__account__name": "owner"},
+        ]
+        for serial, aki in (
+            (None, None),
+            ("", ""),
+            (None, "aki"),
+            ("serial", None),
+            ("", "aki"),
+            ("serial", ""),
+        ):
+            result = self.renewalinfo._lookup_certificate_by_serial_and_aki(serial, aki)
+            self.assertEqual(result, {}, (serial, aki))
+        self.renewalinfo.repository.get_certificates_by_serial.assert_not_called()
+
+    def test_097_update_certid_without_serial_and_aki(self):
+        """update() answers not found for a malformed certid, whoever sends it."""
+        self.mock_repository.get_certificates_by_serial.return_value = [
+            {"aki": None, "name": "unissued", "order__account__name": "owner"},
+        ]
+        for certid in ("a.b.c", "AAAA.BBBB.CCCC", "..", "."):
+            for account_name in ("owner", "stranger"):
+                self.mock_message.check.return_value = (
+                    200,
+                    None,
+                    None,
+                    None,
+                    {"certid": certid, "replaced": True},
+                    account_name,
+                )
+                result = self.renewalinfo.update("content")
+                self.assertEqual(result["code"], 400, certid)
+                self.assertEqual(
+                    result["data"]["detail"], "certificate not found", certid
+                )
+        self.mock_repository.get_certificates_by_serial.assert_not_called()
+        self.mock_repository.mark_certificate_replaced.assert_not_called()
+
+    def test_098_get_certid_without_serial_and_aki(self):
+        """get() answers 404 for a malformed certid, not an unissued certificate."""
+        self.mock_repository.get_housekeeping_param.return_value = True
+        self.mock_repository.get_certificates_by_serial.return_value = [
+            {"aki": None, "name": "unissued", "expire_uts": 100000, "issue_uts": 90000},
+        ]
+        result = self.renewalinfo.get("/acme/renewal-info/a.b.c")
+        self.assertEqual(result["code"], 404)
+        self.assertEqual(result["data"]["detail"], "certificate not found")
+        self.mock_repository.get_certificates_by_serial.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
