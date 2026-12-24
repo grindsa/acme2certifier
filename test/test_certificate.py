@@ -274,6 +274,8 @@ class TestCertificate(unittest.TestCase):
 
         from acme2certifier.acme_srv import certificate
 
+        self.certificate = certificate
+
         # Only pass valid config fields
         self.config = certificate.CertificateConfiguration()
 
@@ -322,6 +324,7 @@ class TestCertificate(unittest.TestCase):
                 "CRITICAL:test_a2c:Enrollment hooks could not be loaded: fail",
                 lcm.output,
             )
+        self.assertIsInstance(self.cert.hooks, self.certificate.HooksUnavailable)
 
     def test_016_load_configuration(self):
         parser = configparser.ConfigParser()
@@ -2890,6 +2893,7 @@ class TestCertificate(unittest.TestCase):
             mock_debug.assert_any_call(
                 "Certificate._store_certificate_and_update_order: success_hook successful"
             )
+            mock_update.assert_called_once_with({"name": "order", "status": "valid"})
             self.assertEqual(result, 1)
             self.assertIsNone(error)
 
@@ -2900,7 +2904,7 @@ class TestCertificate(unittest.TestCase):
         self.cert.config.ignore_success_hook_failure = False
         with (
             patch.object(self.cert, "_store_certificate_in_database", return_value=1),
-            patch.object(self.cert, "_update_order_status"),
+            patch.object(self.cert, "_update_order_status") as mock_update,
             patch.object(self.cert.logger, "error") as mock_logger_error,
         ):
             result, error = self.cert._store_certificate_and_update_order(
@@ -2910,6 +2914,7 @@ class TestCertificate(unittest.TestCase):
                 "Exception during success_hook execution: %s", unittest.mock.ANY
             )
             self.assertEqual(error, (None, "success_hook_error", "success-hook failed"))
+            mock_update.assert_called_once_with({"name": "order", "status": "invalid"})
 
     def test_193_store_certificate_and_update_order_success_hook_exception_ignore(self):
         # Covers exception in success_hook with ignore_success_hook_failure True (no error returned)
@@ -2918,7 +2923,7 @@ class TestCertificate(unittest.TestCase):
         self.cert.config.ignore_success_hook_failure = True
         with (
             patch.object(self.cert, "_store_certificate_in_database", return_value=1),
-            patch.object(self.cert, "_update_order_status"),
+            patch.object(self.cert, "_update_order_status") as mock_update,
             patch.object(self.cert.logger, "error") as mock_logger_error,
         ):
             result, error = self.cert._store_certificate_and_update_order(
@@ -2927,6 +2932,7 @@ class TestCertificate(unittest.TestCase):
             mock_logger_error.assert_called_with(
                 "Exception during success_hook execution: %s", unittest.mock.ANY
             )
+            mock_update.assert_called_once_with({"name": "order", "status": "valid"})
             self.assertEqual(result, 1)
             self.assertIsNone(error)
 
@@ -5384,6 +5390,127 @@ class TestCertificate(unittest.TestCase):
             lcm.output,
         )
         self.mock_repository.order_update.assert_not_called()
+
+    def test_323_load_hooks_configuration_load_failed(self):
+        """Hooks that are configured but cannot be imported become failing hooks."""
+        for option in ("hooks_module", "hooks_file"):
+            parser = configparser.ConfigParser()
+            parser["Hooks"] = {option: "/does/not/exist/hooks.py"}
+            self.cert.hooks = None
+            self.cert._load_hooks_configuration(parser)
+            self.assertIsInstance(
+                self.cert.hooks, self.certificate.HooksUnavailable, option
+            )
+
+    def test_324_load_hooks_configuration_not_configured(self):
+        """A Hooks section naming neither hooks_module nor hooks_file has no hooks."""
+        parser = configparser.ConfigParser()
+        parser["Hooks"] = {"ignore_pre_hook_failure": "False"}
+        self.cert._load_hooks_configuration(parser)
+        self.assertIsNone(self.cert.hooks)
+
+    def test_325_hooks_unavailable_hooks_fail(self):
+        """Hooks that failed to load make each of the three hooks fail."""
+        self.cert.hooks = self.certificate.HooksUnavailable()
+        self.cert.config.ignore_pre_hook_failure = False
+        self.cert.config.ignore_post_hook_failure = False
+        self.cert.config.ignore_success_hook_failure = False
+        self.cert._store_certificate_in_database = MagicMock(return_value=1)
+        self.cert._update_order_status = MagicMock()
+        self.assertEqual(
+            (None, "pre_hook_error", "pre-hook failed"),
+            self.cert._execute_pre_enrollment_hooks("cert", "order", "csr"),
+        )
+        self.assertEqual(
+            (None, "post_hook_error", "post-hook failed"),
+            self.cert._execute_post_enrollment_hooks("cert", "order", "csr", None),
+        )
+        with patch(
+            "acme2certifier.acme_srv.certificate.cert_dates_get", return_value=(1, 2)
+        ):
+            _result, error = self.cert._store_certificate_and_update_order(
+                "cert", "raw", None, "certname", "order", "csr"
+            )
+        self.assertEqual((None, "success_hook_error", "success-hook failed"), error)
+
+    def test_326_hooks_unavailable_hooks_fail_ignored(self):
+        """The ignore_*_hook_failure options also cover hooks that failed to load."""
+        self.cert.hooks = self.certificate.HooksUnavailable()
+        self.cert.config.ignore_pre_hook_failure = True
+        self.cert.config.ignore_post_hook_failure = True
+        self.cert.config.ignore_success_hook_failure = True
+        self.cert._store_certificate_in_database = MagicMock(return_value=1)
+        self.cert._update_order_status = MagicMock()
+        self.assertIsNone(
+            self.cert._execute_pre_enrollment_hooks("cert", "order", "csr")
+        )
+        self.assertIsNone(
+            self.cert._execute_post_enrollment_hooks("cert", "order", "csr", None)
+        )
+        with patch(
+            "acme2certifier.acme_srv.certificate.cert_dates_get", return_value=(1, 2)
+        ):
+            _result, error = self.cert._store_certificate_and_update_order(
+                "cert", "raw", None, "certname", "order", "csr"
+            )
+        self.assertIsNone(error)
+
+    def test_327_process_enrollment_hooks_unavailable(self):
+        """The CA handler is never reached when the hooks failed to load."""
+        self.cert.hooks = self.certificate.HooksUnavailable()
+        self.cert.config.ignore_pre_hook_failure = False
+        with patch.object(self.cert, "_process_certificate_enrollment") as mock_enroll:
+            result = self.cert._process_enrollment_and_store_certificate(
+                "cert1", "csr", "order1"
+            )
+        self.assertEqual((None, "pre_hook_error", "pre-hook failed"), result)
+        mock_enroll.assert_not_called()
+
+    def test_328_store_certificate_and_update_order_valid_after_success_hook(self):
+        """No order status is written before success_hook has returned."""
+        self.cert.hooks = MagicMock()
+        self.cert.config.ignore_success_hook_failure = False
+        with (
+            patch.object(self.cert, "_store_certificate_in_database", return_value=1),
+            patch.object(self.cert, "_update_order_status") as mock_update,
+        ):
+            self.cert.hooks.success_hook.side_effect = (
+                lambda *_args: mock_update.assert_not_called()
+            )
+            result, error = self.cert._store_certificate_and_update_order(
+                "cert", "raw", "poll", "cert_name", "order", "csr"
+            )
+            self.cert.hooks.success_hook.assert_called_once()
+            mock_update.assert_called_once_with({"name": "order", "status": "valid"})
+            self.assertEqual(result, 1)
+            self.assertIsNone(error)
+
+    def test_329_process_enrollment_success_hook_failure_invalidates_order(self):
+        """Enrollment aborted by a failing success_hook ends with an invalid order."""
+        self.cert.hooks = MagicMock()
+        self.cert.hooks.success_hook.side_effect = Exception("success_hook failed")
+        self.cert.config.ignore_success_hook_failure = False
+        self.cert.config.cert_operations_log = None
+        with (
+            patch.object(
+                self.cert,
+                "_process_certificate_enrollment",
+                return_value=(None, "cert", "raw", None, False),
+            ),
+            patch.object(
+                self.cert, "_check_issued_certificate_sans", return_value=None
+            ),
+            patch.object(self.cert, "_store_certificate_in_database", return_value=1),
+            patch.object(self.cert, "_update_order_status") as mock_update,
+        ):
+            result = self.cert._process_enrollment_and_store_certificate(
+                "cert_name", "csr", "order"
+            )
+            self.assertEqual(
+                result, (None, "success_hook_error", "success-hook failed")
+            )
+            mock_update.assert_called_once_with({"name": "order", "status": "invalid"})
+            self.cert.hooks.post_hook.assert_not_called()
 
 
 if __name__ == "__main__":

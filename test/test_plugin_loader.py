@@ -674,3 +674,41 @@ def test_273_ca_handler_load_from_section_no_fallback(
         "ERROR:test_a2c:[CAhandler:openssl] has no handler_module or handler_file"
         in lcm.output
     )
+
+
+def test_274_load_from_file_concurrent_callers_get_executed_module(
+    logger: logging.Logger,
+) -> None:
+    """parallel loads only ever hand out the module once its body has been executed"""
+    import tempfile
+    import threading
+    from acme2certifier.acme_srv.helpers.plugin_loader import _load_from_file
+
+    with tempfile.NamedTemporaryFile(
+        mode="w", suffix=".py", delete=False, encoding="utf8"
+    ) as handle:
+        # stands for a slow import: the plugin blocks ahead of its class statement
+        handle.write("import time\ntime.sleep(0.3)\nclass Hooks:\n    marker = 1\n")
+        path = handle.name
+    module_name = "Hooks_concurrencytest"
+    thread_count = 4
+    barrier = threading.Barrier(thread_count)
+    results = []
+
+    def _load() -> None:
+        barrier.wait()
+        loaded = _load_from_file(logger, module_name, path, "err")
+        results.append((loaded, hasattr(loaded, "Hooks")))
+
+    try:
+        threads = [threading.Thread(target=_load) for _ in range(thread_count)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        assert len(results) == thread_count
+        assert all(has_hooks for _, has_hooks in results)
+        assert all(loaded is results[0][0] for loaded, _ in results)
+    finally:
+        os.unlink(path)
+        sys.modules.pop(module_name, None)

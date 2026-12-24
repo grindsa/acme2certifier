@@ -306,6 +306,22 @@ class CertificateConfiguration:
     ca_error_details_forward: bool = False
 
 
+class HooksUnavailable:
+    """Placeholder for configured hooks which failed to load: every hook fails"""
+
+    def pre_hook(self, *_args: Any, **_kwargs: Any) -> None:
+        """fail the same way a hook raising an exception does"""
+        raise RuntimeError("enrollment hooks could not be loaded")
+
+    def success_hook(self, *_args: Any, **_kwargs: Any) -> None:
+        """fail the same way a hook raising an exception does"""
+        raise RuntimeError("enrollment hooks could not be loaded")
+
+    def post_hook(self, *_args: Any, **_kwargs: Any) -> None:
+        """fail the same way a hook raising an exception does"""
+        raise RuntimeError("enrollment hooks could not be loaded")
+
+
 class Certificate(object):
     """CA  handler"""
 
@@ -697,6 +713,14 @@ class Certificate(object):
                 self.hooks = hooks_module.Hooks(self.logger)
             except Exception as err:
                 self.logger.critical("Enrollment hooks could not be loaded: %s", err)
+                # a configured hook that did not load has failed, it is not absent
+                self.hooks = HooksUnavailable()
+        elif "Hooks" in config_dic and (
+            config_dic["Hooks"].get("hooks_module")
+            or config_dic["Hooks"].get("hooks_file")
+        ):
+            # hooks_load() gives None for a broken module too, not only for "not set"
+            self.hooks = HooksUnavailable()
 
         # Hooks section
         if "Hooks" in config_dic:
@@ -1617,7 +1641,6 @@ class Certificate(object):
                         DB_ERROR_MSG, None, order_name, certificate_name
                     ),
                 )
-            self._update_order_status({"name": order_name, "status": "valid"})
             if self.hooks:
                 try:
                     self.hooks.success_hook(
@@ -1641,6 +1664,16 @@ class Certificate(object):
                             "success_hook_error",
                             self._hook_failure_detail("success-hook failed", err),
                         )
+            # the order status is written only after the success_hook returned: an
+            # order must not be valid while the hook can still abort the enrollment
+            if error:
+                self.logger.debug(
+                    "Certificate._store_certificate_and_update_order(): invalidating order as success_hook failed: %s",
+                    order_name,
+                )
+                self._update_order_status({"name": order_name, "status": "invalid"})
+            else:
+                self._update_order_status({"name": order_name, "status": "valid"})
 
         except Exception as err_:
             result = None

@@ -7,6 +7,7 @@ from .global_variables import CONFIGURATION_ERROR_DETAIL
 import logging
 import os
 import sys
+import threading
 from typing import Any, Optional, Set, Tuple
 
 from acme2certifier.compat import (
@@ -16,6 +17,11 @@ from acme2certifier.compat import (
 
 # Emit routine handler-load INFO at most once per key per process.
 _HANDLER_LOAD_LOGGED: Set[str] = set()
+# One lock for every load from a filesystem path. Such a module is put into
+# sys.modules before its body runs, so another thread must neither find nor
+# reuse the entry until execution is over. Reentrant, because a plugin may
+# itself load a further plugin by path while it is being executed.
+_LOAD_FROM_FILE_LOCK = threading.RLock()
 _EAB_HANDLER_LOAD_ENDED_NONE = "Helper.plugin_loader.eab_handler_load() ended with None"
 
 
@@ -53,6 +59,17 @@ def _load_from_file(
     error_prefix: str,
 ) -> Optional[Any]:
     """Load a handler module from a filesystem path."""
+    with _LOAD_FROM_FILE_LOCK:
+        return _load_from_file_locked(logger, module_name, file_path, error_prefix)
+
+
+def _load_from_file_locked(
+    logger: logging.Logger,
+    module_name: str,
+    file_path: str,
+    error_prefix: str,
+) -> Optional[Any]:
+    """Load a handler module from a filesystem path (lock is held by the caller)."""
     logger.debug(
         "Helper.plugin_loader._load_from_file() start module_name=%s file_path=%s",
         module_name,
