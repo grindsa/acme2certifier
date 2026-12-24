@@ -2216,6 +2216,40 @@ class TestACMEHandler(unittest.TestCase):
             ),
         )
 
+    @patch(
+        "acme2certifier.cahandlers.certifier_ca_handler.CAhandler._ca_get_properties"
+    )
+    @patch(
+        "acme2certifier.cahandlers.certifier_ca_handler.eab_profile_revocation_check"
+    )
+    @patch(
+        "acme2certifier.cahandlers.certifier_ca_handler.eab_profile_header_info_check"
+    )
+    @patch("acme2certifier.cahandlers.certifier_ca_handler.load_config")
+    def test_130_proxy_follows_eab_profile(
+        self, mock_cfg, mock_enr, mock_rev, mock_caprop
+    ):
+        """an api_host set by the eab profile gets the proxy of that host"""
+        parser = configparser.ConfigParser()
+        parser["DEFAULT"]["proxy_server_list"] = '{"lab.local": "http://labproxy:3128"}'
+        mock_cfg.return_value = parser
+
+        def _profile_apply(_logger, cahandler, *_args, **_kwargs):
+            cahandler.api_host = "https://certifier.lab.local"
+
+        mock_enr.side_effect = _profile_apply
+        mock_rev.side_effect = _profile_apply
+        mock_caprop.return_value = {}
+        self.cahandler.eab_profiling = True
+        for action in (self.cahandler._csr_check, self.cahandler.revoke):
+            self.cahandler.api_host = "https://certifier.example.com"
+            self.cahandler.proxy = {"http": "http://proxy:3128"}
+            action("foo")
+            self.assertEqual(
+                {"http": "http://labproxy:3128", "https": "http://labproxy:3128"},
+                self.cahandler.proxy,
+            )
+
 
 if __name__ == "__main__":
 
