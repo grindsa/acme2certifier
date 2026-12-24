@@ -6,6 +6,7 @@ import base64
 import json
 import math
 import os
+import re
 from copy import copy
 from pathlib import Path
 from typing import Dict, FrozenSet, List, Optional, Set, Tuple, Any, Callable
@@ -44,6 +45,9 @@ from acme2certifier.acme_srv.helpers.resource_ownership import (
     check_resource_ownership,
     ownership_lookup_failed,
 )
+
+# ARI certid: RFC 9773 aki.serial, or draft-01 CertID; "=" padding tolerated
+CERTID_REGEX = re.compile(r"[A-Za-z0-9_-]+={0,2}(\.[A-Za-z0-9_-]+={0,2})?")
 
 # Per-certificate ARI options a kid profile may set. Process-wide switches stay
 # on [Renewalinfo] / [CAhandler].
@@ -917,6 +921,14 @@ class Renewalinfo(object):
             and hasattr(self.cahandler, "lookup_renewalinfo")
             and self._cahandler_match(renewalinfo_string)
         ):
+            if not CERTID_REGEX.fullmatch(renewalinfo_string):
+                self.logger.error(
+                    "Renewalinfo.get(): malformed certid rejected: %s",
+                    renewalinfo_string,
+                )
+                return self._problem_response(
+                    (400, self.err_msg_dic["malformed"], "certid malformed")
+                )
             with self.cahandler(None, self.logger) as ca_handler:
                 # get renewal info from CA handler
                 rc_code, renewalinfo_dic = ca_handler.lookup_renewalinfo(

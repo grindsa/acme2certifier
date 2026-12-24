@@ -1994,6 +1994,52 @@ class TestRenewalinfo(unittest.TestCase):
             "https://acme.example.com", "foo"
         )
 
+    def test_105_get_cahandler_lookup_rejects_malformed_certid(self):
+        """Anything but a certid gets a 400 and never reaches the CA handler."""
+        self.renewalinfo.config.renewalinfo_lookup = True
+        self.renewalinfo.config.acme_url = "https://acme.example.com"
+        mock_cahandler_class = MagicMock()
+        self.renewalinfo.cahandler = mock_cahandler_class
+        for certid in (
+            "..",
+            ".",
+            "..%2F..%2Finternal%2Fstatus",
+            "foo%2Fbar",
+            "foo.",
+            ".bar",
+            "a.b.c",
+            "foo bar",
+        ):
+            result = self.renewalinfo.get(f"/acme/renewal-info/{certid}")
+            self.assertEqual(result["code"], 400, certid)
+            self.assertEqual(result["data"]["detail"], "certid malformed", certid)
+        mock_cahandler_class.assert_not_called()
+
+    def test_106_get_cahandler_lookup_accepts_certid(self):
+        """RFC 9773 and draft-01 certids are passed to the CA handler unchanged."""
+        self.renewalinfo.config.renewalinfo_lookup = True
+        self.renewalinfo.config.acme_url = "https://acme.example.com"
+        mock_cahandler_instance = MagicMock()
+        mock_cahandler_instance.lookup_renewalinfo.return_value = (200, {"foo": "bar"})
+        mock_cahandler_class = MagicMock()
+        mock_cahandler_class.return_value.__enter__.return_value = (
+            mock_cahandler_instance
+        )
+        mock_cahandler_class.return_value.__exit__.return_value = None
+        self.renewalinfo.cahandler = mock_cahandler_class
+        for certid in (
+            "aYhba4dGQEHhs3uEe6CuLN4ByNQ.AIdlQyE",
+            "aYhba4dGQEHhs3uEe6CuLN4ByNQ=.AIdlQyE=",
+            "MFswCwYJYIZIAWUDBAIBBCCeWLRusNLb--vmWOkxm34qDjTMWkc3utIhOMoMwKDqbgQg2iiKWySZrD-6c88HMZ6vhIHZPamChLlzGHeZ7pTS8jYCCD6jRWhlRB8c",
+        ):
+            result = self.renewalinfo.get(
+                f"https://acme.example.com/acme/renewal-info/{certid}"
+            )
+            self.assertEqual(result["code"], 200, certid)
+            mock_cahandler_instance.lookup_renewalinfo.assert_called_with(
+                "https://acme.example.com", certid
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
