@@ -1155,6 +1155,28 @@ class TestACMEHandler(unittest.TestCase):
                     trigger_cert_chain_verify(self.logger, leaf_pem, bundle, other_path)
                 )
             self.assertTrue(any("trust anchor not reached" in x for x in lcm.output))
+            # 20 bundle certificates reach the walk, 21 are refused ahead of it
+            with patch(
+                "acme2certifier.acme_srv.helpers.trigger_auth._walk_cert_chain_to_trust",
+                return_value=True,
+            ) as mock_walk:
+                self.assertTrue(
+                    trigger_cert_chain_verify(
+                        self.logger, leaf_pem, leaf_pem + other_pem * 20, trust_path
+                    )
+                )
+                self.assertTrue(mock_walk.called)
+                mock_walk.reset_mock()
+                with self.assertLogs("test_a2c", level="WARNING") as lcm:
+                    self.assertFalse(
+                        trigger_cert_chain_verify(
+                            self.logger, leaf_pem, leaf_pem + other_pem * 21, trust_path
+                        )
+                    )
+                self.assertTrue(
+                    any("cert_bundle has 21 certificates" in x for x in lcm.output)
+                )
+                self.assertFalse(mock_walk.called)
         finally:
             os.unlink(trust_path)
             os.unlink(other_path)
@@ -1584,6 +1606,61 @@ class TestACMEHandler(unittest.TestCase):
             "ERROR:test_a2c:Trigger chain rewrite failed: kid missing",
             lcm.output,
         )
+
+    def _hmac_keys_file_load(self, content, encoding="utf-8"):
+        """store content as a temporary hmac_keys_file and return the loaded keys"""
+        import tempfile
+        import os
+        from acme2certifier.acme_srv.helpers.trigger_auth import trigger_hmac_keys_load
+
+        with tempfile.NamedTemporaryFile(
+            "w", delete=False, encoding=encoding
+        ) as handle:
+            handle.write(content)
+            path = handle.name
+        try:
+            parser = configparser.ConfigParser()
+            parser["Trigger"] = {"hmac_keys_file": path}
+            return trigger_hmac_keys_load(self.logger, parser)[0]
+        finally:
+            os.unlink(path)
+
+    def test_077_hmac_keys_file_json_list_bom_and_comment(self):
+        """a JSON list behind a byte order mark or comment line keeps its secrets"""
+        json_list = '[\n  "file-key-1",\n  "file-key-2"\n]\n'
+        self.assertEqual(
+            ["file-key-1", "file-key-2"],
+            self._hmac_keys_file_load(json_list, encoding="utf-8-sig"),
+        )
+        self.assertEqual(
+            ["file-key-1", "file-key-2"],
+            self._hmac_keys_file_load("# retired keys\n\n" + json_list),
+        )
+        self.assertEqual(
+            ["key-one", "key-two"],
+            self._hmac_keys_file_load("key-one\nkey-two\n", encoding="utf-8-sig"),
+        )
+
+    def test_078_hmac_keys_file_json_never_read_as_lines(self):
+        """JSON other than a list loads no key, its bracket lines are no secrets"""
+        for content in (
+            '{\n  "kid1": "file-key-1",\n  "kid2": "file-key-2"\n}\n',
+            '# comment\n{\n  "kid1": "file-key-1"\n}\n',
+            '{"kid1": "file-key-1"}\n',
+            '// comment\n[\n  "file-key-1",\n  "file-key-2"\n]\n',
+            'keys = [\n  "file-key-1",\n  "file-key-2"\n]\n',
+            '"file-key-1",\n"file-key-2"\n],\n',
+            '[\n  "file-key-1",\n]\n',
+        ):
+            with self.subTest(content=content):
+                with self.assertLogs("test_a2c", level="ERROR") as lcm:
+                    self.assertEqual([], self._hmac_keys_file_load(content))
+                self.assertTrue(
+                    any(
+                        "Failed to load [Trigger] hmac_keys_file" in x
+                        for x in lcm.output
+                    )
+                )
 
 
 if __name__ == "__main__":
