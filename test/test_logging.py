@@ -820,3 +820,86 @@ def test_271_logger_keyauthorization_modify() -> None:
     """logger_keyauthorization_modify() passes through input without the key"""
     assert {"name": "name"} == logger_keyauthorization_modify({"name": "name"})
     assert logger_keyauthorization_modify(None) is None
+
+
+def test_272_debug_keeps_library_loggers_at_info() -> None:
+    """debug=True must not raise root: libraries would log credentials at DEBUG"""
+    from acme2certifier.acme_srv.helpers.logging_utils import apply_log_levels
+
+    for setup in (apply_log_levels, logger_setup):
+        logging.getLogger().setLevel(logging.DEBUG)
+        setup(True)
+        assert logging.INFO == logging.getLogger().level
+        assert logging.getLogger("acme2certifier").isEnabledFor(logging.DEBUG)
+        assert logging.getLogger("acme2certifier.cahandlers.certsrv").isEnabledFor(
+            logging.DEBUG
+        )
+        assert logging.getLogger("urllib3").isEnabledFor(logging.DEBUG)
+        for name in ("spnego._ntlm", "requests_gssapi.gssapi_", "requests_ntlm"):
+            assert not logging.getLogger(name).isEnabledFor(logging.DEBUG)
+
+
+def test_273_control_char_filter_escapes_control_characters() -> None:
+    """ControlCharFilter escapes CR/LF/ESC but keeps tabs and clean records"""
+    from acme2certifier.acme_srv.helpers.logging_utils import ControlCharFilter
+
+    flt = ControlCharFilter()
+    args = ("a\r\nb\x1b[2J\u2028c",)
+    record = logging.LogRecord("test_a2c", logging.WARNING, "", 1, "kid=%s", args, None)
+    assert flt.filter(record)
+    assert record.getMessage() == "kid=a\\r\\nb\\x1b[2J\\u2028c"
+
+    args = ("foo\tbar",)
+    record = logging.LogRecord("test_a2c", logging.WARNING, "", 1, "kid=%s", args, None)
+    assert flt.filter(record)
+    assert record.msg == "kid=%s"
+    assert record.args == args
+
+
+def test_274_control_char_filter_keeps_unformattable_record() -> None:
+    """ControlCharFilter leaves records with bad format args to the handler"""
+    from acme2certifier.acme_srv.helpers.logging_utils import ControlCharFilter
+
+    args = ("a\nb",)
+    record = logging.LogRecord("test_a2c", logging.WARNING, "", 1, "%s %s", args, None)
+    assert ControlCharFilter().filter(record)
+    assert record.msg == "%s %s"
+    assert record.args == args
+
+
+def test_275_logger_setup_client_input_cannot_forge_log_lines() -> None:
+    """logger_setup() keeps client-supplied line breaks inside one log line"""
+    import io
+    from acme2certifier.acme_srv.helpers.logging_utils import ControlCharFilter
+
+    stream = io.StringIO()
+    handler = logging.StreamHandler(stream)
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    acme_logger = logging.getLogger("acme2certifier")
+    acme_logger.addHandler(handler)
+    forged = "Certificate foo revocation successful for account bar"
+    try:
+        logger = logger_setup(False)
+        # A second call must not add the filter again (logger and handler)
+        logger_setup(False)
+        assert sum(isinstance(f, ControlCharFilter) for f in logger.filters) == 1
+        assert sum(isinstance(f, ControlCharFilter) for f in handler.filters) == 1
+        logger.warning(
+            "Rejecting JWS protected url mismatch protected=%s request=%s",
+            f"x\n{forged}\nRejecting JWS protected url mismatch protected=x",
+            "http://tester.local/acme/neworders",
+        )
+        # A child's record reaches the handler without the parent logger's filter.
+        child = logging.getLogger("acme2certifier.log_injection_probe")
+        child.warning("EAB kid lookup failed kid=%s", f"x\r\n{forged}")
+    finally:
+        acme_logger.removeHandler(handler)
+    lines = stream.getvalue().splitlines()
+    assert len(lines) == 2
+    assert forged not in lines
+    assert lines[0] == (
+        f"Rejecting JWS protected url mismatch protected=x\\n{forged}"
+        "\\nRejecting JWS protected url mismatch protected=x"
+        " request=http://tester.local/acme/neworders"
+    )
+    assert lines[1] == f"EAB kid lookup failed kid=x\\r\\n{forged}"
