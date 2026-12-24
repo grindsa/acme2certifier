@@ -908,6 +908,41 @@ class TestGoogleCASHandler(unittest.TestCase):
         mock_equal.assert_called_once_with(self.cahandler.logger, "certraw", "held")
         self.assertEqual(mock_api.call_count, 3)
 
+    @patch("acme2certifier.cahandlers.google_cas_ca_handler.cert_serial_get")
+    @patch("acme2certifier.cahandlers.google_cas_ca_handler.CAhandler._api_call")
+    @patch(
+        "acme2certifier.cahandlers.google_cas_ca_handler.eab_profile_revocation_check"
+    )
+    @patch(
+        "acme2certifier.cahandlers.google_cas_ca_handler.eab_profile_header_info_check"
+    )
+    @patch("acme2certifier.cahandlers.google_cas_ca_handler.load_config")
+    def test_049_proxy_follows_eab_profile(
+        self, mock_cfg, mock_enr, mock_rev, mock_api, mock_serial
+    ):
+        """an endpoint set by the eab profile gets the proxy of that host"""
+        parser = configparser.ConfigParser()
+        parser["DEFAULT"]["proxy_server_list"] = '{"lab.local": "http://labproxy:3128"}'
+        mock_cfg.return_value = parser
+
+        def _profile_apply(_logger, cahandler, *_args, **_kwargs):
+            cahandler.endpoint_url = "https://privateca.lab.local"
+
+        mock_enr.side_effect = _profile_apply
+        mock_rev.side_effect = _profile_apply
+        mock_api.side_effect = RuntimeError("api error")
+        mock_serial.return_value = "abcd"
+        self.cahandler.eab_profiling = True
+        for action in (self.cahandler.enroll, self.cahandler.revoke):
+            self._ready()
+            self.cahandler.proxy = {"http": "http://proxy:3128"}
+            with self.assertLogs("test_a2c", level="ERROR"):
+                action("csr")
+            self.assertEqual(
+                {"http": "http://labproxy:3128", "https": "http://labproxy:3128"},
+                self.cahandler.proxy,
+            )
+
 
 class TestGoogleCASHandlerMockServer(unittest.TestCase):
     """smoke tests against the in-repo Private CAS REST mock"""

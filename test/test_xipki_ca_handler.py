@@ -663,6 +663,37 @@ class TestACMEHandler(unittest.TestCase):
             ),
         )
 
+    @patch("acme2certifier.cahandlers.xipki_ca_handler.CAhandler._cacert_cache")
+    @patch("acme2certifier.cahandlers.xipki_ca_handler.eab_profile_revocation_check")
+    @patch("acme2certifier.cahandlers.xipki_ca_handler.eab_profile_header_info_check")
+    @patch("acme2certifier.cahandlers.xipki_ca_handler.load_config")
+    def test_041_proxy_follows_eab_profile(
+        self, mock_cfg, mock_enr, mock_rev, mock_cache
+    ):
+        """an api_host set by the eab profile gets the proxy of that host"""
+        parser = configparser.ConfigParser()
+        parser["DEFAULT"]["proxy_server_list"] = '{"lab.local": "http://labproxy:3128"}'
+        mock_cfg.return_value = parser
+
+        def _profile_apply(_logger, cahandler, *_args, **_kwargs):
+            cahandler.api_host = "https://xipki.lab.local/gw/rest/ca"
+
+        mock_enr.side_effect = _profile_apply
+        mock_rev.side_effect = _profile_apply
+        mock_cache.return_value = ("cache error", None)
+        self.cahandler.eab_profiling = True
+        for action, arg in (
+            (self.cahandler.enroll, self.csr_b64url),
+            (self.cahandler.revoke, self.leaf_b64url),
+        ):
+            self.cahandler.api_host = "https://xipki.example/gw/rest/ca"
+            self.cahandler.proxy = {"http": "http://proxy:3128"}
+            action(arg)
+            self.assertEqual(
+                {"http": "http://labproxy:3128", "https": "http://labproxy:3128"},
+                self.cahandler.proxy,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

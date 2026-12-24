@@ -1505,6 +1505,9 @@ class CAhandler(KerberosAuthMixin):
             return (error, None, None, None)
 
         self._eab_kerberos_profile_apply(kerberos_before)
+        if self.eab_profiling:
+            # kid profiles may override ces_url / cep_url, so the proxy is picked again
+            self._config_proxy_load(load_config(self.logger, "CAhandler"))
 
         # Re-check after profile: kid profiles may override ces_url / cep_url.
         if self.ces_url:
@@ -1584,6 +1587,9 @@ class CAhandler(KerberosAuthMixin):
         if error:
             return (error, None, None, poll_identifier, False)
         self._eab_kerberos_profile_apply(kerberos_before)
+        if self.eab_profiling:
+            # kid profiles may override ces_url / cep_url, so the proxy is picked again
+            self._config_proxy_load(load_config(self.logger, "CAhandler"))
 
         kerberos_error = self._kerberos_prepare_gssapi_backend()
         if kerberos_error:

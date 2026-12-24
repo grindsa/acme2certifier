@@ -880,6 +880,36 @@ class TestCAhandler(unittest.TestCase):
         self.assertEqual((200, {"data": {}}), self.cahandler._api_put("url", "data"))
         self.assertFalse(mock_req.call_args.kwargs["verify"])
 
+    @patch("acme2certifier.cahandlers.vault_ca_handler.cert_serial_get")
+    @patch("acme2certifier.cahandlers.vault_ca_handler.eab_profile_revocation_check")
+    @patch("acme2certifier.cahandlers.vault_ca_handler.eab_profile_header_info_check")
+    @patch("acme2certifier.cahandlers.vault_ca_handler.load_config")
+    def test_042_proxy_follows_eab_profile(
+        self, mock_cfg, mock_enr, mock_rev, mock_serial
+    ):
+        """a vault_url set by the eab profile gets the proxy of that host"""
+        parser = configparser.ConfigParser()
+        parser["DEFAULT"]["proxy_server_list"] = '{"lab.local": "http://labproxy:3128"}'
+        mock_cfg.return_value = parser
+
+        def _profile_apply(_logger, cahandler, *_args, **_kwargs):
+            cahandler.vault_url = "https://vault.lab.local:8200"
+
+        mock_enr.side_effect = _profile_apply
+        mock_rev.side_effect = _profile_apply
+        mock_serial.return_value = "abcdef1234"
+        self.cahandler._api_post = MagicMock(return_value=(200, {}))
+        self.cahandler.eab_profiling = True
+        self.cahandler.vault_role = "web"
+        for action in (self.cahandler._csr_check, self.cahandler.revoke):
+            self.cahandler.vault_url = "https://vault.example.com:8200"
+            self.cahandler.proxy = {"http": "http://proxy:3128"}
+            action("foo")
+            self.assertEqual(
+                {"http": "http://labproxy:3128", "https": "http://labproxy:3128"},
+                self.cahandler.proxy,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -4905,6 +4905,18 @@ class TestOrderClass(unittest.TestCase):
             "ERROR:test_a2c:Failed to initialize authorizations: fail", log_cm.output
         )
 
+    def test_279_set_profiles_from_db_malformed_profiles(self):
+        """A stored profile list which is not an object is not used."""
+        self.order.config.profiles = {"foo": "bar"}
+        for stored in ('{"profiles": ["foo"]}', '{"profiles": "foo"}', '["foo"]'):
+            with self.assertLogs("test_a2c", level="ERROR") as lcm:
+                self.order._set_profiles_from_db(stored)
+            self.assertIn(
+                "Error when loading the profiles parameter from database",
+                lcm.output[0],
+            )
+            self.assertEqual(self.order.config.profiles, {"foo": "bar"})
+
 
 if __name__ == "__main__":
     unittest.main()

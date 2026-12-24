@@ -1788,6 +1788,35 @@ class TestHaricaCAhandler(unittest.TestCase):
         mock_api.assert_not_called()
         self.assertTrue(message)
 
+    @patch("acme2certifier.cahandlers.harica_ca_handler.eab_profile_revocation_check")
+    @patch("acme2certifier.cahandlers.harica_ca_handler.eab_profile_header_info_check")
+    @patch("acme2certifier.cahandlers.harica_ca_handler.load_config")
+    @patch("acme2certifier.cahandlers.harica_ca_handler.cert_serial_get")
+    def test_104_proxy_follows_eab_profile(
+        self, mock_serial, mock_cfg, mock_enr, mock_rev
+    ):
+        """an api_url set by the eab profile gets the proxy of that host"""
+        parser = configparser.ConfigParser()
+        parser["DEFAULT"]["proxy_server_list"] = '{"lab.local": "http://labproxy:3128"}'
+        mock_cfg.return_value = parser
+        mock_serial.return_value = "aabb"
+
+        def _profile_apply(_logger, cahandler, *_args, **_kwargs):
+            cahandler.api_url = "https://harica.lab.local"
+
+        mock_enr.side_effect = _profile_apply
+        mock_rev.side_effect = _profile_apply
+        self.cahandler.eab_profiling = True
+        self.cahandler._config_check = lambda: "stop"
+        for action in (self.cahandler._csr_check, self.cahandler.revoke):
+            self.cahandler.api_url = "https://cm-stg.harica.gr"
+            self.cahandler.proxy = {"http": "http://proxy:3128"}
+            action("csr")
+            self.assertEqual(
+                {"http": "http://labproxy:3128", "https": "http://labproxy:3128"},
+                self.cahandler.proxy,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

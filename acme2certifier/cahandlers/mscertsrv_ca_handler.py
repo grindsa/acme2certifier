@@ -733,6 +733,9 @@ class CAhandler(KerberosAuthMixin):
         error = eab_profile_header_info_check(
             self.logger, self, csr, self.profile_mapping_field
         )
+        if self.eab_profiling:
+            # kid profiles may override host / url, so the proxy is picked again
+            self._config_proxy_load(load_config(self.logger, "CAhandler"))
         if error:
             self.logger.error("EAB profile check failed: %s", error)
             self._kerberos_cleanup_temporary_ccache()

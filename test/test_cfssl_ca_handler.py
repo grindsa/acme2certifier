@@ -504,3 +504,43 @@ class TestCFSSLHandler(unittest.TestCase):
         mock_log.reset_mock()
         self.cahandler._enroll_log()
         self.assertFalse(mock_log.called)
+
+    @patch("acme2certifier.cahandlers.cfssl_ca_handler.eab_profile_revocation_check")
+    @patch("acme2certifier.cahandlers.cfssl_ca_handler.eab_profile_header_info_check")
+    @patch("acme2certifier.cahandlers.cfssl_ca_handler.ca_api_request")
+    @patch("acme2certifier.cahandlers.cfssl_ca_handler.load_config")
+    def test_019_proxy_follows_eab_profile(
+        self, mock_cfg, mock_api, mock_enr, mock_rev
+    ):
+        """requests to a cfssl_url set by the eab profile use that host's proxy"""
+        parser = self._config_parser()
+        parser["DEFAULT"]["proxy_server_list"] = json.dumps(
+            {"cfssl$": "http://proxy:3128", "lab.local$": "http://labproxy:3128"}
+        )
+        mock_cfg.return_value = parser
+
+        def _profile_apply(_logger, cahandler, *_args, **_kwargs):
+            cahandler.cfssl_url = self.profile_url
+
+        mock_enr.side_effect = _profile_apply
+        mock_rev.side_effect = _profile_apply
+        mock_api.return_value = _ok({"certificate": self.leaf_pem})
+        self.cahandler.eab_profiling = True
+        for profile_url, proxy in (
+            ("http://cfssl.lab.local:8888", "http://labproxy:3128"),
+            ("http://cfssl.other:8888", None),
+        ):
+            self.profile_url = profile_url
+            for action, arg in (
+                ("enroll", self.csr_b64url),
+                ("revoke", self.leaf_b64url),
+            ):
+                self.cahandler.cfssl_url = "http://cfssl:8888"
+                self.cahandler._signer_pem = self.ca_pem
+                self.cahandler._signer_cache_key = ("", "")
+                self.cahandler.proxy = {"http": "http://proxy:3128"}
+                getattr(self.cahandler, action)(arg)
+                self.assertIn(profile_url, mock_api.call_args.args[2])
+                self.assertEqual(
+                    {"http": proxy, "https": proxy}, mock_api.call_args.kwargs["proxy"]
+                )

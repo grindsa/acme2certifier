@@ -1119,6 +1119,38 @@ class TestAWSPCAHandler(unittest.TestCase):
         mock_api.assert_not_called()
         self.assertTrue(message)
 
+    @patch("acme2certifier.cahandlers.aws_pca_ca_handler.cert_serial_get")
+    @patch("acme2certifier.cahandlers.aws_pca_ca_handler.CAhandler._api_call")
+    @patch("acme2certifier.cahandlers.aws_pca_ca_handler.eab_profile_revocation_check")
+    @patch("acme2certifier.cahandlers.aws_pca_ca_handler.eab_profile_header_info_check")
+    @patch("acme2certifier.cahandlers.aws_pca_ca_handler.load_config")
+    def test_054_proxy_follows_eab_profile(
+        self, mock_cfg, mock_enr, mock_rev, mock_api, mock_serial
+    ):
+        """an endpoint set by the eab profile gets the proxy of that host"""
+        parser = configparser.ConfigParser()
+        parser["DEFAULT"]["proxy_server_list"] = '{"lab.local": "http://labproxy:3128"}'
+        mock_cfg.return_value = parser
+
+        def _profile_apply(_logger, cahandler, *_args, **_kwargs):
+            cahandler.endpoint_url = "https://acm-pca.lab.local"
+
+        mock_enr.side_effect = _profile_apply
+        mock_rev.side_effect = _profile_apply
+        mock_api.side_effect = RuntimeError("api error")
+        mock_serial.return_value = "ABCD"
+        self._ready()
+        self.cahandler.eab_profiling = True
+        for action in (self.cahandler.enroll, self.cahandler.revoke):
+            self.cahandler.endpoint_url = None
+            self.cahandler.proxy = {"http": "http://proxy:3128"}
+            with self.assertLogs("test_a2c", level="ERROR"):
+                action("csr")
+            self.assertEqual(
+                {"http": "http://labproxy:3128", "https": "http://labproxy:3128"},
+                self.cahandler.proxy,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

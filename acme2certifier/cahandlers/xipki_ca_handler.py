@@ -98,6 +98,12 @@ class CAhandler(object):
             )
         self.logger.debug("CAhandler._auth_set() ended")
 
+    def _config_proxy_load(self, config_dic) -> None:
+        """pick the proxy that belongs to the api_host in use"""
+        self.logger.debug("CAhandler._config_proxy_load()")
+        self.proxy = config_proxy_load(self.logger, config_dic, self.api_host)
+        self.logger.debug("CAhandler._config_proxy_load() ended")
+
     def _config_load(self) -> None:
         """load config from file"""
         self.logger.debug("CAhandler._config_load()")
@@ -127,7 +133,7 @@ class CAhandler(object):
             self.ca_bundle = config_ca_bundle_load(
                 self.logger, config_dic, current=self.ca_bundle
             )
-            self.proxy = config_proxy_load(self.logger, config_dic, self.api_host)
+            self._config_proxy_load(config_dic)
 
         self.eab_profiling, self.eab_handler = config_eab_profile_load(
             self.logger, config_dic
@@ -335,6 +341,8 @@ class CAhandler(object):
         if self.eab_profiling:
             # api_user/api_password may have been replaced by the eab profile
             self._auth_set()
+            # api_host may have been replaced by the kid profile
+            self._config_proxy_load(load_config(self.logger, "CAhandler"))
         if error:
             self.logger.warning("CSR check failed: %s", error)
         else:
@@ -374,6 +382,8 @@ class CAhandler(object):
             eab_profile_revocation_check(self.logger, self, cert)
             # api_user/api_password may have been replaced by the eab profile
             self._auth_set()
+            # api_host may have been replaced by the kid profile
+            self._config_proxy_load(load_config(self.logger, "CAhandler"))
 
         api_host = self._api_host_normalize()
         if not api_host:

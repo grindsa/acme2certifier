@@ -2553,6 +2553,42 @@ class TestACMEHandler(unittest.TestCase):
         self.assertIsNone(self.cahandler._kerberos_prepare_gssapi_password_backend())
         self.assertIsNone(self.cahandler.krb5_cache)
 
+    @patch(
+        "acme2certifier.cahandlers.mscertsrv_ca_handler.CAhandler._enroll",
+        return_value=(None, "bundle", "raw"),
+    )
+    @patch(
+        "acme2certifier.cahandlers.mscertsrv_ca_handler.CAhandler._check_credentials",
+        return_value=True,
+    )
+    @patch(
+        "acme2certifier.cahandlers.mscertsrv_ca_handler.eab_profile_header_info_check"
+    )
+    @patch("acme2certifier.cahandlers.mscertsrv_ca_handler.load_config")
+    def test_162_enroll_proxy_follows_eab_profile(
+        self, mock_cfg, mock_eab, _mock_credchk, _mock_enr
+    ):
+        """a host set by the eab profile gets the proxy of that host"""
+        parser = configparser.ConfigParser()
+        parser["DEFAULT"]["proxy_server_list"] = '{"lab.local": "http://labproxy:3128"}'
+        mock_cfg.return_value = parser
+
+        def _profile_apply(_logger, cahandler, *_args, **_kwargs):
+            cahandler.host = "certsrv.lab.local"
+
+        mock_eab.side_effect = _profile_apply
+        self.cahandler.host = "certsrv.example.com"
+        self.cahandler.user = "user"
+        self.cahandler.password = "password"
+        self.cahandler.template = "template"
+        self.cahandler.eab_profiling = True
+        self.cahandler.proxy = {"http": "http://proxy:3128"}
+        self.assertEqual((None, "bundle", "raw", None), self.cahandler.enroll("csr"))
+        self.assertEqual(
+            {"http": "http://labproxy:3128", "https": "http://labproxy:3128"},
+            self.cahandler.proxy,
+        )
+
 
 if __name__ == "__main__":
 

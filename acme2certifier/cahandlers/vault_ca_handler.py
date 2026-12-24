@@ -192,7 +192,7 @@ class CAhandler(object):
         )
 
         # load proxies
-        self.proxy = config_proxy_load(self.logger, config_dic, self.vault_url)
+        self._config_proxy_load(config_dic)
 
         # load profiles
         self.profiles = config_profile_load(self.logger, config_dic)
@@ -207,6 +207,12 @@ class CAhandler(object):
 
         self.logger.debug("CAhandler._config_load() ended")
 
+    def _config_proxy_load(self, config_dic) -> None:
+        """pick the proxy that belongs to the vault_url in use"""
+        self.logger.debug("CAhandler._config_proxy_load()")
+        self.proxy = config_proxy_load(self.logger, config_dic, self.vault_url)
+        self.logger.debug("CAhandler._config_proxy_load() ended")
+
     def _csr_check(self, csr: str) -> str:
         """check csr"""
         self.logger.debug("CAhandler._csr_check()")
@@ -214,6 +220,9 @@ class CAhandler(object):
         error = eab_profile_header_info_check(
             self.logger, self, csr, self.profile_mapping_field
         )
+        if self.eab_profiling:
+            # vault_url may have been replaced by the kid profile
+            self._config_proxy_load(load_config(self.logger, "CAhandler"))
         if not error and not self._vault_role_is_safe():
             self.logger.error(
                 "Invalid %s: %r", self.profile_mapping_field, self.vault_role
@@ -383,6 +392,8 @@ class CAhandler(object):
         # modify handler configuration in case of eab profiling
         if self.eab_profiling:
             eab_profile_revocation_check(self.logger, self, certificate_raw)
+            # vault_url may have been replaced by the kid profile
+            self._config_proxy_load(load_config(self.logger, "CAhandler"))
 
         if self.enrollment_config_log:
             # log enrollment config

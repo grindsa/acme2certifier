@@ -698,6 +698,9 @@ class CAhandler(object):
         error = eab_profile_header_info_check(
             self.logger, self, csr, self.profile_mapping_field
         )
+        if self.eab_profiling:
+            # api_host may have been replaced by the kid profile
+            self._config_proxy_load(load_config(self.logger, "CAhandler"))
         if not error:
             error = self._profile_relogin(before)
 
@@ -1019,6 +1022,8 @@ class CAhandler(object):
         if self.eab_profiling:
             before = self._profile_identity()
             eab_profile_revocation_check(self.logger, self, cert)
+            # api_host may have been replaced by the kid profile
+            self._config_proxy_load(load_config(self.logger, "CAhandler"))
             relogin_error = self._profile_relogin(before)
             if relogin_error:
                 self.logger.debug("CAhandler.revoke() ended with: %s", 500)

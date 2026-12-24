@@ -186,18 +186,6 @@ def dict_from_row(row: Optional[Any]) -> Dict[str, Any]:
     return {str(key).lower(): value for key, value in zip(row.keys(), tuple(row))}
 
 
-def sql_match(column: str, value: Any) -> str:
-    """Build a WHERE comparison for *column* and bound *value*.
-
-    SQLite and MySQL coerce integers through LIKE. PostgreSQL does not
-    (``operator does not exist: integer ~~ integer``). Use ``=`` for
-    numbers and keep LIKE for text lookups.
-    """
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return f"{column} LIKE ?"
-    return f"{column} = ?"
-
-
 class _XcaCursor:
     """Cursor proxy that applies table-prefix and placeholder conversion."""
 
@@ -384,6 +372,30 @@ class XcaDb:
     def physical_name(self, table: str) -> str:
         return f"{self.table_prefix}{table}"
 
+    def items_lock(self, connection: Any, cursor: _XcaCursor) -> None:
+        """Block other writers on items until the current transaction commits."""
+        self.logger.debug("XcaDb.items_lock()")
+        if self.engine == "sqlite":
+            # sqlite3 starts a deferred transaction; the write lock arrives
+            # with the first INSERT, after SELECT MAX(id) has already run
+            if not connection.in_transaction:
+                cursor.execute("BEGIN IMMEDIATE")
+        elif self.engine == "postgresql":
+            cursor.execute("LOCK TABLE items IN SHARE ROW EXCLUSIVE MODE")
+        elif self.engine == "mysql":
+            # LOCK TABLES would commit the running transaction, so the
+            # lowest item id is used as a mutex
+            cursor.execute("SELECT id FROM items ORDER BY id LIMIT 1 FOR UPDATE")
+            cursor.fetchone()
+
+    def next_item_id_sql(self) -> str:
+        """Statement returning the next unused items.id; call items_lock() first."""
+        sql = "SELECT COALESCE(MAX(id), 0) + 1 FROM items"
+        if self.engine == "mysql":
+            # REPEATABLE READ can answer a plain read from a stale snapshot
+            sql += " FOR UPDATE"
+        return sql
+
 
 class CAhandler:
     """CA  handler"""
@@ -480,7 +492,7 @@ class CAhandler:
 
         # query database for key
         self._db_open()
-        pre_statement = """SELECT * from view_certs WHERE name LIKE ?"""
+        pre_statement = """SELECT * from view_certs WHERE name = ?"""
         self.cursor.execute(pre_statement, [self.issuing_ca_name])
         row = self.cursor.fetchone()
         try:
@@ -513,7 +525,7 @@ class CAhandler:
 
         # query database for key
         self._db_open()
-        pre_statement = """SELECT * from view_private WHERE name LIKE ?"""
+        pre_statement = """SELECT * from view_private WHERE name = ?"""
         self.cursor.execute(pre_statement, [self.issuing_ca_key])
         row = self.cursor.fetchone()
         try:
@@ -639,9 +651,7 @@ class CAhandler:
         self._db_open()
         try:
             for serial_value in self._serial_lookup_values(serial):
-                pre_statement = (
-                    f"""SELECT * from certs WHERE {sql_match("serial", serial_value)}"""
-                )
+                pre_statement = """SELECT * from certs WHERE serial = ?"""
                 self.cursor.execute(pre_statement, [serial_value])
                 try:
                     cert_list.extend(
@@ -683,9 +693,7 @@ class CAhandler:
 
         # query database for key
         self._db_open()
-        pre_statement = (
-            f"""SELECT * from items WHERE type = 3 and {sql_match(column, value)}"""
-        )
+        pre_statement = f"""SELECT * from items WHERE type = 3 and {column} = ?"""
         self.cursor.execute(pre_statement, [value])
 
         cert_result = {}
@@ -698,9 +706,7 @@ class CAhandler:
 
         if item_result:
             item_id = item_result["id"]
-            pre_statement = (
-                f"""SELECT * from certs WHERE {sql_match("item", item_id)}"""
-            )
+            pre_statement = """SELECT * from certs WHERE item = ?"""
             self.cursor.execute(pre_statement, [item_id])
             cert_row = self.cursor.fetchone()
             try:
@@ -1072,9 +1078,7 @@ class CAhandler:
 
         # query database for key
         self._db_open()
-        pre_statement = (
-            f"""SELECT * from view_requests WHERE {sql_match(column, value)}"""
-        )
+        pre_statement = f"""SELECT * from view_requests WHERE {column} = ?"""
         self.cursor.execute(pre_statement, [value])
 
         row = self.cursor.fetchone()
@@ -1184,6 +1188,23 @@ class CAhandler:
                 "emailProtection": ExtendedKeyUsageOID.EMAIL_PROTECTION,
                 "timeStamping": ExtendedKeyUsageOID.TIME_STAMPING,
                 "OCSPSigning": ExtendedKeyUsageOID.OCSP_SIGNING,
+                # other usages selectable in XCA, as OIDs: older cryptography
+                # releases have no constants for them
+                "msCodeInd": x509.ObjectIdentifier("1.3.6.1.4.1.311.2.1.21"),
+                "msCodeCom": x509.ObjectIdentifier("1.3.6.1.4.1.311.2.1.22"),
+                "msCTLSign": x509.ObjectIdentifier("1.3.6.1.4.1.311.10.3.1"),
+                "msSGC": x509.ObjectIdentifier("1.3.6.1.4.1.311.10.3.3"),
+                "msEFS": x509.ObjectIdentifier("1.3.6.1.4.1.311.10.3.4"),
+                "msEFSFR": x509.ObjectIdentifier("1.3.6.1.4.1.311.10.3.4.1"),
+                "nsSGC": x509.ObjectIdentifier("2.16.840.1.113730.4.1"),
+                "ipsecEndSystem": x509.ObjectIdentifier("1.3.6.1.5.5.7.3.5"),
+                "ipsecTunnel": x509.ObjectIdentifier("1.3.6.1.5.5.7.3.6"),
+                "ipsecUser": x509.ObjectIdentifier("1.3.6.1.5.5.7.3.7"),
+                "iKEIntermediate": x509.ObjectIdentifier("1.3.6.1.5.5.8.2.2"),
+                "msSmartcardLogin": x509.ObjectIdentifier("1.3.6.1.4.1.311.20.2.2"),
+                "eapOverPPP": x509.ObjectIdentifier("1.3.6.1.5.5.7.3.13"),
+                "eapOverLAN": x509.ObjectIdentifier("1.3.6.1.5.5.7.3.14"),
+                "pkInitClientAuth": x509.ObjectIdentifier("1.3.6.1.5.2.3.4"),
                 "eKeyUse": "eKeyUse",  # this is just for testing
             }
             # backwards compatibility with cryptography module coming Ubuntu 22.04
@@ -1202,8 +1223,16 @@ class CAhandler:
                 ekuc = False
 
             for ele in template_dic["eKeyUse"].split(", "):
-                if ele in eku_mapping_dic:
-                    eku_list.append(eku_mapping_dic[ele])
+                if ele not in eku_mapping_dic:
+                    # refuse rather than skip: leaving a usage out can end in a
+                    # certificate without eku, and that one is good for any purpose
+                    self.logger.error(
+                        "Unsupported extended key usage in template: %s", ele
+                    )
+                    raise ValueError(
+                        f"unsupported extended key usage in template: {ele}"
+                    )
+                eku_list.append(eku_mapping_dic[ele])
 
         else:
             # neither extension nor template
@@ -1388,7 +1417,9 @@ class CAhandler:
     def _next_item_id(self) -> int:
         """allocate the next items.id (portable across SQLite/MySQL/PostgreSQL)"""
         self.logger.debug("CAhandler._next_item_id()")
-        self.cursor.execute("SELECT COALESCE(MAX(id), 0) + 1 FROM items")
+        # lock first: the id read below stays free only while no one else inserts
+        self.xca_db.items_lock(self.dbs, self.cursor)
+        self.cursor.execute(self.xca_db.next_item_id_sql())
         value = self._row_first_value(self.cursor.fetchone())
         self.logger.debug("CAhandler._next_item_id() ended with value: %s", value)
         return int(value or 1)
@@ -1489,6 +1520,26 @@ class CAhandler:
 
         self.logger.debug("CAhandler._ku_dict_generate() ended with: %s", key_usage_dic)
         return key_usage_dic
+
+    def _path_length_get(self, template_dic: Dict[str, str]) -> Optional[int]:
+        """get path length of a ca template"""
+        self.logger.debug("CAhandler._path_length_get()")
+
+        path_length = None
+        if template_dic.get("basicPath", None) not in (None, ""):
+            try:
+                path_length = int(template_dic["basicPath"])
+            except (TypeError, ValueError):
+                path_length = -1
+            if path_length < 0:
+                # no fallback to None - that would sign a ca without any path limit
+                self.logger.error(
+                    "Invalid path length in template: %s", template_dic["basicPath"]
+                )
+                raise ValueError("invalid path length in template")
+
+        self.logger.debug("CAhandler._path_length_get() ended with: %s", path_length)
+        return path_length
 
     def _pemcertchain_generate(self, ee_cert: str, issuer_cert: str = None) -> str:
         """build pem chain"""
@@ -1611,12 +1662,10 @@ class CAhandler:
             return {}
         # query database for key
         self._db_open()
-        pre_statement = (
-            f"""SELECT * from revocations WHERE {sql_match(column, value)}"""
-        )
+        pre_statement = f"""SELECT * from revocations WHERE {column} = ?"""
         value_list = [value]
         if ca_id is not None:
-            pre_statement = f"""{pre_statement} AND {sql_match("caID", ca_id)}"""
+            pre_statement = f"""{pre_statement} AND caID = ?"""
             value_list.append(ca_id)
         self.cursor.execute(pre_statement, value_list)
 
@@ -1678,13 +1727,23 @@ class CAhandler:
         # convert to byte if not already done
         byte_stream = convert_string_to_byte(byte_stream)
 
-        if byte_stream:
-            # search pattern
-            pos = byte_stream.find(b"\x00\x00\x00\x0c") + 4
-            if pos != 3:
-                # split file 3 bcs find returns -1 in case of no-match
-                asn1_stream = byte_stream[:pos]
-                utf_stream = byte_stream[pos:]
+        if byte_stream and len(byte_stream) > 1 and byte_stream[0] == 0x30:
+            # the template starts with the subject as DER SEQUENCE; settings
+            # begin where the length in the subject header says it ends
+            pos = 2
+            length = byte_stream[1]
+            if length & 0x80:
+                length_bytes = length & 0x7F
+                if length_bytes == 0 or pos + length_bytes > len(byte_stream):
+                    length = -1
+                else:
+                    pos += length_bytes
+                    length = int.from_bytes(byte_stream[2:pos], "big")
+            if length >= 0:
+                pos += length
+                if pos <= len(byte_stream):
+                    asn1_stream = byte_stream[:pos]
+                    utf_stream = byte_stream[pos:]
 
         self.logger.debug(
             "CAhandler._stream_split() ended: %s:%s",
@@ -1885,11 +1944,17 @@ class CAhandler:
         self.logger.debug("CAhandler._template_load(%s)", self.template_name)
         # query database for template
         self._db_open()
-        pre_statement = """SELECT * from view_templates WHERE name LIKE ?"""
+        pre_statement = """SELECT * from view_templates WHERE name = ?"""
         self.cursor.execute(pre_statement, [self.template_name])
-        row = self.cursor.fetchone()
+        db_result = {}
         try:
-            db_result = dict_from_row(row)
+            for row in self.cursor.fetchall():
+                row_dic = dict_from_row(row)
+                # MySQL/MariaDB compare "=" by column collation and ignore case,
+                # so only a row carrying exactly the requested name is taken
+                if row_dic.get("name") == self.template_name:
+                    db_result = row_dic
+                    break
         except Exception as err:
             self.logger.error("template lookup failed: %s", err)
             db_result = {}
@@ -1953,32 +2018,50 @@ class CAhandler:
         template_dic = {}
 
         if utf_stream:
-            stream_list = utf_stream.split(b"\x00\x00\x00")
-
-            # iterate list and clean up parameter
+            # XCA stores the settings as QMap<QString, QString> written by a
+            # QDataStream: a 32-bit entry count, then key and value of each
+            # entry as 32-bit length in bytes followed by UTF-16BE text
+            if len(utf_stream) < 4:
+                raise ValueError("Malformed template: settings could not be parsed")
+            count = int.from_bytes(utf_stream[:4], "big")
             parameter_list = []
-            for idx, ele in enumerate(stream_list):
-                ele = ele.replace(b"\x00", b"")
-                if idx > 0:
-                    # strip the first character
-                    ele = ele[1:]
-                if ele == b"eKeyUse\xff\xff\xff\xff":
+            pos = 4
+            try:
+                while pos < len(utf_stream):
+                    if pos + 4 > len(utf_stream):
+                        raise ValueError(
+                            "Malformed template: settings could not be parsed"
+                        )
+                    length = int.from_bytes(utf_stream[pos : pos + 4], "big")
+                    pos += 4
+                    if length == 0xFFFFFFFF:
+                        # null string - no text follows
+                        parameter_list.append(None)
+                    else:
+                        if pos + length > len(utf_stream):
+                            raise ValueError(
+                                "Malformed template: settings could not be parsed"
+                            )
+                        parameter_list.append(
+                            utf_stream[pos : pos + length].decode("utf-16-be")
+                        )
+                        pos += length
+            except UnicodeDecodeError as err:
+                raise ValueError(
+                    "Malformed template: settings could not be decoded"
+                ) from err
+
+            if pos != len(utf_stream) or len(parameter_list) != 2 * count:
+                # incomplete settings must not be applied - refuse the template
+                raise ValueError("Malformed template: settings could not be parsed")
+
+            for key, value in zip(parameter_list[::2], parameter_list[1::2]):
+                if key == "eKeyUse" and value is None:
                     self.logger.info(
                         "Hack to skip template with empty eku - maybe a bug in xca..."
                     )
                 else:
-                    parameter_list.append(ele.decode("utf-8"))
-
-            if parameter_list:
-                if len(parameter_list) % 2 != 0:
-                    # remove last element from list if amount of list entries is uneven
-                    parameter_list.pop()
-                # convert list into a directory
-                template_dic = {
-                    item: parameter_list[index + 1]
-                    for index, item in enumerate(parameter_list)
-                    if index % 2 == 0
-                }
+                    template_dic[key] = value or ""
 
         self.logger.debug("CAhandler._utf_stream_parse() ended: %s", bool(template_dic))
         return template_dic
@@ -2062,7 +2145,10 @@ class CAhandler:
             if template_dic["ca"] == "1":
                 extension_list.append(
                     {
-                        "name": BasicConstraints(ca=True, path_length=None),
+                        "name": BasicConstraints(
+                            ca=True,
+                            path_length=self._path_length_get(template_dic),
+                        ),
                         "critical": bcc,
                     }
                 )
@@ -2116,6 +2202,10 @@ class CAhandler:
                 request_name = self._requestname_get(csr)
 
                 if request_name:
+                    # load ca cert and key ahead of the csr import: key decryption
+                    # is slow and the import takes the write lock until commit
+                    ca_key, ca_cert, ca_id = self._ca_load()
+
                     # import CSR to database
                     _csr_info = self._csr_import(
                         csr, request_name
@@ -2125,9 +2215,6 @@ class CAhandler:
                     csr = build_pem_file(
                         self.logger, None, b64_url_recode(self.logger, csr), None, True
                     )
-
-                    # load ca cert and key
-                    ca_key, ca_cert, ca_id = self._ca_load()
 
                     if ca_key and ca_cert and ca_id:
                         cert_bundle, cert_raw = self._cert_sign(

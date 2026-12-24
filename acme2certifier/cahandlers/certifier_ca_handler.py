@@ -482,6 +482,8 @@ class CAhandler(object):
         if self.eab_profiling:
             # api_user/api_password may have been replaced by the eab profile
             self._auth_set()
+            # api_host may have been replaced by the kid profile
+            self._config_proxy_load(load_config(self.logger, "CAhandler"))
 
         self.logger.debug("CAhandler._csr_check() ended with: %s", error)
         return error
@@ -850,6 +852,8 @@ class CAhandler(object):
             eab_profile_revocation_check(self.logger, self, cert)
             # api_user/api_password may have been replaced by the eab profile
             self._auth_set()
+            # api_host may have been replaced by the kid profile
+            self._config_proxy_load(load_config(self.logger, "CAhandler"))
 
         # lookup REST-PATH of issuing CA
         ca_dic = self._ca_get_properties("name", self.ca_name)

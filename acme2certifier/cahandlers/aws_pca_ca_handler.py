@@ -478,9 +478,15 @@ class CAhandler:
             self.enrollment_config_log,
             self.enrollment_config_log_skip_list,
         ) = config_enroll_config_log_load(self.logger, config_dic)
-        self.proxy = config_proxy_load(self.logger, config_dic, self._service_url())
+        self._config_proxy_load(config_dic)
 
         self.logger.debug("CAhandler._config_load() ended")
+
+    def _config_proxy_load(self, config_dic) -> None:
+        """pick the proxy that belongs to the ACM PCA endpoint in use"""
+        self.logger.debug("CAhandler._config_proxy_load()")
+        self.proxy = config_proxy_load(self.logger, config_dic, self._service_url())
+        self.logger.debug("CAhandler._config_proxy_load() ended")
 
     def _security_configuration_warnings_log(self) -> None:
         """Log non-blocking security risk warnings."""
@@ -724,6 +730,9 @@ class CAhandler:
             error = eab_profile_header_info_check(
                 self.logger, self, csr, self.profile_mapping_field
             )
+            if self.eab_profiling:
+                # the endpoint may have been replaced by the kid profile
+                self._config_proxy_load(load_config(self.logger, "CAhandler"))
 
         if not error:
             if self.enrollment_config_log:
@@ -825,6 +834,8 @@ class CAhandler:
 
         if self.eab_profiling:
             eab_profile_revocation_check(self.logger, self, certificate_raw)
+            # the endpoint may have been replaced by the kid profile
+            self._config_proxy_load(load_config(self.logger, "CAhandler"))
 
         try:
             ca_pems = self._issuing_ca_chain_pems()

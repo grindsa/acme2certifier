@@ -2929,8 +2929,8 @@ class TestACMEHandler(unittest.TestCase):
         self.cahandler.acme_sh_script = "/tmp/acme.sh"
         self.cahandler.acme_sh_shell = "/bin/bash"
         self.cahandler.dns_record_dic = {
-            "test.example.com": b"testvalue",
-            "other.example.com": "othervalue",
+            "test.example.com": [b"testvalue"],
+            "other.example.com": ["othervalue"],
         }
         self.cahandler.dns_update_script_variables = {"TEST_VAR": "value"}
         mock_basename.return_value = "dns_update.sh"
@@ -2965,7 +2965,7 @@ class TestACMEHandler(unittest.TestCase):
         marker = "A2C_L11_DEPROV_SECRET"
         self.cahandler.dns_update_script = "/tmp/dns_update.sh"
         self.cahandler.acme_sh_script = "/tmp/acme.sh"
-        self.cahandler.dns_record_dic = {"test.example.com": "testvalue"}
+        self.cahandler.dns_record_dic = {"test.example.com": ["testvalue"]}
         self.cahandler.dns_update_script_variables = {marker: "secret-value"}
         if marker in os.environ:
             del os.environ[marker]
@@ -2998,14 +2998,14 @@ class TestACMEHandler(unittest.TestCase):
         self.cahandler.acme_sh_script = "/tmp/acme.sh"
         self.cahandler.acme_sh_shell = "/bin/bash"
         self.cahandler.dns_record_dic = {
-            "test.example.com": b"testvalue",
-            "other.example.com": "othervalue",
+            "test.example.com": [b"testvalue"],
+            "other.example.com": ["othervalue"],
         }
         self.cahandler.dns_update_script_variables = {"TEST_VAR": "value"}
 
         self.cahandler.dns_update_script = None
         self.cahandler.acme_sh_script = None
-        self.cahandler.dns_record_dic = {"test.example.com": b"testvalue"}
+        self.cahandler.dns_record_dic = {"test.example.com": [b"testvalue"]}
         # Should do nothing (no error)
         self.cahandler._dns_challenge_deprovision()
 
@@ -3055,7 +3055,8 @@ class TestACMEHandler(unittest.TestCase):
         # Check DNS record stored
         self.assertIn("_acme-challenge.example.com", self.cahandler.dns_record_dic)
         self.assertEqual(
-            self.cahandler.dns_record_dic["_acme-challenge.example.com"], b"encodedtxt"
+            self.cahandler.dns_record_dic["_acme-challenge.example.com"],
+            [b"encodedtxt"],
         )
 
     @patch("time.sleep")
@@ -3111,7 +3112,8 @@ class TestACMEHandler(unittest.TestCase):
         # Check DNS record stored
         self.assertIn("_acme-challenge.example.com", self.cahandler.dns_record_dic)
         self.assertEqual(
-            self.cahandler.dns_record_dic["_acme-challenge.example.com"], b"encodedtxt"
+            self.cahandler.dns_record_dic["_acme-challenge.example.com"],
+            [b"encodedtxt"],
         )
 
     @patch("time.sleep")
@@ -3170,7 +3172,8 @@ class TestACMEHandler(unittest.TestCase):
         # Check DNS record stored
         self.assertIn("_acme-challenge.example.com", self.cahandler.dns_record_dic)
         self.assertEqual(
-            self.cahandler.dns_record_dic["_acme-challenge.example.com"], b"encodedtxt"
+            self.cahandler.dns_record_dic["_acme-challenge.example.com"],
+            [b"encodedtxt"],
         )
 
     @patch("time.sleep")
@@ -3216,7 +3219,7 @@ class TestACMEHandler(unittest.TestCase):
         self.assertIn("_acme-challenge.example.com", self.cahandler.dns_record_dic)
         self.assertEqual(
             self.cahandler.dns_record_dic["_acme-challenge.example.com"],
-            b"4EsbamPacNncn5UI7noRUSqV4bk-1xyk8dpPgpQisJY",
+            [b"4EsbamPacNncn5UI7noRUSqV4bk-1xyk8dpPgpQisJY"],
         )
 
     @patch("acme2certifier.cahandlers.acme_ca_handler.client.ClientV2")
@@ -3409,8 +3412,14 @@ class TestACMEHandler(unittest.TestCase):
         thread_instance = MagicMock()
         mock_thread.return_value = thread_instance
         cah.synchronize_profiles(repository, "http://acme", 100, async_mode=False)
+        mock_thread.assert_called_once_with(
+            target=cah._synchronize_profiles_once,
+            args=(repository, "http://acme", 1000),
+        )
+        self.assertFalse(cah._synchronize_profiles.called)
+        self.assertTrue(thread_instance.daemon)
         self.assertTrue(thread_instance.start.called)
-        self.assertTrue(thread_instance.join.called)
+        thread_instance.join.assert_called_once_with(timeout=2)
 
     @patch("acme2certifier.cahandlers.acme_ca_handler.Thread")
     @patch("acme2certifier.cahandlers.acme_ca_handler.uts_now", return_value=1000)
@@ -3423,6 +3432,11 @@ class TestACMEHandler(unittest.TestCase):
         thread_instance = MagicMock()
         mock_thread.return_value = thread_instance
         cah.synchronize_profiles(repository, "http://acme", 100, async_mode=True)
+        mock_thread.assert_called_once_with(
+            target=cah._synchronize_profiles_once,
+            args=(repository, "http://acme", 1000),
+        )
+        self.assertFalse(cah._synchronize_profiles.called)
         self.assertTrue(thread_instance.start.called)
         self.assertFalse(thread_instance.join.called)
 
@@ -4260,6 +4274,399 @@ class TestACMEHandler(unittest.TestCase):
             self.assertTrue(
                 any("were too permissive" in line for line in lcm.output), lcm.output
             )
+
+    @patch(
+        "acme2certifier.cahandlers.acme_ca_handler.CAhandler._dns_challenge_deprovision"
+    )
+    @patch("acme2certifier.cahandlers.acme_ca_handler.client.ClientV2")
+    @patch("acme2certifier.cahandlers.acme_ca_handler.josepy.jwk.JWKRSA")
+    def test_206_order_issue_finalize_fails_dns_cleanup(
+        self, mock_jwk, mock_client, mock_deprovision
+    ):
+        """_order_issue deprovisions dns records when poll_and_finalize raises"""
+        acmeclient = mock_client
+        self.cahandler.dns_update_script = "mock_dns_update_script"
+        self.cahandler.acme_sh_script = "mock_acme_sh_script"
+        self.cahandler._order_new = MagicMock(return_value=MagicMock())
+        self.cahandler._order_authorization = MagicMock(return_value=True)
+        acmeclient.poll_and_finalize.side_effect = Exception("badCSR")
+        with self.assertRaises(Exception) as err:
+            self.cahandler._order_issue(acmeclient, mock_jwk, "dummy_csr")
+        self.assertEqual("badCSR", str(err.exception))
+        self.assertTrue(mock_deprovision.called)
+
+    @patch(
+        "acme2certifier.cahandlers.acme_ca_handler.CAhandler._dns_challenge_deprovision"
+    )
+    @patch("acme2certifier.cahandlers.acme_ca_handler.client.ClientV2")
+    @patch("acme2certifier.cahandlers.acme_ca_handler.josepy.jwk.JWKRSA")
+    def test_207_order_issue_authorization_fails_dns_cleanup(
+        self, mock_jwk, mock_client, mock_deprovision
+    ):
+        """_order_issue deprovisions dns records when authorization raises"""
+        acmeclient = mock_client
+        self.cahandler.dns_update_script = "mock_dns_update_script"
+        self.cahandler.acme_sh_script = "mock_acme_sh_script"
+        self.cahandler._order_new = MagicMock(return_value=MagicMock())
+        self.cahandler._order_authorization = MagicMock(
+            side_effect=Exception("answer_challenge failed")
+        )
+        with self.assertRaises(Exception) as err:
+            self.cahandler._order_issue(acmeclient, mock_jwk, "dummy_csr")
+        self.assertEqual("answer_challenge failed", str(err.exception))
+        self.assertFalse(acmeclient.poll_and_finalize.called)
+        self.assertTrue(mock_deprovision.called)
+
+    @patch(
+        "acme2certifier.cahandlers.acme_ca_handler.CAhandler._dns_challenge_deprovision"
+    )
+    @patch("acme2certifier.cahandlers.acme_ca_handler.client.ClientV2")
+    @patch("acme2certifier.cahandlers.acme_ca_handler.josepy.jwk.JWKRSA")
+    def test_208_order_issue_finalize_fails_no_dns(
+        self, mock_jwk, mock_client, mock_deprovision
+    ):
+        """_order_issue skips deprovisioning on error if no dns scripts are set"""
+        acmeclient = mock_client
+        self.cahandler.dns_update_script = None
+        self.cahandler.acme_sh_script = None
+        self.cahandler._order_new = MagicMock(return_value=MagicMock())
+        self.cahandler._order_authorization = MagicMock(return_value=True)
+        acmeclient.poll_and_finalize.side_effect = Exception("badCSR")
+        with self.assertRaises(Exception):
+            self.cahandler._order_issue(acmeclient, mock_jwk, "dummy_csr")
+        self.assertFalse(mock_deprovision.called)
+
+    @patch("subprocess.call")
+    @patch("acme2certifier.cahandlers.acme_ca_handler.CAhandler._dns_script_env")
+    @patch("acme2certifier.cahandlers.acme_ca_handler.client.ClientV2")
+    @patch("acme2certifier.cahandlers.acme_ca_handler.josepy.jwk.JWKRSA")
+    def test_209_order_issue_finalize_fails_dns_records_removed(
+        self, mock_jwk, mock_client, mock_env_handle, mock_subprocess
+    ):
+        """_order_issue calls _rm per dns record when poll_and_finalize raises"""
+        acmeclient = mock_client
+        self.cahandler.dns_update_script = "/tmp/dns_update.sh"
+        self.cahandler.acme_sh_script = "/tmp/acme.sh"
+        self.cahandler.dns_record_dic = {
+            "_acme-challenge.foo.example.com": [b"foovalue"],
+            "_acme-challenge.bar.example.com": [b"barvalue"],
+        }
+        self.cahandler._order_new = MagicMock(return_value=MagicMock())
+        self.cahandler._order_authorization = MagicMock(return_value=True)
+        acmeclient.poll_and_finalize.side_effect = Exception("badCSR")
+        mock_subprocess.return_value = 0
+        with self.assertRaises(Exception):
+            self.cahandler._order_issue(acmeclient, mock_jwk, "dummy_csr")
+        self.assertEqual(mock_subprocess.call_count, 2)
+        calls = [call[0][0] for call in mock_subprocess.call_args_list]
+        self.assertTrue(
+            any("_rm _acme-challenge.foo.example.com foovalue" in c for c in calls)
+        )
+        self.assertTrue(
+            any("_rm _acme-challenge.bar.example.com barvalue" in c for c in calls)
+        )
+
+    @patch("time.sleep")
+    @patch("subprocess.call")
+    @patch("acme2certifier.cahandlers.acme_ca_handler.CAhandler._dns_script_env")
+    @patch("acme2certifier.cahandlers.acme_ca_handler.sha256_hash")
+    @patch("acme2certifier.cahandlers.acme_ca_handler.b64_url_encode")
+    def test_210_dns_challenge_provision_deprovision_same_name(
+        self,
+        mock_b64_url_encode,
+        mock_sha256_hash,
+        mock_env_handle,
+        mock_subprocess,
+        mock_sleep,
+    ):
+        """example.com and *.example.com get both of their records removed"""
+        self.cahandler.dns_update_script = "/tmp/dns_update.sh"
+        self.cahandler.acme_sh_script = "/tmp/acme.sh"
+        self.cahandler.dns_validation_timeout = 0
+        mock_sha256_hash.return_value = b"hashbytes"
+        mock_b64_url_encode.side_effect = [b"encodedtxt1", b"encodedtxt2"]
+        mock_subprocess.return_value = 0
+        self.cahandler._dns_challenge_provision("example.com", "key-auth1", MagicMock())
+        self.cahandler._dns_challenge_provision("example.com", "key-auth2", MagicMock())
+        self.assertEqual(
+            self.cahandler.dns_record_dic,
+            {"_acme-challenge.example.com": [b"encodedtxt1", b"encodedtxt2"]},
+        )
+        mock_subprocess.reset_mock()
+        self.cahandler._dns_challenge_deprovision()
+        self.assertEqual(mock_subprocess.call_count, 2)
+        calls = [call[0][0] for call in mock_subprocess.call_args_list]
+        self.assertIn("_rm _acme-challenge.example.com encodedtxt1", calls[0])
+        self.assertIn("_rm _acme-challenge.example.com encodedtxt2", calls[1])
+
+    def test_211_keyfile_write_no_overwrite(self):
+        """_keyfile_write keeps an existing file if overwrite is disabled"""
+        import stat
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "acme_account.json")
+            self.assertTrue(
+                self.cahandler._keyfile_write(path, '{"k":1}', overwrite=False)
+            )
+            self.assertEqual(0o600, stat.S_IMODE(os.stat(path).st_mode))
+            self.assertFalse(
+                self.cahandler._keyfile_write(path, '{"k":2}', overwrite=False)
+            )
+            with open(path, encoding="utf8") as fso:
+                self.assertEqual('{"k":1}', fso.read())
+            self.assertTrue(self.cahandler._keyfile_write(path, '{"k":3}'))
+            with open(path, encoding="utf8") as fso:
+                self.assertEqual('{"k":3}', fso.read())
+            self.assertEqual(["acme_account.json"], os.listdir(tmp))
+
+    @patch("os.link")
+    def test_212_keyfile_write_no_hardlink(self, mock_link):
+        """_keyfile_write without overwrite on a filesystem without hard links"""
+        import stat
+        import tempfile
+
+        mock_link.side_effect = PermissionError("no hard links")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "acme_account.json")
+            self.assertTrue(
+                self.cahandler._keyfile_write(path, '{"k":1}', overwrite=False)
+            )
+            self.assertEqual(0o600, stat.S_IMODE(os.stat(path).st_mode))
+            self.assertFalse(
+                self.cahandler._keyfile_write(path, '{"k":2}', overwrite=False)
+            )
+            with open(path, encoding="utf8") as fso:
+                self.assertEqual('{"k":1}', fso.read())
+            self.assertEqual(["acme_account.json"], os.listdir(tmp))
+
+    def test_213_keyfile_write_symlink(self):
+        """_keyfile_write writes to the file a symlink points to"""
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            target = os.path.join(tmp, "target.json")
+            path = os.path.join(tmp, "acme_account.json")
+            os.symlink(target, path)
+            self.assertTrue(
+                self.cahandler._keyfile_write(path, '{"k":1}', overwrite=False)
+            )
+            self.assertFalse(
+                self.cahandler._keyfile_write(path, '{"k":2}', overwrite=False)
+            )
+            self.assertTrue(self.cahandler._keyfile_write(path, '{"k":3}'))
+            self.assertTrue(os.path.islink(path))
+            with open(target, encoding="utf8") as fso:
+                self.assertEqual('{"k":3}', fso.read())
+
+    @patch("json.loads")
+    @patch("josepy.JWKRSA.fields_from_json")
+    @patch("acme2certifier.cahandlers.acme_ca_handler.CAhandler._keyfile_mode_check")
+    @patch("builtins.open", mock_open(read_data="csv_dump"), create=True)
+    @patch("acme2certifier.cahandlers.acme_ca_handler.CAhandler._key_generate")
+    @patch("acme2certifier.cahandlers.acme_ca_handler.CAhandler._keyfile_write")
+    @patch("os.path.exists")
+    def test_214__user_key_load_parallel_create(
+        self, mock_file, mock_write, mock_generate, mock_chk, mock_key, mock_json
+    ):
+        """_user_key_load loads the stored key if the keyfile appears in parallel"""
+        self.cahandler.acme_keyfile = "acme_keyfile"
+        mock_file.side_effect = [False, True]
+        mock_generate.return_value.to_json.return_value = {"foo": "generated_key"}
+        mock_write.return_value = False
+        mock_key.return_value = "loaded_key"
+        mock_json.return_value = {"account": "account"}
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            self.assertEqual("loaded_key", self.cahandler._user_key_load())
+        self.assertIn(
+            "INFO:test_a2c:Keyfile acme_keyfile has been created in the meantime",
+            lcm.output,
+        )
+        mock_chk.assert_called_once_with("acme_keyfile")
+        self.assertTrue(mock_generate.called)
+        self.assertEqual("account", self.cahandler.account)
+
+    def test_215__user_key_load_parallel_same_key(self):
+        """parallel enrollments without keyfile end up with one and the same key"""
+        import tempfile
+        import threading
+
+        key_list = [self._generate_full_jwk() for _ in range(4)]
+        barrier = threading.Barrier(len(key_list), timeout=10)
+        result_list = []
+
+        def _key_generate():
+            barrier.wait()
+            return key_list.pop()
+
+        def _key_load():
+            result_list.append(self.cahandler._user_key_load())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            self.cahandler.acme_keyfile = os.path.join(tmp, "acme_account.json")
+            with patch.object(self.cahandler, "_key_generate", _key_generate):
+                thread_list = [threading.Thread(target=_key_load) for _ in range(4)]
+                for thread in thread_list:
+                    thread.start()
+                for thread in thread_list:
+                    thread.join()
+            with open(self.cahandler.acme_keyfile, encoding="utf8") as fso:
+                key_on_disk = josepy.JWKRSA.fields_from_json(json.loads(fso.read()))
+            self.assertEqual(["acme_account.json"], os.listdir(tmp))
+
+        self.assertEqual(4, len(result_list))
+        for user_key in result_list:
+            self.assertEqual(key_on_disk, user_key)
+
+    @patch("acme.messages.NewRegistration.from_data")
+    def test_216_account_create_conflict(self, mock_newreg):
+        """_account_create continues with the existing account after ConflictError"""
+        from acme import errors
+
+        acmeclient = Mock()
+        acmeclient.new_account.side_effect = errors.ConflictError("location")
+        acmeclient.query_registration.return_value = "existing"
+        self.cahandler.email = "email"
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            self.assertEqual(
+                "existing",
+                self.cahandler._account_create(acmeclient, "user_key", "directory"),
+            )
+        self.assertIn("INFO:test_a2c:Account already registered: location", lcm.output)
+        self.assertEqual("location", acmeclient.query_registration.call_args[0][0].uri)
+
+    @patch("acme.messages.NewRegistration.from_data")
+    def test_217_account_create_conflict_lookup_fails(self, mock_newreg):
+        """_account_create logs a failed lookup of an already registered key"""
+        from acme import errors
+
+        acmeclient = Mock()
+        acmeclient.new_account.side_effect = errors.ConflictError("location")
+        acmeclient.query_registration.side_effect = Exception("ex_query")
+        self.cahandler.email = "email"
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            self.assertFalse(
+                self.cahandler._account_create(acmeclient, "user_key", "directory")
+            )
+        self.assertIn(
+            "ERROR:test_a2c:Account registration failed: ex_query", lcm.output
+        )
+
+    @patch("acme2certifier.cahandlers.acme_ca_handler.uts_now", return_value=1000)
+    def test_218_synchronize_profiles_slow_ca(self, mock_uts):
+        """synchronize_profiles() does not hold the caller for a slow CA"""
+        import threading
+
+        cah = self.cahandler
+        repository = MagicMock()
+        repository.profile_list_get.return_value = {"synchronized_at": 0}
+        started = threading.Event()
+        release = threading.Event()
+        sync_threads = []
+
+        def _slow_sync(*_args):
+            sync_threads.append(threading.current_thread())
+            started.set()
+            release.wait(10)
+
+        cah._synchronize_profiles = MagicMock(side_effect=_slow_sync)
+        try:
+            cah.synchronize_profiles(repository, "http://acme", 100, async_mode=True)
+            self.assertTrue(started.wait(10))
+            self.assertIsNot(threading.current_thread(), sync_threads[0])
+            self.assertTrue(sync_threads[0].daemon)
+            with self.assertLogs("test_a2c", level="DEBUG") as lcm:
+                cah.synchronize_profiles(
+                    repository, "http://acme", 100, async_mode=False
+                )
+            self.assertIn(
+                "DEBUG:test_a2c:CAhandler._synchronize_profiles_once(): synchronization already running.",
+                lcm.output,
+            )
+            self.assertEqual(1, cah._synchronize_profiles.call_count)
+        finally:
+            release.set()
+            for thread in sync_threads:
+                thread.join(10)
+        cah.synchronize_profiles(repository, "http://acme", 100, async_mode=False)
+        cah._synchronize_profiles.assert_called_with(repository, "http://acme", 1000)
+        self.assertEqual(2, cah._synchronize_profiles.call_count)
+
+    @patch("acme2certifier.cahandlers.acme_ca_handler.CAhandler._acme_server_get")
+    def test_219__synchronize_profiles_once_exception(self, mock_get):
+        """_synchronize_profiles_once logs an exception and frees the lock"""
+        cah = self.cahandler
+        mock_get.side_effect = Exception("fetch failed")
+        repository = MagicMock()
+        with self.assertLogs("test_a2c", level="ERROR") as lcm:
+            cah._synchronize_profiles_once(repository, "http://acme", 123456)
+        self.assertIn("Error during profile synchronization", " ".join(lcm.output))
+        self.assertFalse(repository.profile_list_set.called)
+        mock_get.side_effect = None
+        mock_get.return_value = (
+            json.dumps({"meta": {"profiles": {"foo": "bar"}}}),
+            200,
+            None,
+        )
+        cah._synchronize_profiles_once(repository, "http://acme", 123456)
+        self.assertTrue(repository.profile_list_set.called)
+
+    @patch("acme2certifier.cahandlers.acme_ca_handler.CAhandler._acme_server_get")
+    def test_220__synchronize_profiles_malformed(self, mock_get):
+        """_synchronize_profiles() does not store a malformed directory"""
+        cah = self.cahandler
+        cah.path_dic = {"directory_path": "/directory"}
+        for directory in (
+            "not json",
+            json.dumps(["meta"]),
+            json.dumps({"meta": "foo"}),
+            json.dumps({"meta": {"profiles": ["foo"]}}),
+            json.dumps({"meta": {"profiles": "foo"}}),
+        ):
+            mock_get.return_value = (directory, 200, None)
+            repository = MagicMock()
+            with self.assertLogs("test_a2c", level="ERROR") as lcm:
+                cah._synchronize_profiles(repository, "http://acme", 123456)
+            self.assertIn("Error during profile synchronization", " ".join(lcm.output))
+            self.assertFalse(repository.profile_list_set.called)
+
+    @patch("acme2certifier.cahandlers.acme_ca_handler.CAhandler._acme_server_get")
+    def test_221__synchronize_profiles_no_profiles(self, mock_get):
+        """_synchronize_profiles() stores an empty set when meta or profiles is absent"""
+        cah = self.cahandler
+        cah.path_dic = {"directory_path": "/directory"}
+        for directory in ({"foo": "bar"}, {"meta": {}}, {"meta": {"profiles": None}}):
+            mock_get.return_value = (json.dumps(directory), 200, None)
+            repository = MagicMock()
+            cah._synchronize_profiles(repository, "http://acme", 123456)
+            args = repository.profile_list_set.call_args[0][0]
+            self.assertEqual(
+                {"profiles": {}, "synchronized_at": 123456}, json.loads(args["value"])
+            )
+
+    @patch("acme2certifier.cahandlers.acme_ca_handler.Thread")
+    @patch("acme2certifier.cahandlers.acme_ca_handler.uts_now", return_value=1000)
+    def test_222_load_profiles_malformed(self, mock_uts, mock_thread):
+        """synchronize_profiles() ignores malformed profiles in the repository"""
+        cah = self.cahandler
+        for stored in (
+            {"synchronized_at": 2000, "profiles": ["foo"]},
+            {"synchronized_at": 2000, "profiles": "foo"},
+            ["foo"],
+            "foo",
+        ):
+            repository = MagicMock()
+            repository.profile_list_get.return_value = stored
+            cah._synchronize_profiles = MagicMock()
+            mock_thread.reset_mock()
+            with self.assertLogs("test_a2c", level="WARNING") as lcm:
+                profiles = cah.synchronize_profiles(
+                    repository, "http://acme", 100, async_mode=False
+                )
+            self.assertIn("ignoring malformed profile information", lcm.output[0])
+            self.assertEqual(profiles, {})
+            self.assertFalse(cah._synchronize_profiles.called)
+            self.assertTrue(mock_thread.return_value.start.called)
 
 
 if __name__ == "__main__":

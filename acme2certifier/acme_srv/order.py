@@ -970,8 +970,10 @@ class Order(object):
     def _set_profiles_from_db(self, profiles):
         """Set profiles from database string."""
         try:
-            profile_dic = json.loads(profiles)
-            self.config.profiles = profile_dic.get("profiles", {})
+            profile_dic = json.loads(profiles).get("profiles") or {}
+            if not isinstance(profile_dic, dict):
+                raise ValueError("profiles is not a JSON object")
+            self.config.profiles = profile_dic
         except Exception as err_:
             self.logger.error(
                 "Error when loading the profiles parameter from database: %s", err_

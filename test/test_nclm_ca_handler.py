@@ -1764,6 +1764,37 @@ class TestACMEHandler(unittest.TestCase):
         )
         mock_eab.assert_called_once()
 
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._api_post")
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._cert_id_lookup")
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.eab_profile_revocation_check")
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.eab_profile_header_info_check")
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.load_config")
+    def test_116_proxy_follows_eab_profile(
+        self, mock_cfg, mock_enr, mock_rev, mock_idl, mock_post
+    ):
+        """an api_host set by the eab profile gets the proxy of that host"""
+        parser = configparser.ConfigParser()
+        parser["DEFAULT"]["proxy_server_list"] = '{"lab.local": "http://labproxy:3128"}'
+        mock_cfg.return_value = parser
+
+        def _profile_apply(_logger, cahandler, *_args, **_kwargs):
+            cahandler.api_host = "https://nclm.lab.local"
+
+        mock_enr.side_effect = _profile_apply
+        mock_rev.side_effect = _profile_apply
+        mock_idl.return_value = "cert_id"
+        mock_post.return_value = {"urls": {"foo": "foo"}}
+        self.cahandler.eab_profiling = True
+        self.cahandler._profile_relogin = lambda _before: None
+        for action in (self.cahandler._csr_check, self.cahandler.revoke):
+            self.cahandler.api_host = "https://nclm.example.com"
+            self.cahandler.proxy = {"http": "http://proxy:3128"}
+            action("foo")
+            self.assertEqual(
+                {"http": "http://labproxy:3128", "https": "http://labproxy:3128"},
+                self.cahandler.proxy,
+            )
+
 
 if __name__ == "__main__":
 

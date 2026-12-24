@@ -118,7 +118,7 @@ class CAhandler(object):
             self.ca_bundle = config_ca_bundle_load(
                 self.logger, config_dic, current=self.ca_bundle
             )
-            self.proxy = config_proxy_load(self.logger, config_dic, self.cfssl_url)
+            self._config_proxy_load(config_dic)
 
         self.eab_profiling, self.eab_handler = config_eab_profile_load(
             self.logger, config_dic
@@ -136,6 +136,12 @@ class CAhandler(object):
                 CONFIGURATION_ERROR_DETAIL,
             )
         self.logger.debug("CAhandler._config_load() ended")
+
+    def _config_proxy_load(self, config_dic) -> None:
+        """Pick the proxy that belongs to the cfssl_url in use."""
+        self.logger.debug("CAhandler._config_proxy_load()")
+        self.proxy = config_proxy_load(self.logger, config_dic, self.cfssl_url)
+        self.logger.debug("CAhandler._config_proxy_load() ended")
 
     def _endpoint(self, name: str) -> str:
         """Build a CFSSL v1 API URL."""
@@ -316,6 +322,9 @@ class CAhandler(object):
         error = eab_profile_header_info_check(
             self.logger, self, csr, self.profile_mapping_field
         )
+        if self.eab_profiling:
+            # cfssl_url may have been replaced by the kid profile
+            self._config_proxy_load(load_config(self.logger, "CAhandler"))
         if error:
             self.logger.warning("CSR check failed: %s", error)
         elif not self.cfssl_url:
@@ -351,6 +360,8 @@ class CAhandler(object):
 
         if self.eab_profiling:
             eab_profile_revocation_check(self.logger, self, cert)
+            # cfssl_url may have been replaced by the kid profile
+            self._config_proxy_load(load_config(self.logger, "CAhandler"))
 
         if not self.cfssl_url:
             detail = f"{CONFIGURATION_ERROR_DETAIL}: cfssl_url missing"

@@ -2006,6 +2006,66 @@ class TestMscepcesCaHandler(unittest.TestCase):
                 )
         self.assertEqual("22@@https://ces.example/CES", poll_id)
 
+    @patch(
+        "acme2certifier.cahandlers.mscepces_ca_handler.CAhandler._enroll",
+        return_value=(None, "bundle", "raw", None),
+    )
+    @patch(
+        "acme2certifier.cahandlers.mscepces_ca_handler.eab_profile_header_info_check"
+    )
+    @patch("acme2certifier.cahandlers.mscepces_ca_handler.load_config")
+    def test_103_enroll_proxy_follows_eab_profile(self, mock_cfg, mock_eab, _mock_enr):
+        """a ces_url set by the eab profile gets the proxy of that host"""
+        parser = configparser.ConfigParser()
+        parser["DEFAULT"]["proxy_server_list"] = '{"lab.local": "http://labproxy:3128"}'
+        mock_cfg.return_value = parser
+
+        def _profile_apply(_logger, cahandler, *_args, **_kwargs):
+            cahandler.ces_url = "https://ces.lab.local/CES"
+
+        mock_eab.side_effect = _profile_apply
+        self._set_enroll_ready()
+        self.cahandler.eab_profiling = True
+        self.cahandler.proxy = {"http": "http://proxy:3128"}
+        error, _, _, _ = self.cahandler.enroll(TEST_CSR_B64)
+        self.assertIsNone(error)
+        self.assertEqual(
+            {"http": "http://labproxy:3128", "https": "http://labproxy:3128"},
+            self.cahandler.proxy,
+        )
+
+    @patch(
+        "acme2certifier.cahandlers.mscepces_ca_handler.CAhandler._kerberos_prepare_gssapi_backend",
+        return_value="kerberos failed",
+    )
+    @patch(
+        "acme2certifier.cahandlers.mscepces_ca_handler.eab_profile_header_info_check"
+    )
+    @patch("acme2certifier.cahandlers.mscepces_ca_handler.load_config")
+    def test_104_poll_proxy_follows_eab_profile(
+        self, mock_cfg, mock_eab, _mock_prepare
+    ):
+        """poll re-picks the proxy after the eab profile replaced ces_url"""
+        parser = configparser.ConfigParser()
+        parser["DEFAULT"]["proxy_server_list"] = '{"lab.local": "http://labproxy:3128"}'
+        mock_cfg.return_value = parser
+
+        def _profile_apply(_logger, cahandler, *_args, **_kwargs):
+            cahandler.ces_url = "https://ces.lab.local/CES"
+
+        mock_eab.side_effect = _profile_apply
+        self._set_enroll_ready()
+        self.cahandler.eab_profiling = True
+        self.cahandler.proxy = {"http": "http://proxy:3128"}
+        error, _, _, _, _ = self.cahandler.poll(
+            "c", "1@@https://ces.example/CES", TEST_CSR_B64
+        )
+        self.assertEqual("kerberos failed", error)
+        self.assertEqual(
+            {"http": "http://labproxy:3128", "https": "http://labproxy:3128"},
+            self.cahandler.proxy,
+        )
+
     def _set_enroll_ready(self):
         """Set minimal fields for enroll/poll gssapi/username paths."""
         self.cahandler.ces_url = "https://ces.example.com/CES"

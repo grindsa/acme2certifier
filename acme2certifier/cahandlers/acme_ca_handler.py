@@ -13,9 +13,10 @@ import requests
 from requests.adapters import HTTPAdapter
 import josepy
 import subprocess
+import tempfile
 import time
 import shlex
-from threading import Thread
+from threading import Lock, Thread
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography import x509
 from cryptography.hazmat.backends import default_backend
@@ -61,6 +62,9 @@ from acme2certifier.acme_srv.helpers.global_variables import (
 
 _ZEROSSL_EAB_URL = "https://api.zerossl.com/acme/eab-credentials-email"
 _ACME_ERR_SERVER_INTERNAL = "urn:ietf:params:acme:error:serverInternal"
+# a profile synchronization lasts as long as the CA takes to reply, while the
+# request stops waiting after 2s: never run more than one of them per process
+_PROFILES_SYNC_LOCK = Lock()
 
 
 class AcmeServerAdapter(HTTPAdapter):
@@ -477,20 +481,21 @@ class CAhandler(object):
 
             script_env = self._dns_script_env()
 
-            for fqdn, txt_record_value in self.dns_record_dic.items():
-                # remove txt record from dns server - to be moved to a later place in the code
-                cmd_list = (
-                    f"source {shlex.quote(self.acme_sh_script)} &>/dev/null; "
-                    f"source {shlex.quote(self.dns_update_script)}; "
-                    f"{shlex.quote(basename_w_ext)}_rm "
-                    f"{shlex.quote(fqdn)} "
-                    f"{shlex.quote(txt_record_value.decode('utf-8') if isinstance(txt_record_value, bytes) else str(txt_record_value))}"
-                )
-                rcode = self._shell_exec(cmd_list, env=script_env)
+            for fqdn, txt_record_value_list in self.dns_record_dic.items():
+                for txt_record_value in txt_record_value_list:
+                    # remove txt record from dns server - to be moved to a later place in the code
+                    cmd_list = (
+                        f"source {shlex.quote(self.acme_sh_script)} &>/dev/null; "
+                        f"source {shlex.quote(self.dns_update_script)}; "
+                        f"{shlex.quote(basename_w_ext)}_rm "
+                        f"{shlex.quote(fqdn)} "
+                        f"{shlex.quote(txt_record_value.decode('utf-8') if isinstance(txt_record_value, bytes) else str(txt_record_value))}"
+                    )
+                    rcode = self._shell_exec(cmd_list, env=script_env)
 
-                self.logger.debug(
-                    "_dns_challenge_deprovision(): %s rcode: %s", fqdn, rcode
-                )
+                    self.logger.debug(
+                        "_dns_challenge_deprovision(): %s rcode: %s", fqdn, rcode
+                    )
 
     def _dns_challenge_provision(
         self, fqdn: str, key_authorization: str, _user_key: josepy.jwk.JWKRSA
@@ -526,9 +531,10 @@ class CAhandler(object):
 
         self.logger.debug("_dns_challenge_provision(): %s rcode: %s", fqdn, rcode)
 
-        # store dns record in dictionary
+        # store dns record in dictionary - one record name can carry several values
+        # (example.com and *.example.com both use _acme-challenge.example.com)
         # if rcode == 0:
-        self.dns_record_dic[fqdn] = txt_record_value
+        self.dns_record_dic.setdefault(fqdn, []).append(txt_record_value)
 
         cnt = 0
         query_record_value = None
@@ -684,10 +690,20 @@ class CAhandler(object):
             self.logger.debug("CAhandler._user_key_load() generate and register key")
             user_key = self._key_generate()
             # dump keyfile to file
+            created = True
             try:
-                self._keyfile_write(self.acme_keyfile, json.dumps(user_key.to_json()))
+                created = self._keyfile_write(
+                    self.acme_keyfile, json.dumps(user_key.to_json()), overwrite=False
+                )
             except Exception as err:
                 self.logger.error("Error during key dumping: %s", err)
+            if not created:
+                # another enrollment running in parallel was faster. The account
+                # key must stay unique: discard ours and load the stored one
+                self.logger.info(
+                    "Keyfile %s has been created in the meantime", self.acme_keyfile
+                )
+                return self._user_key_load()
 
         self.logger.debug("CAhandler._user_key_load() ended with: %s", bool(user_key))
         return user_key
@@ -711,13 +727,45 @@ class CAhandler(object):
                 err,
             )
 
-    def _keyfile_write(self, path: str, content: str) -> None:
-        """Write *content* to *path* with mode 0600 (create or replace)."""
-        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
-        fd = os.open(path, flags, 0o600)
-        with os.fdopen(fd, "w", encoding="utf8") as keyf:
-            keyf.write(content)
-        os.chmod(path, 0o600)
+    def _keyfile_write(
+        self, path: str, content: str, overwrite: bool = True
+    ) -> bool:
+        """Write *content* to *path* with mode 0600 (create or replace).
+
+        The data goes to a temporary file next to the target which is then put in
+        place in one step: a parallel enrollment finds no keyfile or a complete
+        one. Returns False if *overwrite* is off and the keyfile exists already.
+        """
+        # follow symlinks the way open() would do
+        path = os.path.realpath(path)
+        fd, tmp_path = tempfile.mkstemp(
+            dir=os.path.dirname(path) or ".", prefix=f"{os.path.basename(path)}."
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf8") as keyf:
+                keyf.write(content)
+            if overwrite:
+                os.replace(tmp_path, path)
+            else:
+                try:
+                    # a hard link fails on an existing file, a rename replaces it
+                    os.link(tmp_path, path)
+                except FileExistsError:
+                    return False
+                except OSError:
+                    # no hard links on this filesystem: exclusive create instead
+                    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                    try:
+                        fd = os.open(path, flags, 0o600)
+                    except FileExistsError:
+                        return False
+                    with os.fdopen(fd, "w", encoding="utf8") as keyf:
+                        keyf.write(content)
+            os.chmod(path, 0o600)
+        finally:
+            if os.path.exists(tmp_path):
+                os.unlink(tmp_path)
+        return True
 
     def _order_authorization(
         self,
@@ -834,18 +882,21 @@ class CAhandler(object):
         error = None
         cert_bundle = None
         cert_raw = None
+        order_valid = False
 
-        # validate order
-        order_valid = self._order_authorization(acmeclient, order, user_key)
+        try:
+            # validate order
+            order_valid = self._order_authorization(acmeclient, order, user_key)
 
-        if order_valid:
-            self.logger.debug("CAhandler._order_issue() polling for certificate")
-            order = acmeclient.poll_and_finalize(order)
-
+            if order_valid:
+                self.logger.debug("CAhandler._order_issue() polling for certificate")
+                order = acmeclient.poll_and_finalize(order)
+        finally:
             if self.dns_update_script and self.acme_sh_script:
-                # delete dns-records
+                # delete dns-records - even if authorization or finalization raised
                 self._dns_challenge_deprovision()
 
+        if order_valid:
             if order.fullchain_pem:
                 self.logger.debug("CAhandler._order_issue() successful")
                 cert_bundle = str(order.fullchain_pem)
@@ -971,14 +1022,20 @@ class CAhandler(object):
                     key=user_key, email=self.email, terms_of_service_agreed=True
                 )
             try:
-                regr = acmeclient.new_account(reg)
-                self.logger.debug(
-                    "CAhandler._account_create(): new account reqistered."
-                )
-            except errors.ConflictError:
-                self.logger.error(
-                    "Account registration failed: ConflictError"
-                )  # pragma: no cover
+                try:
+                    regr = acmeclient.new_account(reg)
+                    self.logger.debug(
+                        "CAhandler._account_create(): new account reqistered."
+                    )
+                except errors.ConflictError as err:
+                    # the CA already knows this key (e.g. registered by a parallel
+                    # enrollment using the same keyfile): continue with that account
+                    self.logger.info("Account already registered: %s", err.location)
+                    regr = acmeclient.query_registration(
+                        messages.RegistrationResource(
+                            uri=err.location, body=messages.Registration()
+                        )
+                    )
             except Exception as err:
                 self.logger.error("Account registration failed: %s", err)
         else:
@@ -1419,19 +1476,46 @@ class CAhandler(object):
             acme_url, acme_url + self.path_dic["directory_path"], timeout=5
         )
         if code == 200:
-            json_data = json.loads(result)
-            profiles = json.dumps(
-                {
-                    "profiles": json_data.get("meta").get("profiles", {}),
-                    "synchronized_at": uts,
-                }
-            )
-            data_dic = {"name": "profiles", "value": profiles}
-            repository.profile_list_set(data_dic)
+            try:
+                # meta and profiles may be absent, but profiles has to be an object
+                meta_dic = json.loads(result).get("meta") or {}
+                profiles_dic = meta_dic.get("profiles") or {}
+                if not isinstance(profiles_dic, dict):
+                    raise ValueError("profiles is not a JSON object")
+            except Exception as err:
+                # store nothing - a bad value would be served until the next sync
+                self.logger.error("Error during profile synchronization: %s", err)
+                profiles_dic = None
+
+            if profiles_dic is not None:
+                profiles = json.dumps(
+                    {
+                        "profiles": profiles_dic,
+                        "synchronized_at": uts,
+                    }
+                )
+                data_dic = {"name": "profiles", "value": profiles}
+                repository.profile_list_set(data_dic)
         else:
             self.logger.error("Error during profile synchronization: %s", error)
 
         self.logger.debug("CAhandler.synchronize_profiles() ended")
+
+    def _synchronize_profiles_once(
+        self, repository: object, acme_url: str, uts: int
+    ) -> None:
+        """synchronize profiles with CA, skipped if a synchronization is in progress"""
+        if not _PROFILES_SYNC_LOCK.acquire(blocking=False):
+            self.logger.debug(
+                "CAhandler._synchronize_profiles_once(): synchronization already running."
+            )
+            return
+        try:
+            self._synchronize_profiles(repository, acme_url, uts)
+        except Exception as err:
+            self.logger.error("Error during profile synchronization: %s", err)
+        finally:
+            _PROFILES_SYNC_LOCK.release()
 
     def synchronize_profiles(
         self,
@@ -1446,6 +1530,16 @@ class CAhandler(object):
         uts = uts_now()
         profiles_dic = repository.profile_list_get()
 
+        if profiles_dic and not (
+            isinstance(profiles_dic, dict)
+            and isinstance(profiles_dic.get("profiles", {}), dict)
+        ):
+            # a malformed entry is handled like a missing one and replaced by a new sync
+            self.logger.warning(
+                "CAhandler.synchronize_profiles(): ignoring malformed profile information in repository."
+            )
+            profiles_dic = {}
+
         if not profiles_dic or (
             "synchronized_at" in profiles_dic
             and int(profiles_dic["synchronized_at"]) + profiles_sync_interval < uts
@@ -1453,7 +1547,11 @@ class CAhandler(object):
             # profile does not exist or is outdated
             self.logger.info("CA profiles outdated. Synchronize from acme_server")
             # start profile update in separate thread
-            twrv = Thread(target=self._synchronize_profiles(repository, acme_url, uts))
+            twrv = Thread(
+                target=self._synchronize_profiles_once,
+                args=(repository, acme_url, uts),
+            )
+            twrv.daemon = True
             twrv.start()
             if async_mode:
                 # full async mode - do not wait for result

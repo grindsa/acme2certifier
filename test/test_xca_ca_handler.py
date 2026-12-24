@@ -43,6 +43,18 @@ def _cleanup(dir_path):
         os.remove(dir_path + "/ca/acme2certifier.xdb")
 
 
+def _qmap(*strings, count=None):
+    """settings of a xca template: QMap<QString, QString> as written by QDataStream"""
+    stream = (len(strings) // 2 if count is None else count).to_bytes(4, "big")
+    for string in strings:
+        if string is None:
+            # null string has no text
+            stream += b"\xff\xff\xff\xff"
+        else:
+            stream += (2 * len(string)).to_bytes(4, "big") + string.encode("utf-16-be")
+    return stream
+
+
 def return_input(*args, **kwargs):
     """this function just returns input to output"""
     _foo = kwargs
@@ -1059,9 +1071,9 @@ class TestACMEHandler(unittest.TestCase):
 
     def test_094_stream_split(self):
         """test stream_split - all ok"""
-        byte_stream = b"before\x00\x00\x00\x0cafter"
+        byte_stream = b"\x30\x06before\x00\x00\x00\x0cafter"
         self.assertEqual(
-            (b"before\x00\x00\x00\x0c", b"after"),
+            (b"\x30\x06before", b"\x00\x00\x00\x0cafter"),
             self.cahandler._stream_split(byte_stream),
         )
 
@@ -1076,20 +1088,20 @@ class TestACMEHandler(unittest.TestCase):
         self.assertEqual((None, None), self.cahandler._stream_split(byte_stream))
 
     def test_097_stream_split(self):
-        """test stream_split - start with match match"""
-        byte_stream = b"\x00\x00\x00\x0cafter"
+        """test stream_split - empty subject"""
+        byte_stream = b"\x30\x00after"
         self.assertEqual(
-            (b"\x00\x00\x00\x0c", b"after"), self.cahandler._stream_split(byte_stream)
+            (b"\x30\x00", b"after"), self.cahandler._stream_split(byte_stream)
         )
 
     def test_098__utf_stream_parse(self):
         """test _utf_stream_parse()  - all ok"""
-        utf_stream = b"foo\x00\x00\x00bar"
-        self.assertEqual(({"foo": "ar"}), self.cahandler._utf_stream_parse(utf_stream))
+        utf_stream = _qmap("foo", "bar")
+        self.assertEqual(({"foo": "bar"}), self.cahandler._utf_stream_parse(utf_stream))
 
     def test_099__utf_stream_parse(self):
         """test _utf_stream_parse()  - two parameter"""
-        utf_stream = b"foo1\x00\x00\x00_bar1\x00\x00\x00_foo2\x00\x00\x00_bar2"
+        utf_stream = _qmap("foo1", "bar1", "foo2", "bar2")
         self.assertEqual(
             ({"foo1": "bar1", "foo2": "bar2"}),
             self.cahandler._utf_stream_parse(utf_stream),
@@ -1097,38 +1109,44 @@ class TestACMEHandler(unittest.TestCase):
 
     def test_100__utf_stream_parse(self):
         """test _utf_stream_parse()  - non even parameter"""
-        utf_stream = b"foo1\x00\x00\x00_bar1\x00\x00\x00_foo2"
+        utf_stream = _qmap("foo1", "bar1", "foo2")
+        with self.assertRaises(ValueError) as err:
+            self.cahandler._utf_stream_parse(utf_stream)
         self.assertEqual(
-            ({"foo1": "bar1"}), self.cahandler._utf_stream_parse(utf_stream)
+            "Malformed template: settings could not be parsed", str(err.exception)
         )
 
     def test_101__utf_stream_parse(self):
-        """test _utf_stream_parse()  - replace single \x00 in list key"""
-        utf_stream = b"f\x00oo1\x00\x00\x00_bar1\x00\x00\x00_foo2"
-        self.assertEqual(
-            ({"foo1": "bar1"}), self.cahandler._utf_stream_parse(utf_stream)
-        )
+        """test _utf_stream_parse()  - length of value does not fit into one byte"""
+        for length in (127, 128, 148, 255, 256, 40000):
+            utf_stream = _qmap("foo1", "b" * length, "foo2", "bar2")
+            self.assertEqual(
+                ({"foo1": "b" * length, "foo2": "bar2"}),
+                self.cahandler._utf_stream_parse(utf_stream),
+            )
 
     def test_102__utf_stream_parse(self):
-        """test _utf_stream_parse()  - replace multiple \x00 in list key"""
-        utf_stream = b"f\x00o\x00o\x001\x00\x00\x00_bar1\x00\x00\x00_foo2"
+        """test _utf_stream_parse()  - non ascii characters"""
+        utf_stream = _qmap("foo1", "b\u00e4r\u20ac1", "foo2", "bar2")
         self.assertEqual(
-            ({"foo1": "bar1"}), self.cahandler._utf_stream_parse(utf_stream)
+            ({"foo1": "b\u00e4r\u20ac1", "foo2": "bar2"}),
+            self.cahandler._utf_stream_parse(utf_stream),
         )
 
     def test_103__utf_stream_parse(self):
-        """test _utf_stream_parse()  - replace single \x00 in list value"""
-        utf_stream = b"foo1\x00\x00\x00_b\x00ar1\x00\x00\x00_foo2"
+        """test _utf_stream_parse()  - empty value"""
+        utf_stream = _qmap("foo1", "", "foo2", None, "foo3", "bar3")
         self.assertEqual(
-            ({"foo1": "bar1"}), self.cahandler._utf_stream_parse(utf_stream)
+            ({"foo1": "", "foo2": "", "foo3": "bar3"}),
+            self.cahandler._utf_stream_parse(utf_stream),
         )
 
     def test_104__utf_stream_parse(self):
-        """test _utf_stream_parse()  - replace multiple \x00 in list value"""
-        utf_stream = b"foo\x001\x00\x00\x00_b\x00a\x00r1\x00\x00\x00_foo2"
-        self.assertEqual(
-            ({"foo1": "bar1"}), self.cahandler._utf_stream_parse(utf_stream)
-        )
+        """test _utf_stream_parse()  - truncated stream"""
+        utf_stream = _qmap("foo1", "bar1", "foo2", "bar2")
+        for length in (1, 4, 6, len(utf_stream) - 8, len(utf_stream) - 1):
+            with self.assertRaises(ValueError):
+                self.cahandler._utf_stream_parse(utf_stream[:length])
 
     def test_105__utf_stream_parse(self):
         """test _utf_stream_parse()  - no utf_stream"""
@@ -1137,10 +1155,11 @@ class TestACMEHandler(unittest.TestCase):
 
     def test_106__utf_stream_parse(self):
         """test _utf_stream_parse()  - skip template with empty eku"""
-        utf_stream = b"foo1\x00\x00\x00_bar1\x00\x00\x00_foo2\x00\x00\x00_eKeyUse\xff\xff\xff\xff"
+        utf_stream = _qmap("foo1", "bar1", "eKeyUse", None, "foo2", "bar2")
         with self.assertLogs("test_a2c", level="INFO") as lcm:
             self.assertEqual(
-                ({"foo1": "bar1"}), self.cahandler._utf_stream_parse(utf_stream)
+                ({"foo1": "bar1", "foo2": "bar2"}),
+                self.cahandler._utf_stream_parse(utf_stream),
             )
         self.assertIn(
             "INFO:test_a2c:Hack to skip template with empty eku - maybe a bug in xca...",
@@ -1865,11 +1884,18 @@ class TestACMEHandler(unittest.TestCase):
         """_extended_keyusage_generate template dic unknown eKeyUse in template"""
         template_dic = {"eKeyUse": "unkeKeyUse", "ekuCritical": "1"}
         csr_extensions_dic = {}
-        self.assertEqual(
-            (True, []),
-            self.cahandler._extended_keyusage_generate(
-                template_dic, csr_extensions_dic
-            ),
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            with self.assertRaises(ValueError) as ctx:
+                self.cahandler._extended_keyusage_generate(
+                    template_dic, csr_extensions_dic
+                )
+        self.assertIn(
+            "unsupported extended key usage in template: unkeKeyUse",
+            str(ctx.exception),
+        )
+        self.assertIn(
+            "ERROR:test_a2c:Unsupported extended key usage in template: unkeKeyUse",
+            lcm.output,
         )
 
     def test_165__cdp_list_generate(self):
@@ -3489,13 +3515,32 @@ class TestACMEHandler(unittest.TestCase):
         self.assertIn("id", row)
         self.assertIn("name", row)
 
-    def test_227_sql_match(self):
-        """numeric lookups use =; text keeps LIKE (PostgreSQL rejects integer LIKE)"""
-        from acme2certifier.cahandlers.xca_ca_handler import sql_match
-
-        self.assertEqual("name LIKE ?", sql_match("name", "ca"))
-        self.assertEqual("item = ?", sql_match("item", 2))
-        self.assertEqual("flag LIKE ?", sql_match("flag", True))
+    def test_227_name_lookup_exact(self):
+        """lookups take a name literally - no LIKE wildcards, no case folding"""
+        self.cahandler.xdb_file = self.dir_path + "/ca/acme2certifier.xdb"
+        self.cahandler.passphrase = "test1234"
+        for name in ("%", "sub_ca", "SUB-CA", "sub%"):
+            self.cahandler.issuing_ca_name = name
+            self.assertEqual((None, None), self.cahandler._ca_cert_load())
+            self.cahandler.issuing_ca_key = name
+            self.assertFalse(self.cahandler._ca_key_load())
+            self.assertFalse(self.cahandler._cert_search("items.name", name))
+        for name in ("%", "acm_", "ACME", "%me"):
+            self.cahandler.template_name = name
+            self.assertEqual(({}, {}), self.cahandler._template_load())
+        for name in ("%", "test-request", "TEST_REQUEST", "test%"):
+            self.assertFalse(self.cahandler._csr_search("name", name))
+        for serial in ("%", "0BCC30C544EF26A_", "0bcc30c544ef26a4"):
+            self.assertFalse(self.cahandler._revocation_search("serial", serial))
+        self.cahandler.issuing_ca_name = "sub-ca"
+        self.assertTrue(self.cahandler._ca_cert_load()[0])
+        self.cahandler.issuing_ca_key = "sub-ca"
+        self.assertTrue(self.cahandler._ca_key_load())
+        self.cahandler.template_name = "acme"
+        self.assertTrue(self.cahandler._template_load()[1])
+        self.assertTrue(self.cahandler._csr_search("name", "test_request"))
+        self.assertTrue(self.cahandler._cert_search("items.name", "sub-ca"))
+        self.assertTrue(self.cahandler._revocation_search("serial", "0BCC30C544EF26A4"))
 
     def test_228_xcadb_rewrite_prefix(self):
         """XcaDb.rewrite_prefix matches XCA concatenation on tables and views"""
@@ -4100,7 +4145,7 @@ class TestACMEHandler(unittest.TestCase):
     def test_265_template_load_row_error(self, _mock_dfr, mock_open, mock_close):
         """_template_load logs when the template row cannot be converted"""
         self.cahandler.cursor = Mock()
-        self.cahandler.cursor.fetchone.return_value = object()
+        self.cahandler.cursor.fetchall.return_value = [object()]
         with self.assertLogs("test_a2c", level="INFO") as lcm:
             self.assertEqual(({}, {}), self.cahandler._template_load())
         self.assertIn(
@@ -4477,6 +4522,363 @@ class TestACMEHandler(unittest.TestCase):
         self.assertEqual((None, "bundle", "raw", None), self.cahandler.enroll("csr"))
         self.assertTrue(mock_csr.called)
         self.assertTrue(mock_sign.called)
+
+    def test_286_stream_split(self):
+        """test stream_split - subject with long form length"""
+        byte_stream = b"\x30\x81\x80" + b"s" * 128 + b"after"
+        self.assertEqual(
+            (b"\x30\x81\x80" + b"s" * 128, b"after"),
+            self.cahandler._stream_split(byte_stream),
+        )
+
+    def test_287_stream_split(self):
+        """test stream_split - subject longer than stream"""
+        byte_stream = b"\x30\x0cbefore"
+        self.assertEqual((None, None), self.cahandler._stream_split(byte_stream))
+
+    def test_288__utf_stream_parse(self):
+        """test _utf_stream_parse()  - number of entries does not match"""
+        for count in (0, 1, 3):
+            utf_stream = _qmap("foo1", "bar1", "foo2", "bar2", count=count)
+            with self.assertRaises(ValueError):
+                self.cahandler._utf_stream_parse(utf_stream)
+
+    def test_289__template_parse(self):
+        """__template_parse() - settings behind a long value are not lost"""
+        settings = {
+            "validN": "30",
+            "validM": "0",
+            "nsComment": "c" * 148,
+            "kuCritical": "1",
+            "keyUse": "1",
+            "ekuCritical": "1",
+            "eKeyUse": "clientAuth",
+            "crlDist": "URI:http://foo.bar/" + "c" * 120 + ".crl",
+            "ca": "2",
+            "bcCritical": "1",
+        }
+        # subject "C = co", then the settings in the key order of Qt5 and of Qt6
+        subject = b"\x30\x0d\x31\x0b\x30\x09\x06\x03\x55\x04\x06\x13\x02\x63\x6f"
+        for reverse in (True, False):
+            strings = []
+            for key in sorted(settings, reverse=reverse):
+                strings.extend([key, settings[key]])
+            self.assertEqual(
+                ({"countryName": "co"}, {**settings, "validity": 30}),
+                self.cahandler._template_parse(subject + _qmap(*strings)),
+            )
+
+    def test_290__utf_stream_parse(self):
+        """test _utf_stream_parse()  - text is not utf-16"""
+        utf_stream = _qmap("foo1", count=1) + b"\x00\x00\x00\x01r"
+        with self.assertRaises(ValueError) as err:
+            self.cahandler._utf_stream_parse(utf_stream)
+        self.assertEqual(
+            "Malformed template: settings could not be decoded", str(err.exception)
+        )
+
+    def test_291___extended_keyusage_generate(self):
+        """_extended_keyusage_generate unknown eKeyUse next to a known one"""
+        template_dic = {"eKeyUse": "serverAuth, unkeKeyUse", "ekuCritical": "1"}
+        csr_extensions_dic = {}
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            with self.assertRaises(ValueError):
+                self.cahandler._extended_keyusage_generate(
+                    template_dic, csr_extensions_dic
+                )
+        self.assertIn(
+            "ERROR:test_a2c:Unsupported extended key usage in template: unkeKeyUse",
+            lcm.output,
+        )
+
+    def test_292___extended_keyusage_generate(self):
+        """_extended_keyusage_generate eKeyUse without constant in cryptography"""
+        template_dic = {"eKeyUse": "ipsecEndSystem, msSmartcardLogin"}
+        csr_extensions_dic = {}
+        self.assertEqual(
+            (
+                False,
+                [
+                    x509.ObjectIdentifier("1.3.6.1.5.5.7.3.5"),
+                    x509.ObjectIdentifier("1.3.6.1.4.1.311.20.2.2"),
+                ],
+            ),
+            self.cahandler._extended_keyusage_generate(
+                template_dic, csr_extensions_dic
+            ),
+        )
+
+    @patch("acme2certifier.cahandlers.xca_ca_handler.AuthorityKeyIdentifier")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.SubjectKeyIdentifier")
+    def test_293_xca_template_process(self, mock_ski, mock_aki):
+        """_xca_template_process() eKeyUse without constant in cryptography is kept"""
+        template_dic = {"eKeyUse": "ipsecEndSystem", "ekuCritical": "1"}
+        cert = Mock()
+        mock_ski.from_public_key.return_value = "mock_ski"
+        mock_aki.from_issuer_public_key.return_value = "mock_aki"
+        self.assertIn(
+            {
+                "name": ExtendedKeyUsage([x509.ObjectIdentifier("1.3.6.1.5.5.7.3.5")]),
+                "critical": True,
+            },
+            self.cahandler._xca_template_process(template_dic, {}, cert, cert),
+        )
+
+    @patch("acme2certifier.cahandlers.xca_ca_handler.AuthorityKeyIdentifier")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.SubjectKeyIdentifier")
+    def test_294_xca_template_process(self, mock_ski, mock_aki):
+        """_xca_template_process() unknown eKeyUse does not drop the extension"""
+        template_dic = {"eKeyUse": "unkeKeyUse", "ekuCritical": "1"}
+        cert = Mock()
+        mock_ski.from_public_key.return_value = "mock_ski"
+        mock_aki.from_issuer_public_key.return_value = "mock_aki"
+        with self.assertRaises(ValueError):
+            self.cahandler._xca_template_process(template_dic, {}, cert, cert)
+
+    def test_295_path_length_get(self):
+        """test _path_length_get() template with a path length"""
+        self.assertEqual(0, self.cahandler._path_length_get({"basicPath": "0"}))
+        self.assertEqual(2, self.cahandler._path_length_get({"basicPath": "2"}))
+
+    def test_296_path_length_get(self):
+        """test _path_length_get() template without a path length"""
+        self.assertIsNone(self.cahandler._path_length_get({}))
+        self.assertIsNone(self.cahandler._path_length_get({"basicPath": None}))
+        self.assertIsNone(self.cahandler._path_length_get({"basicPath": ""}))
+
+    def test_297_path_length_get(self):
+        """test _path_length_get() malformed path length is refused and logged"""
+        for basic_path in ("aa", "-1", "1.5"):
+            with self.assertLogs("test_a2c", level="INFO") as lcm:
+                with self.assertRaises(ValueError):
+                    self.cahandler._path_length_get({"basicPath": basic_path})
+            self.assertIn(
+                f"ERROR:test_a2c:Invalid path length in template: {basic_path}",
+                lcm.output,
+            )
+
+    @patch(
+        "acme2certifier.cahandlers.xca_ca_handler.CAhandler._extended_keyusage_generate"
+    )
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._keyusage_generate")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.KeyUsage")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.AuthorityKeyIdentifier")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.SubjectKeyIdentifier")
+    def test_298_xca_template_process(
+        self, mock_ski, mock_aki, mock_ku, mock_kug, mock_ekug
+    ):
+        """test _xca_template_process() ca template with path length zero"""
+        template_dic = {"ca": "1", "bcCritical": "1", "basicPath": "0"}
+        mock_ski.from_public_key.return_value = "mock_ski"
+        mock_aki.from_issuer_public_key.return_value = "mock_aki"
+        mock_ku.return_value = "mock_ku"
+        mock_ekug.return_value = (False, {})
+        mock_kug.return_value = (True, {"mock_kug": "mock_kug"})
+        result = [
+            {"name": "mock_ski", "critical": False},
+            {"name": "mock_aki", "critical": False},
+            {"name": "mock_ku", "critical": True},
+            {"name": BasicConstraints(ca=True, path_length=0), "critical": True},
+        ]
+        self.assertEqual(
+            result,
+            self.cahandler._xca_template_process(template_dic, {}, Mock(), Mock()),
+        )
+
+    @patch(
+        "acme2certifier.cahandlers.xca_ca_handler.CAhandler._extended_keyusage_generate"
+    )
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._keyusage_generate")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.KeyUsage")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.AuthorityKeyIdentifier")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.SubjectKeyIdentifier")
+    def test_299_xca_template_process(
+        self, mock_ski, mock_aki, mock_ku, mock_kug, mock_ekug
+    ):
+        """test _xca_template_process() ca template with no path length set"""
+        template_dic = {"ca": "1", "bcCritical": "1", "basicPath": None}
+        mock_ski.from_public_key.return_value = "mock_ski"
+        mock_aki.from_issuer_public_key.return_value = "mock_aki"
+        mock_ku.return_value = "mock_ku"
+        mock_ekug.return_value = (False, {})
+        mock_kug.return_value = (True, {"mock_kug": "mock_kug"})
+        result = [
+            {"name": "mock_ski", "critical": False},
+            {"name": "mock_aki", "critical": False},
+            {"name": "mock_ku", "critical": True},
+            {"name": BasicConstraints(ca=True, path_length=None), "critical": True},
+        ]
+        self.assertEqual(
+            result,
+            self.cahandler._xca_template_process(template_dic, {}, Mock(), Mock()),
+        )
+
+    @patch(
+        "acme2certifier.cahandlers.xca_ca_handler.CAhandler._extended_keyusage_generate"
+    )
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._keyusage_generate")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.KeyUsage")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.AuthorityKeyIdentifier")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.SubjectKeyIdentifier")
+    def test_300_xca_template_process(
+        self, mock_ski, mock_aki, mock_ku, mock_kug, mock_ekug
+    ):
+        """test _xca_template_process() end entity template keeps no path length"""
+        template_dic = {"ca": "2", "bcCritical": "1", "basicPath": "0"}
+        mock_ski.from_public_key.return_value = "mock_ski"
+        mock_aki.from_issuer_public_key.return_value = "mock_aki"
+        mock_ku.return_value = "mock_ku"
+        mock_ekug.return_value = (False, {})
+        mock_kug.return_value = (True, {"mock_kug": "mock_kug"})
+        result = [
+            {"name": "mock_ski", "critical": False},
+            {"name": "mock_aki", "critical": False},
+            {"name": "mock_ku", "critical": True},
+            {"name": BasicConstraints(ca=False, path_length=None), "critical": True},
+        ]
+        self.assertEqual(
+            result,
+            self.cahandler._xca_template_process(template_dic, {}, Mock(), Mock()),
+        )
+
+    @patch(
+        "acme2certifier.cahandlers.xca_ca_handler.CAhandler._extended_keyusage_generate"
+    )
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._keyusage_generate")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.KeyUsage")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.AuthorityKeyIdentifier")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.SubjectKeyIdentifier")
+    def test_301_xca_template_process(
+        self, mock_ski, mock_aki, mock_ku, mock_kug, mock_ekug
+    ):
+        """test _xca_template_process() ca template with malformed path length"""
+        template_dic = {"ca": "1", "bcCritical": "1", "basicPath": "aa"}
+        mock_ekug.return_value = (False, {})
+        mock_kug.return_value = (True, {"mock_kug": "mock_kug"})
+        with self.assertRaises(ValueError):
+            self.cahandler._xca_template_process(template_dic, {}, Mock(), Mock())
+
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._template_parse")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.b64_decode")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._db_close")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._db_open")
+    def test_302_template_load_exact_name(
+        self, mock_open, mock_close, mock_b64, mock_parse
+    ):
+        """_template_load picks the exact name when the db collation ignores case"""
+        mock_b64.side_effect = lambda _logger, template: template
+        mock_parse.side_effect = lambda template: ({}, {"template": template})
+        self.cahandler.cursor = Mock()
+        # what MySQL/MariaDB hand back for "name = 'ACME'": wrong case first
+        self.cahandler.cursor.fetchall.return_value = [
+            {"name": "acme", "template": "older"},
+            {"name": "ACME", "template": "exact"},
+        ]
+        self.cahandler.template_name = "ACME"
+        self.assertEqual(({}, {"template": "exact"}), self.cahandler._template_load())
+        self.cahandler.template_name = "Acme"
+        self.assertEqual(({}, {}), self.cahandler._template_load())
+        self.assertTrue(mock_open.called)
+        self.assertTrue(mock_close.called)
+
+    def test_303_xcadb_items_lock(self):
+        """XcaDb.items_lock sends the lock statement matching the engine"""
+        from acme2certifier.cahandlers.xca_ca_handler import XcaDb, _XcaCursor
+
+        db = XcaDb(logger=self.logger)
+        conn, cur = Mock(), Mock()
+        conn.in_transaction = False
+        db.items_lock(conn, cur)
+        cur.execute.assert_called_once_with("BEGIN IMMEDIATE")
+        cur.reset_mock()
+        conn.in_transaction = True
+        db.items_lock(conn, cur)
+        self.assertFalse(cur.execute.called)
+        db.configure(engine="postgresql", table_prefix="pki_")
+        inner = Mock()
+        db.items_lock(conn, _XcaCursor(inner, db.convert_sql))
+        inner.execute.assert_called_once_with(
+            "LOCK TABLE pki_items IN SHARE ROW EXCLUSIVE MODE"
+        )
+        db.configure(engine="mysql")
+        db.items_lock(conn, cur)
+        cur.execute.assert_called_once_with(
+            "SELECT id FROM items ORDER BY id LIMIT 1 FOR UPDATE"
+        )
+        self.assertTrue(cur.fetchone.called)
+
+    def test_304_xcadb_next_item_id_sql(self):
+        """XcaDb.next_item_id_sql appends FOR UPDATE for mysql and nowhere else"""
+        from acme2certifier.cahandlers.xca_ca_handler import XcaDb
+
+        db = XcaDb(logger=self.logger)
+        sql = "SELECT COALESCE(MAX(id), 0) + 1 FROM items"
+        self.assertEqual(sql, db.next_item_id_sql())
+        db.engine = "postgresql"
+        self.assertEqual(sql, db.next_item_id_sql())
+        db.engine = "mysql"
+        self.assertEqual(f"{sql} FOR UPDATE", db.next_item_id_sql())
+
+    def test_305_item_insert_concurrent(self):
+        """CAhandler._item_insert never reuses the id of an uncommitted item"""
+        import threading
+        from acme2certifier.cahandlers.xca_ca_handler import CAhandler
+
+        item_dic = {
+            "name": "name",
+            "type": 2,
+            "source": 0,
+            "date": "date",
+            "comment": "comment",
+        }
+        self.cahandler.xdb_file = self.dir_path + "/ca/acme2certifier.xdb"
+        other = CAhandler(False, self.logger)
+        other.xdb_file = self.cahandler.xdb_file
+        result = []
+        thread = threading.Thread(
+            target=lambda: result.append(other._item_insert(item_dic))
+        )
+        # like enroll(): the session stays open, so the insert is not committed
+        self.cahandler._db_open()
+        self.assertEqual(15, self.cahandler._item_insert(item_dic))
+        thread.start()
+        thread.join(0.5)
+        self.cahandler._db_close()
+        thread.join()
+        self.assertEqual([16], result)
+
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._db_check")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.eab_profile_header_info_check")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._cert_sign")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._ca_load")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.build_pem_file")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.b64_url_recode")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._csr_import")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._requestname_get")
+    @patch("acme2certifier.cahandlers.xca_ca_handler.CAhandler._config_check")
+    def test_306_enroll_ca_load_before_csr_import(
+        self,
+        mock_chk,
+        mock_reqname,
+        mock_csr,
+        mock_b64,
+        mock_build,
+        mock_ca,
+        mock_sign,
+        mock_prof,
+        mock_db,
+    ):
+        """enroll decrypts the ca key before the csr import locks the database"""
+        mock_chk.return_value = None
+        mock_db.return_value = None
+        mock_prof.return_value = None
+        mock_reqname.return_value = "client.example"
+        mock_sign.return_value = ("bundle", "raw")
+        call_list = []
+        mock_ca.side_effect = lambda: call_list.append("ca_load") or ("key", "cert", 1)
+        mock_csr.side_effect = lambda *_args: call_list.append("csr_import")
+        self.assertEqual((None, "bundle", "raw", None), self.cahandler.enroll("csr"))
+        self.assertEqual(["ca_load", "csr_import"], call_list)
 
 
 if __name__ == "__main__":

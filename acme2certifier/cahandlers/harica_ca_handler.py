@@ -262,6 +262,9 @@ class CAhandler(object):
         error = eab_profile_header_info_check(
             self.logger, self, csr, self.profile_mapping_field
         )
+        if self.eab_profiling:
+            # api_url may have been replaced by the kid profile
+            self._config_proxy_load(load_config(self.logger, "CAhandler"))
         self.logger.debug("CAhandler._csr_check() ended with: %s", error)
         return error
 
@@ -1155,6 +1158,8 @@ class CAhandler(object):
         try:
             if self.eab_profiling:
                 eab_profile_revocation_check(self.logger, self, certificate_raw)
+                # api_url may have been replaced by the kid profile
+                self._config_proxy_load(load_config(self.logger, "CAhandler"))
             error = self._config_check()
             if error:
                 detail = error
