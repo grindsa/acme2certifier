@@ -275,9 +275,9 @@ def config_allowed_templates_load(logger: logging.Logger, config_dic: Any) -> Li
     ):
         logger.warning(
             "No [Order] allowed_header_values configured; client-selected "
-            "templates are ignored unless %s is set. Configure "
+            "header_info templates are ignored unless %s is set. Configure "
             "allowed_header_values to restrict enrollment templates without "
-            "the break-glass env.",
+            "the break-glass env. ACME profile names are applied separately.",
             "ACME2CERTIFIER_I_KNOW_THE_RISK",
         )
         logger.debug("Helper.config_allowed_templates_load() ended")
@@ -304,9 +304,10 @@ def config_allowed_templates_load(logger: logging.Logger, config_dic: Any) -> Li
 
     if not result:
         logger.warning(
-            "allowed_templates is empty; client-selected templates are ignored "
-            "unless %s is set. Configure [Order] allowed_header_values to "
-            "restrict enrollment templates without the break-glass env.",
+            "allowed_templates is empty; client-selected header_info templates "
+            "are ignored unless %s is set. Configure [Order] "
+            "allowed_header_values to restrict enrollment templates without "
+            "the break-glass env. ACME profile names are applied separately.",
             "ACME2CERTIFIER_I_KNOW_THE_RISK",
         )
     logger.debug(

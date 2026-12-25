@@ -4,6 +4,7 @@
 from __future__ import print_function
 import json
 import copy
+import re
 from typing import Any, List, Tuple, Dict, Optional, Union
 from dataclasses import dataclass, field
 from acme2certifier.acme_srv.helper import (
@@ -49,6 +50,9 @@ from acme2certifier.acme_srv.helpers.security_gate import (
     shortname_without_challenge_validation_decide,
 )
 from acme2certifier.acme_srv.message import Message, finish_response
+
+# C0/C1 control characters, DEL and the unicode line/paragraph separators
+PROFILE_NAME_FORBIDDEN_CHARS = r"[\x00-\x1f\x7f-\x9f\u2028\u2029]"
 
 
 class OrderDatabaseError(Exception):
@@ -373,6 +377,17 @@ class Order(object):
         """Check if the given profile is valid."""
         self.logger.debug("Order.is_profile_valid(%s)", profile)
         error = self.error_msg_dic["invalidprofile"]
+        # Control characters in a profile become the handler template and can
+        # inject further AD CS request attributes; refuse them even when the
+        # advertised-name check is off.
+        if not isinstance(profile, str) or re.search(
+            PROFILE_NAME_FORBIDDEN_CHARS, profile
+        ):
+            self.logger.warning(
+                "Order.is_profile_valid(): profile is not a usable name"
+            )
+            self.logger.debug("Order.is_profile_valid() ended with %s", error)
+            return error
         if self.config.profiles_check_disable:
             self.logger.debug("Order.is_profile_valid(): profile check disabled")
             error = None
