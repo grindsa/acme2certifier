@@ -817,10 +817,10 @@ def test_161_txt_get(
 ) -> None:
     """successful dns-query returning one txt record from a custom dns server"""
     resp_obj = Mock()
-    resp_obj.strings = ["foo", "bar"]
+    resp_obj.strings = (b"foo", b"bar")
     mock_res.return_value.resolve.return_value = [resp_obj]
     default_resolver = dns.resolver.default_resolver
-    assert ["foo"] == txt_get(logger, "foo", ["10.0.0.1"])
+    assert [b"foobar"] == txt_get(logger, "foo", ["10.0.0.1"])
     mock_res.assert_called_once_with(configure=False)
     assert ["10.0.0.1"] == mock_res.return_value.nameservers
     mock_res.return_value.resolve.assert_called_once_with("foo", "TXT")
@@ -833,20 +833,20 @@ def test_161_txt_get(
 def test_162_txt_get(mock_resolve: MagicMock, logger: logging.Logger) -> None:
     """successful dns-query returning one txt record"""
     resp_obj = Mock()
-    resp_obj.strings = ["foo", "bar"]
+    resp_obj.strings = (b"foo", b"bar")
     mock_resolve.return_value = [resp_obj]
-    assert ["foo"] == txt_get(logger, "foo")
+    assert [b"foobar"] == txt_get(logger, "foo")
 
 
 @patch("dns.resolver.resolve")
 def test_163_txt_get(mock_resolve: MagicMock, logger: logging.Logger) -> None:
     """successful dns-query returning one txt record"""
     resp_obj1 = Mock()
-    resp_obj1.strings = ["foo1", "bar1"]
+    resp_obj1.strings = (b"foo1", b"bar1")
     resp_obj2 = Mock()
-    resp_obj2.strings = ["foo2", "bar2"]
+    resp_obj2.strings = (b"foo2", b"bar2")
     mock_resolve.return_value = [resp_obj1, resp_obj2]
-    assert ["foo1", "foo2"] == txt_get(logger, "foo")
+    assert [b"foo1bar1", b"foo2bar2"] == txt_get(logger, "foo")
 
 
 @patch("dns.resolver.resolve")
@@ -3576,4 +3576,19 @@ def test_282_ensure_ipv4_fallback_wrapper_races_and_idempotent() -> None:
     assert network._gai_family_wrapper_installed
 
 
+def _txt_rdata(*strings: bytes):
+    """Return a dnspython TXT rdata holding the given character-strings."""
+    import dns.rdataclass
+    import dns.rdatatype
+    from dns.rdtypes.ANY.TXT import TXT
 
+    return TXT(dns.rdataclass.IN, dns.rdatatype.TXT, strings)
+
+
+@patch("dns.resolver.resolve")
+def test_283_txt_get_joins_character_strings(
+    mock_resolve: MagicMock, logger: logging.Logger
+) -> None:
+    """txt_get() concatenates every character-string of each TXT record."""
+    mock_resolve.return_value = [_txt_rdata(b"foo", b"bar"), _txt_rdata(b"baz")]
+    assert [b"foobar", b"baz"] == txt_get(logger, "_acme-challenge.example.com")

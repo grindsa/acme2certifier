@@ -1419,7 +1419,9 @@ def txt_get(logger: logging.Logger, fqdn: str, dns_srv: List[str] = None) -> Lis
     try:
         response = resolve(fqdn, "TXT")
         for rrecord in response:
-            txt_record_list.append(rrecord.strings[0])
+            # TXT rdata holds one or more character-strings (RFC 1035 3.3.14);
+            # the record value is all of them joined, not just the first
+            txt_record_list.append(b"".join(rrecord.strings))
     except Exception as err_:
         logger.error("Could not get TXT record: %s", err_)  # NOSONAR
     logger.debug("Helper.txt_get() ended with: %s", txt_record_list)
