@@ -593,7 +593,10 @@ def filter_http01_target_ips(
                 "Helper.filter_http01_target_ips(): skipping invalid IP %s", ip_str
             )
             continue
-        if block_private and not addr.is_global:
+        # ::ffff:a.b.c.d is dialled as plain IPv4 to a.b.c.d - rate that address,
+        # as is_global of the IPv6 form differs between Python versions
+        target = getattr(addr, "ipv4_mapped", None) or addr
+        if block_private and not target.is_global:
             logger.debug(
                 "Helper.filter_http01_target_ips(): rejecting non-global IP %s", ip_str
             )
