@@ -3743,6 +3743,78 @@ class TestDnsPersistChallengeValidator(unittest.TestCase):
             self.validator._normalize_fqdn_for_dns_query("foo_bar.com"), ""
         )
 
+    @patch("acme2certifier.acme_srv.helper.uts_now", return_value=1700000000)
+    @patch("dns.resolver.resolve")
+    def test_152_perform_validation_expired_persistuntil_split_strings(
+        self, mock_resolve, _mock_uts_now
+    ):
+        """Expired persistUntil in a later character-string must still refuse."""
+        import dns.rdataclass
+        import dns.rdatatype
+        from dns.rdtypes.ANY.TXT import TXT
+
+        accounturi = "https://ca.example/acme/acct/abc"
+        grant = f"authority.example; accounturi={accounturi};".encode()
+        mock_resolve.return_value = [
+            TXT(
+                dns.rdataclass.IN,
+                dns.rdatatype.TXT,
+                (grant, b" persistUntil=1600000000"),
+            )
+        ]
+        context = ChallengeContext(
+            challenge_name="test",
+            token="token",
+            jwk_thumbprint="thumb",
+            authorization_type="dns",
+            authorization_value="example.com",
+            options={
+                "accounturi": accounturi,
+                "issuer_domain_names": ["authority.example"],
+            },
+        )
+
+        result = self.validator.perform_validation(context)
+
+        self.assertFalse(result.success)
+        self.assertTrue(result.invalid)
+
+    @patch("acme2certifier.acme_srv.helper.uts_now", return_value=1700000000)
+    @patch("dns.resolver.resolve")
+    def test_153_perform_validation_live_persistuntil_split_strings(
+        self, mock_resolve, _mock_uts_now
+    ):
+        """A still-valid persistUntil split across strings must still authorize."""
+        import dns.rdataclass
+        import dns.rdatatype
+        from dns.rdtypes.ANY.TXT import TXT
+
+        accounturi = "https://ca.example/acme/acct/abc"
+        grant = f"authority.example; accounturi={accounturi};".encode()
+        mock_resolve.return_value = [
+            TXT(
+                dns.rdataclass.IN,
+                dns.rdatatype.TXT,
+                (grant, b" persistUntil=1800000000"),
+            )
+        ]
+        context = ChallengeContext(
+            challenge_name="test",
+            token="token",
+            jwk_thumbprint="thumb",
+            authorization_type="dns",
+            authorization_value="example.com",
+            options={
+                "accounturi": accounturi,
+                "issuer_domain_names": ["authority.example"],
+            },
+        )
+
+        result = self.validator.perform_validation(context)
+
+        self.assertTrue(result.success)
+        self.assertFalse(result.invalid)
+
 
 class TestTlsAlpnFirstResolvedIp(unittest.TestCase):
     """Coverage for TlsAlpnChallengeValidator._first_resolved_ip"""
