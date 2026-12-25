@@ -1762,47 +1762,61 @@ class DBstore(object):
         """update database"""
         self.logger.debug("DBStore.db_update()")
         self._db_open()
+        try:
+            # explicit transaction around the entire update - sqlite3 starts one by
+            # itself only ahead of INSERT/UPDATE/DELETE, so ALTER, CREATE and DROP
+            # would each be committed separately and a table rebuild interrupted
+            # after RENAME/CREATE (disk full, locked db, killed process) would keep
+            # the rows in "tmp" next to an empty table the next run sees as converted
+            self.cursor.execute("BEGIN IMMEDIATE")
 
-        # update certificate table
-        self._db_update_certificate()
+            # update certificate table
+            self._db_update_certificate()
 
-        # update status table
-        self._db_update_status()
+            # update status table
+            self._db_update_status()
 
-        # update challenge table
-        self._db_update_challenge()
+            # update challenge table
+            self._db_update_challenge()
 
-        # update account table
-        self._db_update_account()
+            # update account table
+            self._db_update_account()
 
-        # update order table
-        self._db_update_orders()
+            # update order table
+            self._db_update_orders()
 
-        # update authorization table
-        self._db_update_authorization()
+            # update authorization table
+            self._db_update_authorization()
 
-        # create housekeeping table
-        self._db_update_housekeeping()
+            # create housekeeping table
+            self._db_update_housekeeping()
 
-        # create ca_handler table
-        self._db_update_cahandler()
+            # create ca_handler table
+            self._db_update_cahandler()
 
-        # create cliaccount table
-        self._db_update_cliaccount()
+            # create cliaccount table
+            self._db_update_cliaccount()
 
-        # ensure nonce uniqueness
-        self._db_update_nonce()
+            # ensure nonce uniqueness
+            self._db_update_nonce()
 
-        # version update
-        self.logger.info(f"update dbversion to {__dbversion__}")
-        self.cursor.execute(
-            f"""INSERT OR IGNORE INTO housekeeping (name, value) VALUES ("dbversion", "{__dbversion__}")"""
-        )
-        self.cursor.execute(
-            f'''UPDATE housekeeping SET value = "{__dbversion__}" WHERE name="dbversion"'''
-        )
+            # version update
+            self.logger.info(f"update dbversion to {__dbversion__}")
+            self.cursor.execute(
+                f"""INSERT OR IGNORE INTO housekeeping (name, value) VALUES ("dbversion", "{__dbversion__}")"""
+            )
+            self.cursor.execute(
+                f'''UPDATE housekeeping SET value = "{__dbversion__}" WHERE name="dbversion"'''
+            )
 
-        self._db_close()
+            self._db_close()
+        except Exception:
+            self.logger.error(
+                "DBStore.db_update() failed: undoing the whole schema update"
+            )
+            self.dbs.rollback()
+            self.dbs.close()
+            raise
         self.logger.debug("DBStore.db_update() ended")
 
     def dbversion_get(self) -> Tuple[List[str], str]:

@@ -3948,6 +3948,64 @@ class TestACMEHandler(unittest.TestCase):
         self.assertEqual(3000, row["issue_uts"])
         self.assertEqual(0, row["expire_uts"])
 
+    def test_185_db_update_failed(self):
+        """db_update failing half way leaves rebuilt tables untouched"""
+        import sqlite3
+
+        def _db_state(table, column):
+            """row count, declared column type and number of leftover tmp tables"""
+            dbs = sqlite3.connect(self.dbstore.db_name)
+            rows = dbs.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+            column_type = [
+                row[2]
+                for row in dbs.execute(f"PRAGMA table_info({table})")
+                if row[1] == column
+            ][0]
+            tmp = dbs.execute(
+                "SELECT count(*) FROM sqlite_master WHERE name = 'tmp'"
+            ).fetchone()[0]
+            dbs.close()
+            return (rows, column_type, tmp)
+
+        # recreate orders and authorization with the schema of release 0.22
+        self.dbstore._db_open()
+        self.dbstore.cursor.execute("DROP TABLE orders")
+        self.dbstore.cursor.execute("""
+            CREATE TABLE "orders" ("id" integer NOT NULL PRIMARY KEY AUTOINCREMENT, "name" varchar(15) UNIQUE NOT NULL, "notbefore" integer DEFAULT 0, "notafter" integer DEFAULT 0, "identifiers" varchar(1048) NOT NULL, "account_id" integer NOT NULL REFERENCES "account" ("id"), "status_id" integer NOT NULL REFERENCES "status" ("id") DEFAULT 2, "expires" integer NOT NULL, "created_at" TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL)
+        """)
+        self.dbstore.cursor.execute("DROP TABLE authorization")
+        self.dbstore.cursor.execute("""
+            CREATE TABLE "authorization" ("id" integer NOT NULL PRIMARY KEY AUTOINCREMENT, "name" varchar(15) NOT NULL UNIQUE, "order_id" integer NOT NULL REFERENCES "order" ("id"), "type" varchar(5) NOT NULL, "value" varchar(64) NOT NULL, "expires" integer, "token" varchar(64), "status_id" integer NOT NULL REFERENCES "status" ("id") DEFAULT 2, "created_at" TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL)
+        """)
+        self.dbstore.cursor.execute(
+            "INSERT INTO orders(name, identifiers, account_id, expires) VALUES('order', '[]', 1, 0)"
+        )
+        self.dbstore.cursor.execute(
+            "INSERT INTO authorization(name, order_id, type, value) VALUES('authz', 1, 'dns', 'foo')"
+        )
+        self.dbstore.cursor.execute(
+            "UPDATE housekeeping SET value = '0.22' WHERE name = 'dbversion'"
+        )
+        self.dbstore._db_close()
+
+        # let the update break once both tables have been rebuilt
+        with patch.object(
+            self.dbstore,
+            "_db_update_housekeeping",
+            side_effect=sqlite3.OperationalError("database or disk is full"),
+        ):
+            with self.assertRaises(sqlite3.OperationalError):
+                self.dbstore.db_update()
+        self.assertEqual((1, "varchar(1048)", 0), _db_state("orders", "identifiers"))
+        self.assertEqual((1, "varchar(64)", 0), _db_state("authorization", "value"))
+        self.assertEqual("0.22", self.dbstore.dbversion_get()[0])
+
+        # a second run finds the old schema and migrates both tables
+        self.dbstore.db_update()
+        self.assertEqual((1, "TEXT", 0), _db_state("orders", "identifiers"))
+        self.assertEqual((1, "TEXT", 0), _db_state("authorization", "value"))
+        self.assertEqual(self.dbversion, self.dbstore.dbversion_get()[0])
+
 
 if __name__ == "__main__":
 
