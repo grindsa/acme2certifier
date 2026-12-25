@@ -3449,4 +3449,125 @@ def test_279_session_redirect_restores_instance_send() -> None:
         ca.shutdown()
 
 
+def test_280_url_get_with_default_dns_fallback_is_thread_local(
+    logger: logging.Logger,
+) -> None:
+    """Two overlapping IPv4 fallbacks do not leave urllib3 stuck on IPv4"""
+    import socket
+    import threading
+    from urllib3.util import connection
+    from acme2certifier.acme_srv.helpers import network
+
+    network._ensure_ipv4_fallback_wrapper()
+    family_default = connection._orig_allowed_gai_family()
+    first_in_fallback = threading.Event()
+    second_in_fallback = threading.Event()
+    first_done = threading.Event()
+    other_checked = threading.Event()
+    attempts = {}
+    seen = {}
+
+    def _get(_url, **_kwargs):
+        name = threading.current_thread().name
+        attempts[name] = attempts.get(name, 0) + 1
+        if attempts[name] == 1:
+            raise requests.exceptions.ConnectTimeout("first attempt")
+        seen[name] = connection.allowed_gai_family()
+        if name == "first":
+            first_in_fallback.set()
+            second_in_fallback.wait(5)
+        else:
+            second_in_fallback.set()
+            first_done.wait(5)
+            other_checked.wait(5)
+        raise requests.exceptions.ReadTimeout("fallback")
+
+    def _first():
+        network.url_get_with_default_dns(logger, "http://example.com", {}, True, 1)
+        first_done.set()
+
+    def _second():
+        first_in_fallback.wait(5)
+        network.url_get_with_default_dns(logger, "http://example.com", {}, True, 1)
+
+    with patch("requests.get", side_effect=_get):
+        threads = [
+            threading.Thread(target=_first, name="first"),
+            threading.Thread(target=_second, name="second"),
+        ]
+        for thread in threads:
+            thread.start()
+        second_in_fallback.wait(5)
+        family_other_thread = connection.allowed_gai_family()
+        other_checked.set()
+        for thread in threads:
+            thread.join(10)
+
+    assert seen == {"first": socket.AF_INET, "second": socket.AF_INET}
+    assert family_other_thread == family_default
+    assert connection.allowed_gai_family is network._thread_local_allowed_gai_family
+    assert connection.allowed_gai_family() == family_default
+
+
+def test_281_url_get_with_default_dns_fallback_flag_cleared(
+    logger: logging.Logger,
+) -> None:
+    """IPv4 is forced for the fallback request only, whichever way it ends"""
+    import socket
+    from urllib3.util import connection
+    from acme2certifier.acme_srv.helpers import network
+
+    response = Mock(text="ok", status_code=200)
+    for outcome in (
+        response,
+        requests.exceptions.ReadTimeout("read timeout"),
+        requests.exceptions.ConnectionError("connection error"),
+        RuntimeError("other error"),
+    ):
+        seen = []
+
+        def _get(_url, outcome=outcome, seen=seen, **_kwargs):
+            seen.append(connection.allowed_gai_family())
+            if len(seen) == 1:
+                raise requests.exceptions.ConnectTimeout("first attempt")
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+        with patch("requests.get", side_effect=_get):
+            network.url_get_with_default_dns(logger, "http://example.com", {}, True, 1)
+        assert seen[1] == socket.AF_INET
+        assert not getattr(network._gai_family_tls, "force_ipv4", False)
+        assert connection.allowed_gai_family() == connection._orig_allowed_gai_family()
+
+
+def test_282_ensure_ipv4_fallback_wrapper_races_and_idempotent() -> None:
+    """Inner check under the lock returns early; installing twice is harmless"""
+    from urllib3.util import connection
+    from acme2certifier.acme_srv.helpers import network
+
+    network._ensure_ipv4_fallback_wrapper()
+    orig_allowed_gai_family = connection._orig_allowed_gai_family
+
+    network._gai_family_wrapper_installed = False
+    network._ensure_ipv4_fallback_wrapper()
+    assert network._gai_family_wrapper_installed
+    assert connection._orig_allowed_gai_family is orig_allowed_gai_family
+    assert connection.allowed_gai_family is network._thread_local_allowed_gai_family
+
+    network._gai_family_wrapper_installed = False
+
+    class _RaceLock:
+        def __enter__(self):
+            network._gai_family_wrapper_installed = True
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    with patch.object(network, "_gai_family_install_lock", _RaceLock()):
+        network._ensure_ipv4_fallback_wrapper()
+    assert network._gai_family_wrapper_installed
+
+
 

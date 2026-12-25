@@ -400,6 +400,36 @@ def allowed_gai_family():
     return family
 
 
+# Thread-local flag for the IPv4-only retry (avoids process-global
+# allowed_gai_family swap races). Wrapper is installed once; inactive when unset.
+_gai_family_tls = threading.local()
+_gai_family_install_lock = threading.Lock()
+_gai_family_wrapper_installed = False
+
+
+def _thread_local_allowed_gai_family() -> int:
+    """urllib3 allowed_gai_family that optionally pins the calling thread to IPv4."""
+    if getattr(_gai_family_tls, "force_ipv4", False):
+        return allowed_gai_family()
+    # pylint: disable=W0212
+    return connection._orig_allowed_gai_family()
+
+
+def _ensure_ipv4_fallback_wrapper() -> None:
+    """Install the thread-local urllib3 allowed_gai_family wrapper once."""
+    global _gai_family_wrapper_installed
+    if _gai_family_wrapper_installed:
+        return
+    with _gai_family_install_lock:
+        if _gai_family_wrapper_installed:
+            return
+        # pylint: disable=W0212
+        if getattr(connection, "_orig_allowed_gai_family", None) is None:
+            connection._orig_allowed_gai_family = connection.allowed_gai_family
+        connection.allowed_gai_family = _thread_local_allowed_gai_family
+        _gai_family_wrapper_installed = True
+
+
 def url_get_with_default_dns(
     logger: logging.Logger,
     url: str,
@@ -429,9 +459,9 @@ def url_get_with_default_dns(
         logger.debug("Helper.url_get_with_default_dns(%s): error", err_)
         # force fallback to ipv4
         logger.debug("Helper.url_get_with_default_dns(%s): fallback to v4", url)
-        old_gai_family = urllib3_cn.allowed_gai_family
+        _ensure_ipv4_fallback_wrapper()
+        _gai_family_tls.force_ipv4 = True
         try:
-            urllib3_cn.allowed_gai_family = allowed_gai_family
             req = requests.get(
                 url,
                 verify=verify,
@@ -467,8 +497,8 @@ def url_get_with_default_dns(
             status_code = 500
             error_msg = f"Could not fetch URL: {url}"
             logger.error(err)  # NOSONAR
-
-        urllib3_cn.allowed_gai_family = old_gai_family
+        finally:
+            _gai_family_tls.force_ipv4 = False
 
     return result, status_code, error_msg
 
