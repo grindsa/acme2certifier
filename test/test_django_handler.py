@@ -1095,6 +1095,50 @@ class TestDjangoHandler(unittest.TestCase):
         )
         self.assertEqual(["keep"], list(Nonce.objects.values_list("nonce", flat=True)))
 
+    def test_056_account_update_partial(self) -> None:
+        """account_update() writes only the columns handed over"""
+        self._seed_account("acctPart")
+        with patch.object(Account, "save", autospec=True) as mock_save:
+            rid = self.dbstore.account_update(
+                {"name": "acctPart", "contact": "mailto:x@example.com"}
+            )
+        # no model instance loaded beforehand may be saved as a whole
+        self.assertFalse(mock_save.called)
+        self.assertIsInstance(rid, int)
+        account = Account.objects.get(name="acctPart")
+        self.assertEqual("mailto:x@example.com", account.contact)
+        self.assertEqual(_jwk_str("acctPart"), account.jwk)
+        self.assertEqual(5, account.status_id)
+
+    def test_057_account_update_deactivated(self) -> None:
+        """account_update() does not touch a deactivated account"""
+        self._seed_account("acctDeact")
+        rid = self.dbstore.account_update(
+            {"name": "acctDeact", "status_id": 7, "jwk": "DEACTIVATED"}, active=False
+        )
+        self.assertIsInstance(rid, int)
+        self.assertIsNone(
+            self.dbstore.account_update(
+                {"name": "acctDeact", "contact": "mailto:x@example.com"}
+            )
+        )
+        self.assertIsNone(
+            self.dbstore.account_update({"name": "acctDeact", "jwk": _jwk_str("new")})
+        )
+        account = Account.objects.get(name="acctDeact")
+        self.assertEqual(7, account.status_id)
+        self.assertEqual("DEACTIVATED", account.jwk)
+        self.assertEqual("mailto:a@example.com", account.contact)
+
+    def test_058_account_update_unknown(self) -> None:
+        """account_update() does not create a missing account"""
+        self.assertIsNone(
+            self.dbstore.account_update(
+                {"name": "acctMissing", "contact": "mailto:x@example.com"}
+            )
+        )
+        self.assertFalse(Account.objects.filter(name="acctMissing").exists())
+
 
 class TestDjangoHandlerInitializeReload(unittest.TestCase):
     """cover initialize monkey_patches import for Django < 4 via reload"""

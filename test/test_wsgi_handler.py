@@ -4006,6 +4006,64 @@ class TestACMEHandler(unittest.TestCase):
         self.assertEqual((1, "TEXT", 0), _db_state("authorization", "value"))
         self.assertEqual(self.dbversion, self.dbstore.dbversion_get()[0])
 
+    def test_186_account_update_partial(self):
+        """account update writes only the columns handed over"""
+        import sqlite3
+
+        data_dic = {
+            "alg": "alg1",
+            "jwk": '{"key11": "val11", "key12": "val12"}',
+            "contact": "contact1",
+            "name": "name1",
+        }
+        self.dbstore.account_add(data_dic)
+        statement_list = []
+        sqlite3_connect = sqlite3.connect
+
+        def _connect(*args, **kwargs):
+            dbs = sqlite3_connect(*args, **kwargs)
+            dbs.set_trace_callback(statement_list.append)
+            return dbs
+
+        with patch(
+            "acme2certifier.dbhandlers.wsgi_handler.sqlite3.connect",
+            side_effect=_connect,
+        ):
+            self.assertEqual(
+                1, self.dbstore.account_update({"name": "name1", "contact": "contact2"})
+            )
+        update_list = [stmt for stmt in statement_list if stmt.startswith("UPDATE")]
+        self.assertEqual(1, len(update_list))
+        # neither the stored key nor the stored status may be part of the write
+        self.assertNotIn("jwk", update_list[0])
+        self.assertNotIn("alg", update_list[0])
+        self.assertEqual(1, update_list[0].count("status_id"))
+        self.assertTrue(update_list[0].endswith("AND status_id = 5"))
+
+    def test_187_account_update_deactivated(self):
+        """account update does not touch a deactivated account"""
+        data_dic = {
+            "alg": "alg1",
+            "jwk": '{"key11": "val11", "key12": "val12"}',
+            "contact": "contact1",
+            "name": "name1",
+        }
+        self.dbstore.account_add(data_dic)
+        self.assertEqual(
+            1,
+            self.dbstore.account_update(
+                {"name": "name1", "status_id": 7, "jwk": "DEACTIVATED"}, active=False
+            ),
+        )
+        self.assertFalse(
+            self.dbstore.account_update({"name": "name1", "contact": "contact2"})
+        )
+        self.assertFalse(self.dbstore.account_update({"name": "name1", "jwk": "jwk2"}))
+        result = self.dbstore._account_search("name", "name1", active=False)
+        self.assertEqual(7, result["status_id"])
+        self.assertEqual("DEACTIVATED", result["jwk"])
+        self.assertEqual("contact1", result["contact"])
+
 
 if __name__ == "__main__":
 
