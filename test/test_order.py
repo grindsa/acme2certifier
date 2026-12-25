@@ -4917,6 +4917,35 @@ class TestOrderClass(unittest.TestCase):
             )
             self.assertEqual(self.order.config.profiles, {"foo": "bar"})
 
+    def test_280_is_profile_valid_rejects_control_characters(self):
+        """Control characters stay invalid when profiles_check_disable is on."""
+        self.order.config.profiles_check_disable = True
+        self.order.config.profiles = {"WebServer": True, "WebServerShort": True}
+        injected = "WebServer\r\nSAN:dns=www.victim.test"
+        self.assertEqual(
+            self.order.is_profile_valid(injected),
+            "urn:ietf:params:acme:error:invalidProfile",
+        )
+        for profile in (
+            "WebServer\nSAN:dns=www.victim.test",
+            "WebServer\rSAN:dns=www.victim.test",
+            "WebServer\x00",
+            "WebServer\u2028SAN:dns=www.victim.test",
+            ["WebServer"],
+        ):
+            self.assertEqual(
+                self.order.is_profile_valid(profile),
+                "urn:ietf:params:acme:error:invalidProfile",
+            )
+        self.assertIsNone(self.order.is_profile_valid("OtherTemplate"))
+        self.assertIsNone(self.order.is_profile_valid("Web Server-2.0_\u00fc"))
+        data_dic = {}
+        error, updated_dic = self.order.add_profile_to_order(
+            data_dic, {"profile": injected}
+        )
+        self.assertEqual(error, "urn:ietf:params:acme:error:invalidProfile")
+        self.assertNotIn("profile", updated_dic)
+
 
 if __name__ == "__main__":
     unittest.main()

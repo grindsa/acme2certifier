@@ -2129,3 +2129,29 @@ def test_250_config_ca_bundle_load_explicit_values_unchanged(
 def test_251_profile_lookup_without_csr_or_cert(logger: logging.Logger) -> None:
     """profile_lookup returns None when neither csr nor cert_raw is given."""
     assert profile_lookup(logger) is None
+
+
+def test_252_config_allowed_templates_load_header_info_warning(
+    logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
+) -> None:
+    """Allowlist warnings describe header_info; ACME profiles stay separate."""
+    from acme2certifier.acme_srv.helpers.config import config_allowed_templates_load
+
+    empty = configparser.ConfigParser()
+    with capture_logs("test_a2c", level="WARNING") as lcm_empty:
+        assert [] == config_allowed_templates_load(logger, empty)
+    assert any(
+        "header_info templates are ignored" in msg
+        and "ACME profile names are applied separately" in msg
+        for msg in lcm_empty.output
+    )
+
+    parser_empty_list = configparser.ConfigParser()
+    parser_empty_list["CAhandler"] = {"allowed_templates": "[]"}
+    with capture_logs("test_a2c", level="WARNING") as lcm_empty_list:
+        assert [] == config_allowed_templates_load(logger, parser_empty_list)
+    assert any(
+        "header_info templates are ignored" in msg
+        and "ACME profile names are applied separately" in msg
+        for msg in lcm_empty_list.output
+    )
