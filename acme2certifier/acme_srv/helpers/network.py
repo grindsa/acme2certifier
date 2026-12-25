@@ -1406,14 +1406,18 @@ def txt_get(logger: logging.Logger, fqdn: str, dns_srv: List[str] = None) -> Lis
     """dns query to get the TXt record"""
     logger.debug("Helper.txt_get(%s: %s)", fqdn, dns_srv)
 
-    # rewrite dns resolver if configured
     if dns_srv:
+        # query the configured servers via a resolver of our own and leave
+        # dns.resolver.default_resolver alone - the whole process shares that one
         logger.debug("Helper.txt_get(): use custom dns servers: %s", dns_srv)
-        dns.resolver.default_resolver = dns.resolver.Resolver(configure=False)
-        dns.resolver.default_resolver.nameservers = dns_srv
+        req = dns.resolver.Resolver(configure=False)
+        req.nameservers = dns_srv
+        resolve = req.resolve
+    else:
+        resolve = dns.resolver.resolve
     txt_record_list = []
     try:
-        response = dns.resolver.resolve(fqdn, "TXT")
+        response = resolve(fqdn, "TXT")
         for rrecord in response:
             txt_record_list.append(rrecord.strings[0])
     except Exception as err_:

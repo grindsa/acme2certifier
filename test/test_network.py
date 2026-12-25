@@ -815,12 +815,18 @@ def test_160_servercert_get(
 def test_161_txt_get(
     mock_resolve: MagicMock, mock_res: MagicMock, logger: logging.Logger
 ) -> None:
-    """successful dns-query returning one txt record"""
+    """successful dns-query returning one txt record from a custom dns server"""
     resp_obj = Mock()
     resp_obj.strings = ["foo", "bar"]
-    mock_resolve.return_value = [resp_obj]
-    assert ["foo"] == txt_get(logger, "foo", "10.0.0.1")
-    assert mock_res.called
+    mock_res.return_value.resolve.return_value = [resp_obj]
+    default_resolver = dns.resolver.default_resolver
+    assert ["foo"] == txt_get(logger, "foo", ["10.0.0.1"])
+    mock_res.assert_called_once_with(configure=False)
+    assert ["10.0.0.1"] == mock_res.return_value.nameservers
+    mock_res.return_value.resolve.assert_called_once_with("foo", "TXT")
+    # neither query through nor swap the resolver shared by the process
+    assert not mock_resolve.called
+    assert dns.resolver.default_resolver is default_resolver
 
 
 @patch("dns.resolver.resolve")
