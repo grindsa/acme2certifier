@@ -2,6 +2,7 @@
 
 # pylint: disable=C0209, C0415, E0401, R0913, W1201
 import logging
+import re
 from typing import Any, Dict, Optional, Tuple
 from cryptography import x509
 from cryptography.hazmat.primitives.serialization import Encoding
@@ -27,6 +28,8 @@ logger = logging.getLogger(__name__)
 
 NAME = "req"
 MSRPC_UUID_ICPR = uuidtup_to_bin(("91ae6020-9e3c-11cf-8d7c-00aa00c091be", "0.0"))
+# C0/C1 control characters, DEL and the unicode line/paragraph separators
+REQUEST_ATTRIBUTE_FORBIDDEN_CHARS = r"[\x00-\x1f\x7f-\x9f\u2028\u2029]"
 
 
 def csr_pem_to_der(csr: str) -> bytes:
@@ -267,6 +270,13 @@ class Request:
         attributes = ["CertificateTemplate:%s" % self.template]
         if self.alt_name is not None:
             attributes.append("SAN:upn=%s" % self.alt_name)
+        # each list entry must stay a single line; a line break inside a value
+        # would smuggle further attributes into the request
+        if any(
+            re.search(REQUEST_ATTRIBUTE_FORBIDDEN_CHARS, attribute)
+            for attribute in attributes
+        ):
+            raise ValueError("Control character in certificate request attribute")
         return checkNullString("\n".join(attributes)).encode("utf-16le")
 
     def _build_cert_request(self, csr_der: bytes) -> CertServerRequest:

@@ -3,7 +3,9 @@
 """unittests for ms_icpr helpers"""
 
 # pylint: disable=C0415, W0212
+import socket
 import sys
+import threading
 import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
@@ -462,6 +464,238 @@ class TestMsWcceRpc(unittest.TestCase):
             mock_smb.return_value.connectTree.assert_called_once_with("IPC$")
             smb_server = mock_smb.return_value.getSMBServer.return_value
             smb_server.close_session.assert_not_called()
+
+    def _dce_with_reply(self, fragments, timeout=5):
+        """dce on a tcp endpoint whose peer replies with the given fragments"""
+        from acme2certifier.cahandlers.ms_icpr.rpc import (
+            get_dce_rpc_from_string_binding,
+        )
+        from impacket.dcerpc.v5 import rpcrt
+
+        def _fragment(flags, data):
+            header = rpcrt.MSRPCRespHeader()
+            header["type"] = rpcrt.MSRPC_RESPONSE
+            header["flags"] = flags
+            header["pduData"] = data
+            return header.get_packet()
+
+        class _Socket:
+            """socket handing out the fragments and repeating the final one forever"""
+
+            def __init__(self):
+                self.fragments = [_fragment(*fragment) for fragment in fragments]
+                self.buffer = b""
+                self.received = 0
+
+            def send(self, data):
+                return len(data)
+
+            def recv(self, count):
+                if not self.buffer:
+                    self.buffer = self.fragments[0]
+                    if len(self.fragments) > 1:
+                        self.fragments.pop(0)
+                data, self.buffer = self.buffer[:count], self.buffer[count:]
+                self.received += len(data)
+                return data
+
+            def shutdown(self, _how):
+                return None
+
+            def close(self):
+                return None
+
+        dce = get_dce_rpc_from_string_binding(
+            "ncacn_ip_tcp:10.0.0.1[49152]",
+            self._target(),
+            timeout=timeout,
+            auth_level=rpcrt.RPC_C_AUTHN_LEVEL_NONE,
+        )
+        sock = _Socket()
+        dce.get_rpc_transport()._TCPTransport__socket = sock
+        # a bind would have negotiated the fragment size
+        dce.set_max_tfrag(4280)
+        return dce, sock
+
+    def test_027_limit_reply_complete(self):
+        """a reply terminated by a last fragment is passed on unchanged"""
+        from impacket.dcerpc.v5 import rpcrt
+
+        dce, _sock = self._dce_with_reply(
+            [
+                (rpcrt.PFC_FIRST_FRAG, b"a" * 4000),
+                (0, b"b" * 4000),
+                (rpcrt.PFC_LAST_FRAG, b"c" * 10),
+            ]
+        )
+        dce.call(0, b"request")
+        self.assertEqual(b"a" * 4000 + b"b" * 4000 + b"c" * 10, dce.recv())
+
+    def test_028_limit_reply_size(self):
+        """a reply with no last fragment is aborted beyond MAX_REPLY_SIZE bytes"""
+        from acme2certifier.cahandlers.ms_icpr.rpc import MAX_REPLY_SIZE
+        from impacket.dcerpc.v5 import rpcrt
+
+        dce, sock = self._dce_with_reply([(0, bytes(65000))])
+        dce.call(0, b"request")
+        with self.assertLogs(
+            "acme2certifier.cahandlers.ms_icpr.rpc", level="ERROR"
+        ) as lcm:
+            with self.assertRaises(rpcrt.DCERPCException) as err:
+                dce.recv()
+        self.assertIn("Reply exceeds %s bytes" % MAX_REPLY_SIZE, str(err.exception))
+        self.assertIn(
+            "Reply of 10.0.0.1 exceeds %s bytes. Request aborted." % MAX_REPLY_SIZE,
+            lcm.output[0],
+        )
+        self.assertGreater(sock.received, MAX_REPLY_SIZE)
+        self.assertLess(sock.received, MAX_REPLY_SIZE + 65536)
+
+    @patch("acme2certifier.cahandlers.ms_icpr.rpc.time")
+    def test_029_limit_reply_duration(self, mock_time):
+        """a reply with no last fragment is aborted once the timeout is over"""
+        from impacket.dcerpc.v5 import rpcrt
+
+        # the clock advances one second per read (fragment header, fragment body)
+        mock_time.monotonic.side_effect = range(100, 200)
+        dce, sock = self._dce_with_reply([(0, b"a" * 100)], timeout=7)
+        dce.call(0, b"request")
+        with self.assertLogs(
+            "acme2certifier.cahandlers.ms_icpr.rpc", level="ERROR"
+        ) as lcm:
+            with self.assertRaises(rpcrt.DCERPCException) as err:
+                dce.recv()
+        self.assertIn("Reply is not complete after 7 seconds", str(err.exception))
+        self.assertIn(
+            "Reply of 10.0.0.1 is not complete after 7 seconds. Request aborted.",
+            lcm.output[0],
+        )
+        # seven reads fit in: three whole fragments plus the header of a fourth
+        self.assertEqual(3 * 124 + 24, sock.received)
+
+    @patch("acme2certifier.cahandlers.ms_icpr.rpc.time")
+    def test_030_limit_reply_per_request(self, mock_time):
+        """size and duration are accounted for each request separately"""
+        from acme2certifier.cahandlers.ms_icpr.rpc import MAX_REPLY_SIZE, _limit_reply
+        from impacket.dcerpc.v5 import rpcrt
+
+        mock_time.monotonic.return_value = 100
+        mock_send = Mock(return_value="sent")
+        mock_recv = Mock(return_value=bytes(MAX_REPLY_SIZE))
+        mock_transport = Mock(send=mock_send, recv=mock_recv)
+        mock_transport.getRemoteHost.return_value = "10.0.0.1"
+        _limit_reply(mock_transport, 5)
+        for clock in (100, 200):
+            mock_time.monotonic.return_value = clock
+            self.assertEqual("sent", mock_transport.send(b"request", forceRecv=1))
+            mock_time.monotonic.return_value = clock + 5
+            self.assertEqual(bytes(MAX_REPLY_SIZE), mock_transport.recv(1, count=24))
+        mock_send.assert_called_with(b"request", forceRecv=1)
+        mock_recv.assert_called_with(1, count=24)
+        self.assertEqual(2, mock_recv.call_count)
+        # a single byte on top of the same reply is too much
+        mock_recv.return_value = b"a"
+        with self.assertLogs("acme2certifier.cahandlers.ms_icpr.rpc", level="ERROR"):
+            with self.assertRaises(rpcrt.DCERPCException):
+                mock_transport.recv()
+        # past the deadline nothing is read anymore
+        mock_time.monotonic.return_value = 300
+        mock_transport.send(b"request")
+        mock_time.monotonic.return_value = 306
+        with self.assertLogs("acme2certifier.cahandlers.ms_icpr.rpc", level="ERROR"):
+            with self.assertRaises(rpcrt.DCERPCException):
+                mock_transport.recv()
+        self.assertEqual(3, mock_recv.call_count)
+
+    @patch("acme2certifier.cahandlers.ms_icpr.rpc.epm.hept_map")
+    @patch("acme2certifier.cahandlers.ms_icpr.rpc._limit_reply")
+    @patch("acme2certifier.cahandlers.ms_icpr.rpc.transport.DCERPCTransportFactory")
+    def test_031_limit_reply_installed(self, mock_factory, mock_limit, _mock_hept):
+        """replies of the ca and of the endpoint mapper are both limited"""
+        from acme2certifier.cahandlers.ms_icpr.rpc import (
+            get_dce_rpc_from_string_binding,
+            get_dynamic_endpoint,
+        )
+
+        get_dce_rpc_from_string_binding("binding", self._target(), timeout=7)
+        mock_limit.assert_called_once_with(mock_factory.return_value, 7)
+        mock_limit.reset_mock()
+        get_dynamic_endpoint(self.interface, "10.0.0.1", timeout=9)
+        mock_limit.assert_called_once_with(mock_factory.return_value, 9)
+
+    def _kdc(self, *replies, interval=0, hold=0):
+        """local KDC: reads a request, sends replies, holds the connection"""
+        listener = socket.socket()
+        self.addCleanup(listener.close)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        done = threading.Event()
+        self.addCleanup(done.set)
+
+        def _serve():
+            try:
+                conn, _addr = listener.accept()
+                with conn:
+                    conn.recv(1024)
+                    for reply in replies:
+                        conn.sendall(reply)
+                        done.wait(interval)
+                    done.wait(hold)
+            except OSError:
+                pass
+
+        threading.Thread(target=_serve, daemon=True).start()
+        return listener.getsockname()[1]
+
+    def _kdc_exchange(self, port, timeout=1):
+        """KDC exchange of impacket after a binding with the given timeout"""
+        from acme2certifier.cahandlers.ms_icpr.rpc import (
+            get_dce_rpc_from_string_binding,
+        )
+        from impacket.krb5 import kerberosv5
+
+        result = []
+
+        def _exchange():
+            # binding and exchange share a thread: the timeout is kept per thread
+            get_dce_rpc_from_string_binding(
+                "binding", self._target(), timeout=timeout, do_kerberos=True
+            )
+            try:
+                result.append(
+                    kerberosv5.sendReceive(b"request", "127.0.0.1", "127.0.0.1", port)
+                )
+            except Exception as err:
+                result.append(err)
+
+        with patch(
+            "acme2certifier.cahandlers.ms_icpr.rpc.transport.DCERPCTransportFactory"
+        ):
+            thread = threading.Thread(target=_exchange, daemon=True)
+            thread.start()
+            thread.join(timeout + 5)
+        self.assertFalse(thread.is_alive(), "KDC exchange did not end")
+        return result[0]
+
+    def test_032_kdc_connection_timeout(self):
+        """timeout of the binding ends a KDC exchange without reply"""
+        port = self._kdc(hold=10)
+        self.assertIsInstance(self._kdc_exchange(port), socket.timeout)
+
+    def test_033_kdc_connection_deadline(self):
+        """timeout of the binding is not renewed by a KDC sending single bytes"""
+        port = self._kdc(b"\x00\x00\x01\x00", *[b"x"] * 10, interval=0.3)
+        self.assertIsInstance(self._kdc_exchange(port), socket.timeout)
+
+    def test_034_kdc_connection_closed(self):
+        """a KDC closing the connection within its reply ends the exchange"""
+        port = self._kdc(b"\x00\x00\x00\x10truncated")
+        self.assertIsInstance(self._kdc_exchange(port), ConnectionError)
+
+    def test_035_kdc_reply(self):
+        """a complete KDC reply is returned unchanged"""
+        port = self._kdc(b"\x00\x00\x00\x05", b"re", b"ply", interval=0.1)
+        self.assertEqual(b"reply", self._kdc_exchange(port))
 
 
 class TestMsWcceRequest(unittest.TestCase):
@@ -944,6 +1178,48 @@ class TestMsWcceRequest(unittest.TestCase):
         with self.assertLogs("acme2certifier", level="DEBUG") as lcm:
             self.assertEqual("10.0.0.1", resolver.resolve("host.example"))
         self.assertTrue(any("from cache: 10.0.0.1" in msg for msg in lcm.output))
+
+    @patch("acme2certifier.cahandlers.ms_icpr.request.get_dce_rpc")
+    def test_046_request_attributes(self, _mock_get_dce):
+        """_request_attributes builds one attribute per line"""
+        from acme2certifier.cahandlers.ms_icpr.request import Request
+
+        req = Request(
+            target=SimpleNamespace(timeout=5),
+            ca="CA",
+            template="WebServer",
+            alt="user@example.com",
+        )
+        self.assertEqual(
+            "CertificateTemplate:WebServer\nSAN:upn=user@example.com\x00".encode(
+                "utf-16le"
+            ),
+            req._request_attributes(),
+        )
+
+    @patch(
+        "acme2certifier.cahandlers.ms_icpr.request.csr_pem_to_der", return_value=b"DER"
+    )
+    @patch("acme2certifier.cahandlers.ms_icpr.request.get_dce_rpc")
+    def test_047_request_attributes_control_character(self, mock_get_dce, _mock_csr):
+        """get_cert refuses values which would add request attributes"""
+        from acme2certifier.cahandlers.ms_icpr.request import Request
+
+        mock_dce = Mock()
+        mock_get_dce.return_value = mock_dce
+        for template, alt in (
+            ("WebServer\nSAN:dns=victim.example.com", None),
+            ("WebServer\r\nSAN:dns=victim.example.com", None),
+            ("WebServer\u2028SAN:dns=victim.example.com", None),
+            ("WebServer\x00", None),
+            ("WebServer", "user@example.com\nSAN:dns=victim.example.com"),
+        ):
+            req = Request(
+                target=SimpleNamespace(timeout=5), ca="CA", template=template, alt=alt
+            )
+            with self.assertRaises(ValueError):
+                req.get_cert(b"CSR")
+        mock_dce.request.assert_not_called()
 
 
 if __name__ == "__main__":

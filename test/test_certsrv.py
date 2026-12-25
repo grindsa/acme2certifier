@@ -863,6 +863,37 @@ class TestCertsrv(unittest.TestCase):
         for secret in ("dXNlcjpwYXNzd29yZA==", "ASPSESSIONID", "YIIabc=="):
             self.assertNotIn(secret, log)
 
+    def test_061_get_cert_template_control_character(self):
+        """get_cert refuses a template name which would add request attributes"""
+        obj = self._make_certsrv()
+        for template in (
+            "WebServer\r\nSAN:dns=victim.example.com",
+            "WebServer\nSAN:dns=victim.example.com",
+            "WebServer\rSAN:dns=victim.example.com",
+            "WebServer\x85SAN:dns=victim.example.com",
+            "WebServer\u2028SAN:dns=victim.example.com",
+            "WebServer\x00",
+        ):
+            with patch.object(obj, "_post") as mock_post:
+                with self.assertRaises(ValueError):
+                    obj.get_cert("CSR", template)
+            mock_post.assert_not_called()
+
+    def test_062_get_cert_template_cert_attrib(self):
+        """get_cert sends the template name as the only request attribute"""
+        obj = self._make_certsrv()
+        response = MagicMock()
+        response.text = "certnew.cer?ReqID=7&"
+        response.headers = {"Content-Type": "application/pkix-cert"}
+        response.content = b"CERT"
+        with patch.object(obj, "_post", return_value=response) as mock_post:
+            with patch.object(obj, "get_existing_cert", return_value=b"CERT"):
+                self.assertEqual(b"CERT", obj.get_cert("CSR", "Web Server-2.0_\u00fc"))
+        self.assertEqual(
+            "CertificateTemplate:Web Server-2.0_\u00fc\r\n",
+            mock_post.call_args[1]["data"]["CertAttrib"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

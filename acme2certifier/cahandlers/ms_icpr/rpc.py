@@ -2,12 +2,152 @@
 
 # pylint: disable=C0209, C0415, E0401, R0913, W1201
 import logging
+import socket
+import threading
+import time
+import weakref
+from typing import Any, Optional
 from impacket import uuid
 from impacket.dcerpc.v5 import epm, rpcrt, transport
+from impacket.krb5 import kerberosv5
 from impacket.smb import SMB_DIALECT
 from acme2certifier.cahandlers.ms_icpr.target import Target
 
 logger = logging.getLogger(__name__)
+
+# upper bound for one reply; an endpoint or a certificate chain needs far less
+MAX_REPLY_SIZE = 1048576
+
+# Enrollment timeout of the current thread, for connections to the KDC:
+# set_connect_timeout() of the RPC transport reaches the CA host only, and
+# impacket's kerberosv5.sendReceive() takes no timeout for its blocking socket.
+_kdc_timeout_tls = threading.local()
+
+
+class _KdcSocketModule:
+    """socket module as seen by impacket.krb5.kerberosv5"""
+
+    class _KdcSocket(socket.socket):
+        """KDC connection which ends with the enrollment timeout"""
+
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            timeout = getattr(_kdc_timeout_tls, "timeout", 5)
+            # a single deadline covers the complete reply; a timeout per recv()
+            # would start again with each byte of a slowly sending KDC
+            self._deadline = time.monotonic() + timeout
+            self.settimeout(timeout)
+
+        def recv(self, bufsize: int, *args: Any) -> bytes:
+            remaining = self._deadline - time.monotonic()
+            if remaining <= 0:
+                raise socket.timeout("KDC did not answer in time")
+            self.settimeout(remaining)
+            data = super().recv(bufsize, *args)
+            if bufsize and not data:
+                # the peer has closed; sendReceive() would read again and again
+                # until it has the announced length
+                raise ConnectionError("Connection closed by KDC")
+            return data
+
+    socket = _KdcSocket
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(socket, name)
+
+
+kerberosv5.socket = _KdcSocketModule()
+
+
+def _transport_socket(rpctransport: Any) -> Optional[socket.socket]:
+    """Return the connected socket of *rpctransport*, if it has one."""
+    try:
+        sock = rpctransport.get_socket()
+    except Exception:
+        return None
+    if sock in (None, 0):
+        return None
+    return sock
+
+
+def _shutdown_transport(rpctransport: Any) -> None:
+    """Unblock a recv() that is waiting on this transport."""
+    sock = _transport_socket(rpctransport)
+    if sock is None:
+        return
+    try:
+        sock.shutdown(socket.SHUT_RDWR)
+    except Exception:
+        try:
+            sock.close()
+        except Exception:
+            pass
+
+
+def _limit_reply(rpctransport: Any, timeout: int) -> None:
+    """cap size and duration of the reply to a single rpc request"""
+    # impacket keeps reading fragments of a reply until the peer marks one as
+    # the last, and the connect timeout only applies to each read on its own.
+    # A peer sending fragments without end would never be timed out, so we
+    # account for bytes and time ourselves, starting anew with each request.
+    # STATUS_PENDING can keep a single recv() from returning, so a timer also
+    # shuts the socket down when the deadline passes.
+    send = rpctransport.send
+    recv = rpctransport.recv
+    size = 0
+    deadline = None
+    timer: Optional[threading.Timer] = None
+    transport_ref = weakref.ref(rpctransport)
+
+    def _cancel_timer() -> None:
+        nonlocal timer
+        if timer is not None:
+            timer.cancel()
+            timer = None
+
+    def _fail(reason: str) -> None:
+        _cancel_timer()
+        logger.error(
+            "Reply of %s %s. Request aborted.",
+            rpctransport.getRemoteHost(),
+            reason,
+        )
+        raise rpcrt.DCERPCException("Reply %s" % reason)
+
+    def _on_timeout() -> None:
+        transport_obj = transport_ref()
+        if transport_obj is not None:
+            _shutdown_transport(transport_obj)
+
+    def _send(*args: Any, **kwargs: Any) -> Any:
+        nonlocal size, deadline, timer
+        result = send(*args, **kwargs)
+        # sending may block as well, the reply period starts once it is done
+        size = 0
+        deadline = time.monotonic() + timeout
+        _cancel_timer()
+        timer = threading.Timer(timeout, _on_timeout)
+        timer.daemon = True
+        timer.start()
+        return result
+
+    def _recv(*args: Any, **kwargs: Any) -> bytes:
+        nonlocal size
+        if deadline is not None and time.monotonic() > deadline:
+            _fail("is not complete after %s seconds" % timeout)
+        try:
+            data = recv(*args, **kwargs)
+        except Exception:
+            if deadline is not None and time.monotonic() >= deadline:
+                _fail("is not complete after %s seconds" % timeout)
+            raise
+        size += len(data)
+        if size > MAX_REPLY_SIZE:
+            _fail("exceeds %s bytes" % MAX_REPLY_SIZE)
+        return data
+
+    rpctransport.send = _send
+    rpctransport.recv = _recv
 
 
 def _refuse_smb1(rpctransport: transport.SMBTransport) -> None:
@@ -57,6 +197,8 @@ def get_dce_rpc_from_string_binding(
     rpctransport.setRemoteName(remote_name)
 
     rpctransport.set_connect_timeout(timeout)
+    _limit_reply(rpctransport, timeout)
+    _kdc_timeout_tls.timeout = timeout
     rpctransport.set_kerberos(target.do_kerberos, kdcHost=target.dc_ip)
 
     rpctransport.set_credentials(
@@ -83,28 +225,35 @@ def get_dynamic_endpoint(interface: bytes, target: str, timeout: int = 5):
     string_binding = r"ncacn_ip_tcp:%s[135]" % target
     rpctransport = transport.DCERPCTransportFactory(string_binding)
     rpctransport.set_connect_timeout(timeout)
+    _limit_reply(rpctransport, timeout)
     dce = rpctransport.get_dce_rpc()
     logger.debug(
         "Trying to resolve dynamic endpoint %s" % repr(uuid.bin_to_string(interface))
     )
     try:
-        dce.connect()
-    except Exception as err_:
-        logger.warning("Failed to connect to endpoint mapper: %s" % err_)
-        return None
-    try:
-        endpoint = epm.hept_map(target, interface, protocol="ncacn_ip_tcp", dce=dce)
-        logger.debug(
-            "Resolved dynamic endpoint %s to %s"
-            % (repr(uuid.bin_to_string(interface)), repr(endpoint))
-        )
-        return endpoint
-    except Exception:
-        logger.debug(
-            "Failed to resolve dynamic endpoint %s"
-            % repr(uuid.bin_to_string(interface))
-        )
-        return None
+        try:
+            dce.connect()
+        except Exception as err_:
+            logger.warning("Failed to connect to endpoint mapper: %s" % err_)
+            return None
+        try:
+            endpoint = epm.hept_map(target, interface, protocol="ncacn_ip_tcp", dce=dce)
+            logger.debug(
+                "Resolved dynamic endpoint %s to %s"
+                % (repr(uuid.bin_to_string(interface)), repr(endpoint))
+            )
+            return endpoint
+        except Exception:
+            logger.debug(
+                "Failed to resolve dynamic endpoint %s"
+                % repr(uuid.bin_to_string(interface))
+            )
+            return None
+    finally:
+        try:
+            dce.disconnect()
+        except Exception:
+            pass
 
 
 def get_dce_rpc(

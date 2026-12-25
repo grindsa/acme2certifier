@@ -2066,6 +2066,25 @@ class TestMscepcesCaHandler(unittest.TestCase):
             self.cahandler.proxy,
         )
 
+    @patch(
+        "acme2certifier.cahandlers.mscepces_ca_handler.CAhandler._kerberos_acquire_with_kinit_password",
+        return_value=False,
+    )
+    @patch(
+        "acme2certifier.cahandlers.mscepces_ca_handler.CAhandler._kerberos_ccache_prepare",
+        return_value="/tmp/shared.ccache",
+    )
+    def test_105_failed_password_kinit_clears_cache(self, _mock_prepare, _mock_kinit):
+        """failed password kinit does not reuse a leftover configured cache"""
+        self.cahandler.user = "user"
+        self.cahandler.password = "password"
+        self.cahandler.krb5_cache = "/tmp/shared.ccache"
+        self.assertIsNone(self.cahandler._kerberos_prepare_gssapi_password_backend())
+        self.assertIsNone(self.cahandler.krb5_cache)
+        self.assertEqual(
+            (None, None), self.cahandler._kerberos_gssapi_creds_from_cache()
+        )
+
     def _set_enroll_ready(self):
         """Set minimal fields for enroll/poll gssapi/username paths."""
         self.cahandler.ces_url = "https://ces.example.com/CES"

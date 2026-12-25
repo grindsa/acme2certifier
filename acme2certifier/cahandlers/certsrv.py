@@ -25,6 +25,8 @@ DEPRECATIONWARNING = (
     "This function is deprecated. Use the method on the Certsrv class instead"
 )
 CHANNEL_BINDINGS_TLS_SERVER_END_POINT = "tls-server-end-point"
+# C0/C1 control characters, DEL and the unicode line/paragraph separators
+REQUEST_ATTRIBUTE_FORBIDDEN_CHARS = r"[\x00-\x1f\x7f-\x9f\u2028\u2029]"
 
 # headers whose whole value is a secret: the login itself (Basic user/password,
 # NTLM or SPNEGO messages) or the session cookie; never log what they contain
@@ -322,7 +324,12 @@ class Certsrv(object):
                 by a CA admin.
             CouldNotRetrieveCertificateException: If something went wrong while
                 fetching the cert.
+            ValueError: If the template name contains control characters.
         """
+        # CertAttrib is a list of "name:value" request attributes, one per line;
+        # a template name with a line break in it would smuggle in further ones
+        if re.search(REQUEST_ATTRIBUTE_FORBIDDEN_CHARS, str(template)):
+            raise ValueError("Control character in certificate template name")
         cert_attrib = "CertificateTemplate:{0}\r\n".format(template)
         if attributes:
             cert_attrib += attributes
