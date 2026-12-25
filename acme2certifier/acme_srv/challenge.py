@@ -562,8 +562,6 @@ class Challenge:
         # Initialize validation components
         self.validator_registry = None
 
-        self.proxy_server_list = None
-
     def __enter__(self):
         """Context manager entry."""
         self._load_configuration()
@@ -996,7 +994,7 @@ class Challenge:
 
         if "DEFAULT" in config_dic and "proxy_server_list" in config_dic["DEFAULT"]:
             try:
-                self.proxy_server_list = json.loads(
+                self.config.proxy_server_list = json.loads(
                     config_dic["DEFAULT"]["proxy_server_list"]
                 )
             except Exception as err_:

@@ -3592,3 +3592,34 @@ def test_283_txt_get_joins_character_strings(
     """txt_get() concatenates every character-string of each TXT record."""
     mock_resolve.return_value = [_txt_rdata(b"foo", b"bar"), _txt_rdata(b"baz")]
     assert [b"foobar", b"baz"] == txt_get(logger, "_acme-challenge.example.com")
+
+
+@patch("acme2certifier.acme_srv.helpers.network.proxystring_convert")
+@patch("ssl.SSLContext.wrap_socket")
+@patch("socks.socksocket")
+def test_284_servercert_get_unusable_proxy_no_direct_connect(
+    mock_sock_cls: MagicMock,
+    mock_wrap: MagicMock,
+    mock_convert: MagicMock,
+    logger: logging.Logger,
+    capture_logs: Callable[..., AbstractContextManager[Any]],
+) -> None:
+    """an unusable proxy string fails the lookup instead of connecting directly"""
+    sock = Mock()
+    mock_sock_cls.return_value = sock
+    mock_convert.return_value = (None, None, None)
+    with capture_logs("test_a2c", level="INFO") as lcm:
+        pem, alpn = servercert_get(
+            logger, "hostname", 443, "socks5://user:pw@proxy.dmn:1080"
+        )
+    assert pem is None
+    assert alpn is None
+    assert mock_convert.called
+    sock.setproxy.assert_not_called()
+    sock.connect.assert_not_called()
+    assert not mock_wrap.called
+    sock.close.assert_called_once()
+    assert (
+        "ERROR:test_a2c:Could not get peer certificate. Error: proxy configuration for hostname cannot be used"
+        in lcm.output
+    )
