@@ -1081,6 +1081,20 @@ class TestDjangoHandler(unittest.TestCase):
         self.assertEqual(cid, cid2)
         self._assert_sqlite_immediate_writes(mock_write, 2)
 
+    def test_055_nonce_delete_bulk_chunked(self) -> None:
+        """nonce_delete_bulk() issues one bounded statement per 900 nonces"""
+        nonces = [f"n{i:04d}" for i in range(1900)]
+        Nonce.objects.bulk_create([Nonce(nonce=nonce) for nonce in nonces])
+        self.dbstore.nonce_add("keep")
+        with patch.object(Nonce.objects, "filter", wraps=Nonce.objects.filter) as flt:
+            deleted = self.dbstore.nonce_delete_bulk(nonces)
+        self.assertEqual(1900, deleted)
+        self.assertEqual(
+            [900, 900, 100],
+            [len(call.kwargs["nonce__in"]) for call in flt.call_args_list],
+        )
+        self.assertEqual(["keep"], list(Nonce.objects.values_list("nonce", flat=True)))
+
 
 class TestDjangoHandlerInitializeReload(unittest.TestCase):
     """cover initialize monkey_patches import for Django < 4 via reload"""
