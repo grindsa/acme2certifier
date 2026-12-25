@@ -36,7 +36,18 @@ class _BoundCAHandlerInstance:
             self._section,
         )
         self._token = cahandler_config_section_set(self._section, logger)
-        return self._handler.__enter__()
+        try:
+            return self._handler.__enter__()
+        except BaseException:
+            # Python skips __exit__() when __enter__() raises, so undo the
+            # binding here or it sticks to this (reused) worker thread
+            self.logger.debug(
+                "BoundCAHandlerInstance.__enter__() failed, clearing config section %r",
+                self._section,
+            )
+            cahandler_config_section_reset(self._token, logger)
+            self._token = None
+            raise
 
     def __exit__(self, *args: Any) -> Any:
         logger = getattr(self._handler, "logger", None)
