@@ -132,6 +132,7 @@ def _create_wsgi_schema(conn: sqlite3.Connection) -> None:
         '"identifiers" text NOT NULL, '
         '"account_id" integer NOT NULL REFERENCES "account" ("id"), '
         '"profile" varchar(64), '
+        "\"cahandler\" varchar(64) DEFAULT '', "
         '"status_id" integer NOT NULL REFERENCES "status" ("id") DEFAULT 2, '
         '"expires" integer NOT NULL, '
         '"created_at" TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL)'
@@ -215,9 +216,9 @@ def _seed_fixture_data(conn: sqlite3.Connection) -> None:
     )
     cur.execute(
         "INSERT INTO orders (id, name, notbefore, notafter, identifiers, account_id, "
-        "profile, status_id, expires, created_at) "
+        "profile, cahandler, status_id, expires, created_at) "
         'VALUES (10, \'ordBBBBB\', 0, 0, \'[{"type":"dns","value":"ex.com"}]\', '
-        "1, 'default', 5, 1700000000, '2024-01-02 00:00:00')"
+        "1, 'default', 'handler-b', 5, 1700000000, '2024-01-02 00:00:00')"
     )
     cur.execute(
         "INSERT INTO authorization (id, name, order_id, type, value, expires, token, "
@@ -227,9 +228,11 @@ def _seed_fixture_data(conn: sqlite3.Connection) -> None:
     )
     cur.execute(
         "INSERT INTO challenge (id, name, token, authorization_id, expires, type, "
-        "keyauthorization, source, status_id, validated, validation_error, created_at) "
+        "keyauthorization, source, challenge_message_id, status_id, validated, "
+        "validation_error, created_at) "
         "VALUES (30, 'chalDDDD', 'tok-chal', 20, 1700000000, 'http-01', "
-        "'keyauth-value', '1.2.3.4', 5, 1, NULL, '2024-01-04 00:00:00')"
+        "'keyauth-value', '1.2.3.4', '<msg-1@acme.example.com>', 5, 1, NULL, "
+        "'2024-01-04 00:00:00')"
     )
     cur.execute(
         "INSERT INTO certificate (id, name, cert, cert_raw, error, order_id, csr, "
@@ -610,6 +613,8 @@ def test_018_import_preserves_pks_and_fks(
     order = Order.objects.get(pk=10)
     assert order.account_id == 1
     assert order.status_id == 5
+    assert order.profile == "default"
+    assert order.cahandler == "handler-b"
 
     authz = Authorization.objects.get(pk=20)
     assert authz.order_id == 10
@@ -617,6 +622,7 @@ def test_018_import_preserves_pks_and_fks(
     chal = Challenge.objects.get(pk=30)
     assert chal.authorization_id == 20
     assert chal.token == "tok-chal"
+    assert chal.challenge_message_id == "<msg-1@acme.example.com>"
 
     cert = Certificate.objects.get(pk=40)
     assert cert.order_id == 10
@@ -1733,3 +1739,73 @@ def test_085_setup_django_orm_missing_settings(
             migrator.MigrationError, match="Django settings are not configured"
         ):
             migrator.setup_django_orm()
+
+
+def test_086_check_cli_reports_dropped_order_cahandler(
+    clean_django_db: None,
+    sample_dump: Dict[str, Any],
+    tmp_path: Path,
+    capsys: Any,
+) -> None:
+    """check reports a mismatch when an order's CA handler name is gone in Django."""
+    from acme2certifier.django_app.models import Order
+
+    dump_path = tmp_path / "dump.json"
+    migrator.write_dump(sample_dump, dump_path)
+    migrator.import_dump(sample_dump)
+    Order.objects.filter(pk=10).update(cahandler="")
+
+    rc = migrator.main(["check", "--dump", str(dump_path)])
+    assert rc == migrator.CHECK_EXIT_MISMATCH
+    assert "orders.id=10 field cahandler" in capsys.readouterr().err
+
+
+def test_087_check_cli_reports_dropped_challenge_message_id(
+    clean_django_db: None,
+    sample_dump: Dict[str, Any],
+    tmp_path: Path,
+    capsys: Any,
+) -> None:
+    """check reports a mismatch when a challenge's Message-ID is gone in Django."""
+    from acme2certifier.django_app.models import Challenge
+
+    dump_path = tmp_path / "dump.json"
+    migrator.write_dump(sample_dump, dump_path)
+    migrator.import_dump(sample_dump)
+    Challenge.objects.filter(pk=30).update(challenge_message_id="")
+
+    rc = migrator.main(["check", "--dump", str(dump_path)])
+    assert rc == migrator.CHECK_EXIT_MISMATCH
+    assert "challenge.id=30 field challenge_message_id" in capsys.readouterr().err
+
+
+def test_088_import_and_check_accept_missing_cahandler_and_message_id(
+    clean_django_db: None,
+    sample_dump: Dict[str, Any],
+    tmp_path: Path,
+) -> None:
+    """A missing cahandler key and a NULL Message-ID import as '' and pass check."""
+    from acme2certifier.django_app.models import Challenge, Order
+
+    dump_path = tmp_path / "dump.json"
+    del sample_dump["tables"]["orders"][0]["cahandler"]
+    sample_dump["tables"]["challenge"][0]["challenge_message_id"] = None
+    migrator.write_dump(sample_dump, dump_path)
+    migrator.import_dump(sample_dump)
+
+    assert Order.objects.get(pk=10).cahandler == ""
+    assert Challenge.objects.get(pk=30).challenge_message_id == ""
+    rc = migrator.main(["check", "--dump", str(dump_path)])
+    assert rc == migrator.CHECK_EXIT_OK
+
+
+def test_089_check_fields_cover_all_django_model_columns() -> None:
+    """CHECK_FIELDS names every non-timestamp column of each migrated model."""
+    from acme2certifier.django_app import models as dj_models
+
+    timestamps = {"created_at", "modified_at"}
+    for table, model_name in migrator.CHECK_MODEL_MAP.items():
+        model = getattr(dj_models, model_name)
+        columns = {field.attname for field in model._meta.concrete_fields}
+        missing = columns - timestamps - set(migrator.CHECK_FIELDS[table])
+        assert not missing, f"{table}: not compared by check: {sorted(missing)}"
