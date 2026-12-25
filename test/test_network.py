@@ -3623,3 +3623,47 @@ def test_284_servercert_get_unusable_proxy_no_direct_connect(
         "ERROR:test_a2c:Could not get peer certificate. Error: proxy configuration for hostname cannot be used"
         in lcm.output
     )
+
+
+def test_285_filter_http01_target_ips_strict_ipv4_mapped(
+    logger: logging.Logger,
+) -> None:
+    """Strict filter rates an IPv4-mapped IPv6 address by its embedded IPv4 address"""
+    import ipaddress
+    from acme2certifier.acme_srv.helpers.network import filter_http01_target_ips
+
+    blocked = [
+        "::ffff:100.100.100.200",  # 100.64.0.0/10, neither private nor global
+        "::ffff:10.0.0.1",
+        "::ffff:127.0.0.1",
+        "::ffff:169.254.169.254",
+    ]
+    for ip_str in blocked:
+        allowed, err = filter_http01_target_ips(logger, [ip_str], block_private=True)
+        assert [] == allowed, ip_str
+        assert "No allowed address for HTTP-01 validation" == err
+
+    # a mapped public address survives, still in its IPv6 form (text is per Python)
+    allowed, err = filter_http01_target_ips(
+        logger, blocked + ["::ffff:8.8.8.8"], block_private=True
+    )
+    assert err is None
+    assert [str(ipaddress.ip_address("::ffff:8.8.8.8"))] == allowed
+
+    # without the option every parseable address is kept
+    allowed, err = filter_http01_target_ips(logger, blocked, block_private=False)
+    assert err is None
+    assert len(blocked) == len(allowed)
+
+    # CPython 3.11.2-3.11.9: IPv6Address.is_global is `not is_private`, so
+    # ::ffff:100.64.0.0/10 looks global. The filter must still refuse it.
+    with patch.object(
+        ipaddress.IPv6Address,
+        "is_global",
+        property(lambda self: not self.is_private),
+    ):
+        allowed, err = filter_http01_target_ips(
+            logger, ["::ffff:100.100.100.200"], block_private=True
+        )
+    assert [] == allowed
+    assert "No allowed address for HTTP-01 validation" == err
