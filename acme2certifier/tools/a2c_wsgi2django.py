@@ -139,6 +139,7 @@ CHECK_FIELDS: Dict[str, Tuple[str, ...]] = {
         "notafter",
         "identifiers",
         "profile",
+        "cahandler",
         "expires",
     ),
     "authorization": (
@@ -160,6 +161,7 @@ CHECK_FIELDS: Dict[str, Tuple[str, ...]] = {
         "token",
         "keyauthorization",
         "source",
+        "challenge_message_id",
         "validated",
         "validation_error",
         "expires",
@@ -228,7 +230,7 @@ INT_CHECK_FIELDS: Dict[str, Tuple[str, ...]] = {
 
 EMPTY_EQ_NONE_FIELDS: Dict[str, Tuple[str, ...]] = {
     "account": ("name", "alg", "jwk", "contact", "eab_kid"),
-    "orders": ("name", "identifiers", "profile"),
+    "orders": ("name", "identifiers", "profile", "cahandler"),
     "authorization": ("name", "type", "value", "token"),
     "challenge": (
         "name",
@@ -236,6 +238,7 @@ EMPTY_EQ_NONE_FIELDS: Dict[str, Tuple[str, ...]] = {
         "type",
         "keyauthorization",
         "source",
+        "challenge_message_id",
         "validation_error",
     ),
     "cliaccount": ("name", "jwk", "contact"),
@@ -945,6 +948,7 @@ def _import_order(row: Mapping[str, Any], models: Any) -> None:
             "identifiers": _as_str(row.get("identifiers")),
             "account_id": int(row["account_id"]),
             "profile": _as_str(row.get("profile")),
+            "cahandler": _as_str(row.get("cahandler")),
             "status_id": int(row["status_id"]),
             "expires": _as_int(row.get("expires")),
         },
@@ -992,6 +996,7 @@ def _import_challenge(row: Mapping[str, Any], models: Any) -> None:
             "type": _as_str(row.get("type")),
             "keyauthorization": _as_str(row.get("keyauthorization")),
             "source": _as_str(row.get("source")),
+            "challenge_message_id": _as_str(row.get("challenge_message_id")),
             "status_id": int(row["status_id"]),
             "validated": _as_int(row.get("validated")),
             "validation_error": _as_str(row.get("validation_error")),
