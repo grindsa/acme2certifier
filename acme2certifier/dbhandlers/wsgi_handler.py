@@ -919,39 +919,35 @@ class DBstore(object):
         """update existing account"""
         self.logger.debug("DBStore.account_update(%s)", data_dic)
 
-        try:
-            lookup = dict_from_row(self._account_search("name", data_dic["name"]))
-        except Exception as _err:
-            lookup = None
-
-        if lookup:
-            if "alg" not in data_dic:
-                data_dic["alg"] = lookup["alg"]
-            if "contact" not in data_dic:
-                data_dic["contact"] = lookup["contact"]
-            if "jwk" not in data_dic:
-                data_dic["jwk"] = lookup["jwk"]
-            if "status_id" not in data_dic:
-                data_dic["status_id"] = lookup["status_id"]
-            self._db_open()
-            self.cursor.execute(
-                """UPDATE account SET alg = :alg, contact = :contact, jwk = :jwk, status_id = :status_id WHERE name = :name""",
-                data_dic,
+        # write only the columns the caller passed, and only while the account
+        # is still active; filling missing columns from an earlier read can
+        # undo a deactivation or a key rollover committed in between
+        column_list = [
+            column
+            for column in ("alg", "contact", "jwk", "status_id")
+            if column in data_dic
+        ]
+        result = None
+        if column_list and "name" in data_dic:
+            assignments = ", ".join(f"{column} = :{column}" for column in column_list)
+            pre_statement = (
+                f"UPDATE account SET {assignments} WHERE name = :name AND status_id = 5"
             )
-            if active:
-                self.cursor.execute(
-                    """SELECT id FROM account WHERE name=:name AND status_id = 5""",
-                    {"name": data_dic["name"]},
-                )
-            else:
-                self.cursor.execute(
-                    """SELECT id FROM account WHERE name=:name""",
-                    {"name": data_dic["name"]},
-                )
-            result = self.cursor.fetchone()[0]
+            self._db_open()
+            self.cursor.execute(pre_statement, data_dic)
+            if self.cursor.rowcount:
+                if active:
+                    self.cursor.execute(
+                        """SELECT id FROM account WHERE name=:name AND status_id = 5""",
+                        {"name": data_dic["name"]},
+                    )
+                else:
+                    self.cursor.execute(
+                        """SELECT id FROM account WHERE name=:name""",
+                        {"name": data_dic["name"]},
+                    )
+                result = self.cursor.fetchone()[0]
             self._db_close()
-        else:
-            result = None
         self.logger.debug("DBStore.account_update() ended")
         return result
 

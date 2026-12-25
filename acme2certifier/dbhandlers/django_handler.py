@@ -8,7 +8,7 @@ import os
 import sys
 import json
 from datetime import datetime, timezone
-from typing import List, Tuple, Dict
+from typing import List, Tuple, Dict, Optional
 
 
 def initialize():  # nopep8
@@ -197,15 +197,19 @@ class DBstore(object):
         self,
         data_dic: Dict[str, str],
         active: bool = True,  # NOSONAR # pylint: disable=unused-argument
-    ) -> int:
+    ) -> Optional[int]:
         """update existing account"""
         self.logger.debug("DBStore.account_update(%s)", data_dic)
-        obj, _created = Account.objects.update_or_create(
-            name=data_dic["name"], defaults=data_dic
-        )
-        obj.save()
-        self.logger.debug("acct_id(%s)", obj.id)
-        return obj.id
+        # write only the columns the caller passed, and only while the account
+        # is still active; a later full-row save can undo a deactivation or a
+        # key rollover committed after the row was loaded
+        update_dic = {key: value for key, value in data_dic.items() if key != "name"}
+        account_qset = Account.objects.filter(name=data_dic["name"])
+        result = None
+        if account_qset.filter(status_id=5).update(**update_dic):
+            result = account_qset.values_list("id", flat=True).first()
+        self.logger.debug("acct_id(%s)", result)
+        return result
 
     def accountlist_get(self) -> Tuple[List[str], QuerySet]:
         """accountlist_get"""
