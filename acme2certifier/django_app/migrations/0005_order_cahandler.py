@@ -2,6 +2,8 @@
 
 from django.db import migrations, models
 
+from acme2certifier.django_app.migration_operations import AddFieldIfMissing
+
 
 class Migration(migrations.Migration):
 
@@ -10,7 +12,7 @@ class Migration(migrations.Migration):
     ]
 
     operations = [
-        migrations.AddField(
+        AddFieldIfMissing(
             model_name="order",
             name="cahandler",
             field=models.CharField(blank=True, default="", max_length=64),
