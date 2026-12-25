@@ -722,8 +722,18 @@ class DBstore(object):
         self.logger.debug("DBStore.nonce_delete_bulk with %s entries", len(nonce_list))
         if not nonce_list:
             return 0
-        result, _ = Nonce.objects.filter(nonce__in=nonce_list).delete()
-        return result
+
+        # one statement per chunk keeps the number of bind variables bounded
+        total_deleted = 0
+        chunk_size = 900
+        for i in range(0, len(nonce_list), chunk_size):
+            chunk = nonce_list[i : i + chunk_size]
+            deleted, _ = Nonce.objects.filter(nonce__in=chunk).delete()
+            total_deleted += deleted
+        self.logger.debug(
+            "DBStore.nonce_delete_bulk() ended, deleted: %s", total_deleted
+        )
+        return total_deleted
 
     def nonce_search_by_timestamp(self, timestamp: int) -> List[str]:
         """search nonce table for a certain timestamp"""
