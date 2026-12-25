@@ -741,15 +741,39 @@ class TestChallenge(unittest.TestCase):
         )
 
     def test_043_load_proxy_configuration(self):
-        config_dic = {"DEFAULT": {"proxy_server_list": '{"http": "proxy"}'}}
+        self.challenge.config.proxy_server_list = None
+        config_dic = {"DEFAULT": {"proxy_server_list": '{"*": "http://proxy:3128"}'}}
         self.challenge._load_proxy_configuration(config_dic)
-        self.assertEqual(self.challenge.proxy_server_list, {"http": "proxy"})
+        self.assertEqual(
+            self.challenge.config.proxy_server_list, {"*": "http://proxy:3128"}
+        )
+        # what was loaded has to be the list the validators receive in their context
+        self.challenge._get_challenge_validation_details = Mock(
+            return_value={
+                "type": "tls-alpn-01",
+                "token": "token",
+                "jwk_thumbprint": "thumbprint",
+                "keyauthorization": "keyauth",
+                "authorization_type": "dns",
+                "authorization_value": "example.com",
+            }
+        )
+        self.challenge.validator_registry.is_supported.return_value = True
+        with patch.object(
+            self.challenge, "_perform_validation_with_retry"
+        ) as mock_retry:
+            mock_retry.return_value = Mock()
+            self.challenge._execute_challenge_validation("test_challenge")
+        self.assertEqual(
+            mock_retry.call_args[0][1].proxy_servers, {"*": "http://proxy:3128"}
+        )
 
     def test_044_load_proxy_configuration_fail(self):
+        self.challenge.config.proxy_server_list = None
         config_dic = {"DEFAULT": {"proxy_server_list": "badjson"}}
         with self.assertLogs("test_a2c", level="DEBUG") as lcm:
             self.challenge._load_proxy_configuration(config_dic)
-        self.assertFalse(self.challenge.proxy_server_list)
+        self.assertFalse(self.challenge.config.proxy_server_list)
         self.assertIn(
             "WARNING:test_a2c:Failed to load proxy_server_list from configuration: Expecting value: line 1 column 1 (char 0)",
             lcm.output,

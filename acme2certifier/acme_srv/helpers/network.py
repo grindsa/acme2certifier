@@ -1544,6 +1544,14 @@ def servercert_get(
         if proxy_proto and proxy_addr and proxy_port:
             logger.debug("servercert_get(): configure proxy")
             sock.setproxy(proxy_proto, proxy_addr, port=proxy_port)
+        else:
+            # a proxy was requested but is unusable - do not connect directly instead
+            logger.error(
+                "Could not get peer certificate. Error: proxy configuration for %s cannot be used",
+                connect_target,
+            )
+            sock.close()
+            return None, None
     try:
         sock.settimeout(float(max(timeout, 0)))
         sock.connect((connect_target, port))
