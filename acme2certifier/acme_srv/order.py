@@ -1856,6 +1856,37 @@ class Order(object):
         self.logger.error("EAB kid lookup for order %s failed.", order_name)
         return self.error_msg_dic["serverinternal"]
 
+    def _check_finalize_identifiers(
+        self, order_name: str, order_dic: Dict[str, str]
+    ) -> Tuple[Optional[str], Optional[str]]:
+        """Check the stored order identifiers against the current policy."""
+        self.logger.debug("Order._check_finalize_identifiers(%s)", order_name)
+
+        try:
+            identifiers = json.loads(order_dic["identifiers"])
+        except Exception:
+            self.logger.error(
+                "Error while parsing the identifiers of order %s", order_name
+            )
+            identifiers = None
+
+        # the policy in force now may be stricter than when the order was created
+        error, detail = self._check_identifiers_validity(
+            identifiers, order_name=order_name
+        )
+        if error:
+            self.logger.warning(
+                "Order finalize failed: identifiers not allowed by configuration order=%s",
+                order_name,
+            )
+            try:
+                self.repository.order_update({"name": order_name, "status": "invalid"})
+            except OrderDatabaseError:
+                pass
+
+        self.logger.debug("Order._check_finalize_identifiers() ended with %s", error)
+        return error, detail
+
     def _map_csr_enrollment_result(
         self, certificate_name: str, error: str, detail: str
     ) -> Tuple[int, str, str]:
@@ -1925,11 +1956,17 @@ class Order(object):
                 message = profile_error
                 detail = "EAB profile lookup failed"
             else:
-                warn_p256_csr_public_key(self.logger, csr, order_name)
-                csr = b64_url_recode(self.logger, csr)
-                code, message, detail = self._enroll_certificate_for_order(
-                    order_name, csr, header_info
-                )
+                error, detail = self._check_finalize_identifiers(order_name, order_dic)
+                if error:
+                    code, message, detail = self._map_csr_enrollment_result(
+                        None, error, detail
+                    )
+                else:
+                    warn_p256_csr_public_key(self.logger, csr, order_name)
+                    csr = b64_url_recode(self.logger, csr)
+                    code, message, detail = self._enroll_certificate_for_order(
+                        order_name, csr, header_info
+                    )
 
         self.logger.debug(
             "Order._process_csr() ended with order:%s %s:{%s:%s",

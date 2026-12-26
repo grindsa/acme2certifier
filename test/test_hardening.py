@@ -3309,3 +3309,116 @@ class TestOpensslBlocklistWildcard:
         assert cahandler._csr_check(csr)[0] is True
 
 
+class TestFinalizeIdentifierPolicy:
+    """The identifier policy valid at finalize time decides about enrollment."""
+
+    REJECTED_TYPE = "urn:ietf:params:acme:error:rejectedIdentifier"
+
+    @pytest.fixture
+    def order(self):
+        models_mock = MagicMock()
+        with patch.dict(
+            "sys.modules", {"acme2certifier.acme_srv.db_handler": models_mock}
+        ):
+            logging.basicConfig(level=logging.CRITICAL)
+            logger = logging.getLogger("test_hardening_finalize")
+            from acme2certifier.acme_srv.order import Order
+
+            order_obj = Order(debug=True, server_name="http://srv", logger=logger)
+            order_obj.repository = MagicMock()
+            order_obj.repository.account_lookup.return_value = {"eab_kid": "kid1"}
+            yield order_obj
+
+    @staticmethod
+    def _stored_order(order, *pairs: tuple[str, str]) -> None:
+        order.repository.order_lookup.return_value = {
+            "name": "order1",
+            "account__name": "acct1",
+            "identifiers": _identifiers_json(*pairs),
+        }
+
+    @staticmethod
+    def _eab_profile(order, section: str, profile: dict) -> None:
+        eab_handler = MagicMock()
+        eab_handler.__enter__.return_value.key_file_load.return_value = {
+            "kid1": {section: profile}
+        }
+        order.config.eab_profiling = True
+        order.config.eab_handler = MagicMock(return_value=eab_handler)
+
+    @staticmethod
+    def _process_csr(order) -> tuple:
+        cert_mock = MagicMock()
+        cert_mock.store_csr.return_value = "cert1"
+        cert_mock.enroll_and_store.return_value = (None, None)
+        with (
+            patch("acme2certifier.acme_srv.order.warn_p256_csr_public_key"),
+            patch("acme2certifier.acme_srv.order.Certificate") as cert_class,
+        ):
+            cert_class.return_value.__enter__.return_value = cert_mock
+            result = order._process_csr("order1", "csr", None)
+        return result, cert_mock
+
+    @pytest.mark.parametrize("section", ["order", "cahandler"])
+    @pytest.mark.parametrize(
+        "identifier, profile, detail",
+        [
+            (
+                ("dns", "www.sold.example"),
+                {"allowed_domainlist": ["*.team.example"]},
+                "FQDN/SAN www.sold.example not allowed by configuration",
+            ),
+            (
+                ("ip", "10.0.0.1"),
+                {"allowed_iplist": ["192.168.0.0/24"]},
+                "IP address 10.0.0.1 not allowed by configuration",
+            ),
+        ],
+    )
+    def test_001_identifier_removed_from_eab_profile_rejected(
+        self, order, section: str, identifier: tuple, profile: dict, detail: str
+    ) -> None:
+        self._stored_order(order, identifier)
+        self._eab_profile(order, section, profile)
+
+        result, cert_mock = self._process_csr(order)
+
+        assert result == (401, self.REJECTED_TYPE, detail)
+        cert_mock.store_csr.assert_not_called()
+        cert_mock.enroll_and_store.assert_not_called()
+        order.repository.order_update.assert_called_once_with(
+            {"name": "order1", "status": "invalid"}
+        )
+
+    def test_002_identifier_removed_from_order_config_rejected(self, order) -> None:
+        self._stored_order(order, ("dns", "www.team.example"), ("dns", "sold.example"))
+        order.config.allowed_domainlist = ["*.team.example"]
+
+        result, cert_mock = self._process_csr(order)
+
+        assert result == (
+            401,
+            self.REJECTED_TYPE,
+            "FQDN/SAN sold.example not allowed by configuration",
+        )
+        cert_mock.enroll_and_store.assert_not_called()
+        order.repository.order_update.assert_called_once_with(
+            {"name": "order1", "status": "invalid"}
+        )
+
+    def test_003_identifier_in_eab_profile_still_enrolled(self, order) -> None:
+        self._stored_order(order, ("dns", "www.team.example"), ("ip", "192.168.0.7"))
+        self._eab_profile(
+            order,
+            "order",
+            {
+                "allowed_domainlist": ["*.team.example"],
+                "allowed_iplist": ["192.168.0.0/24"],
+            },
+        )
+
+        result, cert_mock = self._process_csr(order)
+
+        assert result == (200, "cert1", None)
+        cert_mock.enroll_and_store.assert_called_once()
+        order.repository.order_update.assert_not_called()
