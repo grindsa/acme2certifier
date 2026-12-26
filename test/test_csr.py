@@ -1062,9 +1062,7 @@ class TestCsr:
         mock_san_get.return_value = ["IP:::1"]
         assert "::1" == csr_cn_lookup(logger, "csr")
 
-    def test_060_csr_tnauthlist_extension_get(
-        self, logger: logging.Logger
-    ) -> None:
+    def test_060_csr_tnauthlist_extension_get(self, logger: logging.Logger) -> None:
         """csr_tnauthlist_extension_get returns only OID 1.3.6.1.5.5.7.1.26."""
         csr = "MIICuzCCAaMCAQAwHjEcMBoGA1UEAwwTY2VydC5zdGlyLmJhci5sb2NhbDCCASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoCggEBALsLm4zgkl2lEx2EHy1ENfh3cYB79Xb5sD3ehkY+1pXphIWoM9KYVqHKOurModjsh75YjRBSilRfTFSk6kCUahTJyeCbM6Vzl75CcZy7poUxiK+u80JMU/xymUsrqY4GZlh2/XtFMxXHUSf3bhKZAIjBNugsvR/sHtEvJ6RJiuYqHMWUzZ/Vby5L0ywNl+LPSY7AVTUAZ0lKrnUCP4dHnbjwjf+nPi7vT6G0yrEg0qPOYXtJOXdf7vvjLi8J+ap758NtG2qapLdbToIPr0uOEvMO6zs8z1bIyjOHU3kzlpKHzDsPYy8txxKC/3Rae7sKB9gWm8WUxFBmuA7gaFDGQAECAwEAAaBYMFYGCSqGSIb3DQEJDjFJMEcwCwYDVR0PBAQDAgXgMB4GA1UdEQQXMBWCE2NlcnQuc3Rpci5iYXIubG9jYWwwGAYIKwYBBQUHARoEDDAKoAgWBjEyMzQ1NjANBgkqhkiG9w0BAQsFAAOCAQEAjyhJfgb/zJBMYp6ylRtEXgtBpsX9ePUL/iLgIDMcGtwaFm3pkQOSBr4xiTxftnqN77SlC8UEu7PDR73JX6iqLNJWucPlhAXVrr367ygO8GGLrtGddClZmo0lhRBRErgpagWB/jFkbL8afPGJwgQQXF0KWFMcajAPiIl1l6M0w11KqJ23Pwrmi7VJHzIgh4ys0D2UrX7KuV4PIOOmG0s7jTfBSB+yUH2zwVzOAzbr3wrD1WubD7hRaHDUi4bn4DRbquQOzbqfTI6QhetUcNpq4DwhBRcnZwUMJUIcxLAsFnDgGSW+dmJe6JH8MsS+8ZmOLllyQxWzYEVquQQvxFVTZA"
         assert "MAqgCBYGMTIzNDU2" == csr_tnauthlist_extension_get(logger, csr)
@@ -1087,7 +1085,9 @@ class TestCsr:
             csr_obj = (
                 x509.CertificateSigningRequestBuilder()
                 .subject_name(
-                    x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "ok.example")])
+                    x509.Name(
+                        [x509.NameAttribute(x509.NameOID.COMMON_NAME, "ok.example")]
+                    )
                 )
                 .add_extension(
                     x509.SubjectAlternativeName([x509.DNSName("ok.example")]),

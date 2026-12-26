@@ -1934,7 +1934,9 @@ class TestACMEHandler(unittest.TestCase):
     @patch("acme2certifier.share.acme2certifier_wsgi.create_header")
     @patch("acme2certifier.share.acme2certifier_wsgi.get_url")
     @patch("acme2certifier.acme_srv.trigger.Trigger.parse")
-    def test_098_trigger_content_type(self, mock_post, mock_url, mock_header, mock_body):
+    def test_098_trigger_content_type(
+        self, mock_post, mock_url, mock_header, mock_body
+    ):
         """trigger POST carries no JWS, so application/json is still accepted"""
         import acme2certifier.share.acme2certifier_wsgi as wsgi_mod
 

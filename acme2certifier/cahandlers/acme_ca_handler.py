@@ -798,9 +798,7 @@ class CAhandler(object):
                 err,
             )
 
-    def _keyfile_write(
-        self, path: str, content: str, overwrite: bool = True
-    ) -> bool:
+    def _keyfile_write(self, path: str, content: str, overwrite: bool = True) -> bool:
         """Write *content* to *path* with mode 0600 (create or replace).
 
         The data goes to a temporary file next to the target which is then put in

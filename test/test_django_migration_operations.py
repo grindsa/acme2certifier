@@ -126,9 +126,7 @@ def test_002_column_exists(order_state: ProjectState) -> None:
         order_state,
     )
     assert ["id", "name", "cahandler"] == _columns()
-    assert [("order1", "internal")] == _execute(
-        f"SELECT name, cahandler FROM {TABLE}"
-    )
+    assert [("order1", "internal")] == _execute(f"SELECT name, cahandler FROM {TABLE}")
     assert "cahandler" in state.models[APP_LABEL, "order"].fields
 
 
@@ -156,9 +154,7 @@ def test_003_column_exists_table_rebuild(order_state: ProjectState) -> None:
         ),
         state,
     )
-    assert [("order1", "internal")] == _execute(
-        f"SELECT name, cahandler FROM {TABLE}"
-    )
+    assert [("order1", "internal")] == _execute(f"SELECT name, cahandler FROM {TABLE}")
 
 
 def test_004_package_migrations() -> None:

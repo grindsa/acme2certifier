@@ -4829,7 +4829,10 @@ class TestCertificate(unittest.TestCase):
             with self.assertLogs("test_a2c", level="WARNING") as lcm:
                 self.assertTrue(self.cert._csr_ca_extensions_requested("csr"))
         self.assertTrue(
-            any("Error while reading CSR CA extensions: fail" in line for line in lcm.output)
+            any(
+                "Error while reading CSR CA extensions: fail" in line
+                for line in lcm.output
+            )
         )
 
     def test_295_process_certificate_enrollment_request_refused_invalidates_order(
@@ -4905,9 +4908,7 @@ class TestCertificate(unittest.TestCase):
             )
         self.assertEqual(result, (None, "pre_hook_error", "hook failed"))
         mock_enr.assert_not_called()
-        mock_update.assert_called_once_with(
-            {"name": "order_name", "status": "invalid"}
-        )
+        mock_update.assert_called_once_with({"name": "order_name", "status": "invalid"})
 
     def test_299_enrollment_binds_certificate_name(self):
         """The certificate name is bound for CSR lookups during enrollment only."""
@@ -5249,9 +5250,7 @@ class TestCertificate(unittest.TestCase):
         self.cert.config.ca_error_details_forward = False
         self.assertEqual(
             (self.cert.err_msg_dic["serverinternal"], REVOCATION_FAILED_DETAIL),
-            self.cert._resolve_client_revocation_error(
-                "cert", "ca type", "ca detail"
-            ),
+            self.cert._resolve_client_revocation_error("cert", "ca type", "ca detail"),
         )
 
     def test_316_backfill_order_cahandler_unregistered_handler(self):

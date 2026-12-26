@@ -192,11 +192,7 @@ class CAhandler(object):
 
     def _passphrase_hide(self, option: str, value: str) -> str:
         """move a plain passphrase off the command line into the child environment"""
-        if (
-            not value
-            or value == "stdin"
-            or value.startswith(("env:", "file:", "fd:"))
-        ):
+        if not value or value == "stdin" or value.startswith(("env:", "file:", "fd:")):
             # already a reference to a source openssl reads itself - nothing to hide
             return value
 

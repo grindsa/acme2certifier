@@ -555,9 +555,7 @@ class Certificate(object):
             name_identifiers = self._name_identifiers(identifiers)
             if name_identifiers:
                 identifier_status.extend(
-                    self._validate_authorization_sans(
-                        name_identifiers, certificate
-                    )
+                    self._validate_authorization_sans(name_identifiers, certificate)
                 )
         else:
             identifier_status = self._validate_authorization_sans(
@@ -896,9 +894,7 @@ class Certificate(object):
         try:
             with self.eab_handler_class(self.logger) as eab_handler:
                 if hasattr(eab_handler, "eab_profile_get"):
-                    return (
-                        eab_handler.eab_profile_get(csr, revocation=revocation) or {}
-                    )
+                    return eab_handler.eab_profile_get(csr, revocation=revocation) or {}
         except EabProfileLookupError:
             raise
         except Exception as err:
@@ -1712,13 +1708,9 @@ class Certificate(object):
         detail: Optional[str],
     ) -> Tuple[Optional[str], Optional[str]]:
         """Return ACME type and client-visible detail for a failed CA revocation."""
-        lookup_value = (
-            b64_url_recode(self.logger, certificate) if certificate else None
-        )
+        lookup_value = b64_url_recode(self.logger, certificate) if certificate else None
         try:
-            eab_profile = self._eab_cahandler_profile(
-                lookup_value, revocation=True
-            )
+            eab_profile = self._eab_cahandler_profile(lookup_value, revocation=True)
         except EabProfileLookupError:
             eab_profile = {}
         if eab_profile_as_bool(
@@ -2047,9 +2039,7 @@ class Certificate(object):
         )
         return [False]
 
-    def _csr_names_in_order(
-        self, identifiers: List[Dict[str, str]], csr: str
-    ) -> bool:
+    def _csr_names_in_order(self, identifiers: List[Dict[str, str]], csr: str) -> bool:
         """Legacy mode: no CSR name (SAN, subject CN) outside the order identifiers."""
         self.logger.debug("Certificate._csr_names_in_order()")
         bound_names = csr_bound_names_get(

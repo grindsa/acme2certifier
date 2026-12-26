@@ -62,7 +62,9 @@ def _logger_challenges_modify(data_dic: Dict[str, str]) -> Dict[str, str]:
         for challenge in data_dic["data"]["challenges"]:
             if "token" in challenge:
                 challenge.update(
-                    (k, f"{_LOG_MODIFIED} ") for k, v in challenge.items() if k == "token"
+                    (k, f"{_LOG_MODIFIED} ")
+                    for k, v in challenge.items()
+                    if k == "token"
                 )
     return data_dic
 

@@ -3134,9 +3134,7 @@ def test_273_http01_deadline_response_caps_wire_bytes() -> None:
             thread.join(5)
 
         left, thread = _serve(
-            b"HTTP/1.1 200 OK\r\nX: "
-            + b"a" * (HTTP01_MAX_WIRE_BYTES + 1)
-            + b"\r\n\r\n"
+            b"HTTP/1.1 200 OK\r\nX: " + b"a" * (HTTP01_MAX_WIRE_BYTES + 1) + b"\r\n\r\n"
         )
         try:
             resp = response_cls(left, method="GET")
@@ -3151,7 +3149,9 @@ def test_273_http01_deadline_response_caps_wire_bytes() -> None:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", DeprecationWarning)
             old_pool = adapter.get_connection("http://192.0.2.1/tok", {})
-        assert old_pool.ConnectionCls.response_class is not HTTPConnection.response_class
+        assert (
+            old_pool.ConnectionCls.response_class is not HTTPConnection.response_class
+        )
         assert hasattr(old_pool.ConnectionCls, "http01_deadline")
 
     with _Http01Session() as session:
@@ -3162,7 +3162,6 @@ def test_273_http01_deadline_response_caps_wire_bytes() -> None:
             request, False
         )
         assert pool.ConnectionCls.response_class is HTTPConnection.response_class
-
 
 
 def _http01_serve_once(reply: bytes) -> Any:

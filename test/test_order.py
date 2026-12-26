@@ -569,11 +569,12 @@ class TestOrderClass(unittest.TestCase):
         # test _update_validity_list sets order to ready
         authz_list = [{"name": "auth1", "status__name": "valid"}]
         order_dic = {"status": "pending", "authorizations": []}
-        with patch.object(
-            self.order.repository, "order_update"
-        ) as mock_update, patch.object(
-            self.order.repository, "order_update_if_status"
-        ) as mock_update_if_status:
+        with (
+            patch.object(self.order.repository, "order_update") as mock_update,
+            patch.object(
+                self.order.repository, "order_update_if_status"
+            ) as mock_update_if_status,
+        ):
             self.order._update_validity_list(authz_list, order_dic, "_")
             mock_update_if_status.assert_called_once_with("_", "ready", "pending")
             mock_update.assert_not_called()
@@ -582,11 +583,12 @@ class TestOrderClass(unittest.TestCase):
         # test _update_validity_list does not set order to ready
         authz_list = [{"name": "auth1", "status__name": "pending"}]
         order_dic = {"status": "pending", "authorizations": []}
-        with patch.object(
-            self.order.repository, "order_update"
-        ) as mock_update, patch.object(
-            self.order.repository, "order_update_if_status"
-        ) as mock_update_if_status:
+        with (
+            patch.object(self.order.repository, "order_update") as mock_update,
+            patch.object(
+                self.order.repository, "order_update_if_status"
+            ) as mock_update_if_status,
+        ):
             self.order._update_validity_list(authz_list, order_dic, "_")
             mock_update.assert_not_called()
             mock_update_if_status.assert_not_called()
@@ -4652,14 +4654,10 @@ class TestOrderClass(unittest.TestCase):
     def test_266_config_multi_handler_from_dict(self):
         """Dict config without getboolean still reads CAhandler.multi_handler."""
         self.assertTrue(
-            self.order._config_multi_handler(
-                {"CAhandler": {"multi_handler": "true"}}
-            )
+            self.order._config_multi_handler({"CAhandler": {"multi_handler": "true"}})
         )
         self.assertFalse(
-            self.order._config_multi_handler(
-                {"CAhandler": {"multi_handler": False}}
-            )
+            self.order._config_multi_handler({"CAhandler": {"multi_handler": False}})
         )
         self.assertTrue(
             self.order._config_multi_handler({"CAhandler": {"multi_handler": True}})
@@ -5197,9 +5195,7 @@ class TestOrderClass(unittest.TestCase):
         from acme2certifier.dbhandlers.wsgi_handler import DBstore
 
         with tempfile.TemporaryDirectory() as tmp_dir:
-            dbstore = DBstore(
-                False, self.logger, os.path.join(tmp_dir, "acme_test.db")
-            )
+            dbstore = DBstore(False, self.logger, os.path.join(tmp_dir, "acme_test.db"))
             dbstore.account_add(
                 {
                     "alg": "alg1",
@@ -5255,9 +5251,7 @@ class TestOrderClass(unittest.TestCase):
         from acme2certifier.dbhandlers.wsgi_handler import DBstore
 
         with tempfile.TemporaryDirectory() as tmp_dir:
-            dbstore = DBstore(
-                False, self.logger, os.path.join(tmp_dir, "acme_test.db")
-            )
+            dbstore = DBstore(False, self.logger, os.path.join(tmp_dir, "acme_test.db"))
             dbstore.account_add(
                 {
                     "alg": "alg1",

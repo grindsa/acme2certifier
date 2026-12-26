@@ -2188,7 +2188,9 @@ class TestACMEHandler(unittest.TestCase):
         self.assertTrue(mock_now.called)
         self.assertTrue(mock_flock.called)
         self.assertTrue(mock_save.called)
-        mock_issued.assert_called_with(self.logger, "cert", mock_ca_load.return_value[1])
+        mock_issued.assert_called_with(
+            self.logger, "cert", mock_ca_load.return_value[1]
+        )
 
     @patch("acme2certifier.cahandlers.openssl_ca_handler.CAhandler._crl_save")
     @patch("acme2certifier.cahandlers.openssl_ca_handler.fcntl.flock")
@@ -2983,7 +2985,6 @@ class TestACMEHandler(unittest.TestCase):
                 )
                 .sign(signing_key, hashes.SHA256())
             )
-
 
         root_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "root-ca")])
         sub_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "sub-ca")])

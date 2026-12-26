@@ -969,9 +969,7 @@ class CAhandler(object):
 
                     error, cert_bundle, cert_raw, cert_id = self._enroll(csr, ca_id)
                 else:
-                    error = (
-                        f'ID lookup for container"{self.container_info_dic["name"]}" failed.'
-                    )
+                    error = f'ID lookup for container"{self.container_info_dic["name"]}" failed.'
             else:
                 error = f'ID lookup for container"{self.container_info_dic["name"]}" failed.'
         else:

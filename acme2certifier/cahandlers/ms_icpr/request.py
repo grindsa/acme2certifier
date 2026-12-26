@@ -89,9 +89,7 @@ class DCERPCSessionError(rpcrt.DCERPCException):
 class ByteArray(NDRUniConformantArray):
     """conformant byte array"""
 
-    def pack(
-        self, field_name: str, field_type_or_class: Any, so_far: int = 0
-    ) -> bytes:
+    def pack(self, field_name: str, field_type_or_class: Any, so_far: int = 0) -> bytes:
         """pack a bytes value as a whole
 
         NDRArray.pack() builds its result by appending every item to an
@@ -102,9 +100,7 @@ class ByteArray(NDRUniConformantArray):
         if isinstance(data, (bytes, bytearray)):
             self.setArraySize(len(data))
             return bytes(data)
-        return NDRUniConformantArray.pack(
-            self, field_name, field_type_or_class, so_far
-        )
+        return NDRUniConformantArray.pack(self, field_name, field_type_or_class, so_far)
 
 
 class PBYTE(NDRPOINTER):

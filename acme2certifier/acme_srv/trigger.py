@@ -327,9 +327,7 @@ class Trigger(object):
             enrollment_certificate_reset(token, self.logger)
         return {}
 
-    def _eab_processing_csr(
-        self, cert_pem: str
-    ) -> Tuple[Optional[str], Optional[str]]:
+    def _eab_processing_csr(self, cert_pem: str) -> Tuple[Optional[str], Optional[str]]:
         """CSR and certificate name of the unique processing order for *cert_pem*."""
         if not (self.eab_profiling and self.eab_handler_class):
             return None, None

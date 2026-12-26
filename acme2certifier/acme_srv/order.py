@@ -670,9 +670,7 @@ class Order(object):
         try:
             getboolean = getattr(config_dic, "getboolean", None)
             if callable(getboolean):
-                return bool(
-                    getboolean("CAhandler", "multi_handler", fallback=False)
-                )
+                return bool(getboolean("CAhandler", "multi_handler", fallback=False))
             value = config_dic["CAhandler"].get("multi_handler", False)
         except Exception:
             return False

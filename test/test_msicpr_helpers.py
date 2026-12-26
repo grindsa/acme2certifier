@@ -1150,9 +1150,7 @@ class TestMsWcceRequest(unittest.TestCase):
         response["pdwDisposition"] = 3
         response["pctbCert"] = _certtransblob(b"")
         response["pctbEncodedCert"] = _certtransblob(b"DER-CERT")
-        response["pctbDispositionMessage"] = _certtransblob(
-            "Issued".encode("utf-16le")
-        )
+        response["pctbDispositionMessage"] = _certtransblob("Issued".encode("utf-16le"))
         data = response.getData()
 
         parsed = CertServerRequestResponse(data)

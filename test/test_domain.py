@@ -370,9 +370,8 @@ class TestDomainUtils:
         allowed_domainlist = ["*.foo.bar"]
         mock_san.return_value = ["DNS:host.foo.bar", "IP:2001:db8::1"]
         mock_cn.return_value = "host.foo.bar"
-        assert (
-            "SAN list parsing failed ['IP:2001:db8::1']"
-            == allowed_domainlist_check(logger, "csr", allowed_domainlist)
+        assert "SAN list parsing failed ['IP:2001:db8::1']" == allowed_domainlist_check(
+            logger, "csr", allowed_domainlist
         )
 
     @patch("acme2certifier.acme_srv.helpers.domain_utils.csr_cn_get")
@@ -399,7 +398,9 @@ class TestDomainUtils:
         mock_cn.return_value = "www.attacker.example"
         assert (
             "Either CN or SANs are not allowed by configuration"
-            == allowed_domainlist_check(logger, "csr", allowed_domainlist, dns_only=True)
+            == allowed_domainlist_check(
+                logger, "csr", allowed_domainlist, dns_only=True
+            )
         )
 
     @patch("acme2certifier.acme_srv.helpers.domain_utils.csr_cn_get")

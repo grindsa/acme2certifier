@@ -339,8 +339,7 @@ class AccountRepository:
         """Store a new account key; False if jwk_old is no longer stored."""
         try:
             return (
-                self.dbstore.account_update_if_jwk(account_name, jwk, jwk_old, alg)
-                > 0
+                self.dbstore.account_update_if_jwk(account_name, jwk, jwk_old, alg) > 0
             )
         except Exception as err:
             self.logger.critical("%s while updating account key: %s", DB_ERROR_MSG, err)

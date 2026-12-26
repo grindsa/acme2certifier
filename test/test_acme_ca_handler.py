@@ -2278,7 +2278,9 @@ class TestACMEHandler(unittest.TestCase):
         with self.assertRaises(Exception) as err:
             self.cahandler._order_new(acmeclient, "csr_pem")
         self.assertEqual("mock_new", str(err.exception))
-        acmeclient.new_order.assert_called_once_with(csr_pem="csr_pem", profile="profile")
+        acmeclient.new_order.assert_called_once_with(
+            csr_pem="csr_pem", profile="profile"
+        )
 
     @patch("acme2certifier.cahandlers.acme_ca_handler.b64_url_decode")
     @patch("OpenSSL.crypto.load_certificate")

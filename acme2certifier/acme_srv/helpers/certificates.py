@@ -409,9 +409,7 @@ def cert_tnauthlist_extension_get(
         logger.debug("Helper.cert_tnauthlist_extension_get() ended with: None")
         return None
 
-    value = convert_byte_to_string(
-        base64.b64encode(extension.value.public_bytes())
-    )
+    value = convert_byte_to_string(base64.b64encode(extension.value.public_bytes()))
     logger.debug("Helper.cert_tnauthlist_extension_get() ended with: %s", value)
     return value
 
@@ -697,9 +695,7 @@ def _cert_der_bytes(logger: logging.Logger, certificate: str) -> Optional[bytes]
             return None
 
 
-def cert_raw_equal(
-    logger: logging.Logger, submitted: str, held: Optional[str]
-) -> bool:
+def cert_raw_equal(logger: logging.Logger, submitted: str, held: Optional[str]) -> bool:
     """Return True when *submitted* and *held* are the same certificate."""
     logger.debug("Helper.cert_raw_equal()")
     submitted_der = _cert_der_bytes(logger, submitted)

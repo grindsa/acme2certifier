@@ -567,9 +567,7 @@ class TestCAhandler(unittest.TestCase):
                                             error,
                                             cert_bundle,
                                             cert_raw,
-                                        ) = self.cahandler._certrequest_approve(
-                                            "reqid"
-                                        )
+                                        ) = self.cahandler._certrequest_approve("reqid")
                                         self.assertIn("raw certificate data", error)
                                         self.assertEqual(cert_bundle, "pemchain")
                                         self.assertIsNone(cert_raw)
@@ -627,9 +625,7 @@ class TestCAhandler(unittest.TestCase):
                                             error,
                                             cert_bundle,
                                             cert_raw,
-                                        ) = self.cahandler._certrequest_approve(
-                                            "reqid"
-                                        )
+                                        ) = self.cahandler._certrequest_approve("reqid")
                                         self.assertIn("certificate chain data", error)
                                         self.assertIsNone(cert_bundle)
                                         self.assertEqual(cert_raw, "rawcert")
@@ -1411,9 +1407,7 @@ class TestCAhandler(unittest.TestCase):
                 return_value="serial",
             ),
             patch.object(self.cahandler, "_held_cert_matches", return_value=True),
-            patch.object(
-                self.cahandler, "_revoke", return_value=(200, "ok", "")
-            ),
+            patch.object(self.cahandler, "_revoke", return_value=(200, "ok", "")),
         ):
             code, msg, detail = self.cahandler.revoke("certdata")
         self.assertEqual((200, "ok", ""), (code, msg, detail))

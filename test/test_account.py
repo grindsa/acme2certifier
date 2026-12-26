@@ -709,9 +709,7 @@ class TestExternalAccountBinding(unittest.TestCase):
     def test_038_verify_unknown_kid_runs_dummy_verification(self):
         """unknown kid: the dummy verification runs and its outcome is discarded"""
         payload = {
-            "externalaccountbinding": self._eab_binding(
-                self.eab.DUMMY_MAC_KEY, "HS512"
-            )
+            "externalaccountbinding": self._eab_binding(self.eab.DUMMY_MAC_KEY, "HS512")
         }
         self.eabhandler.return_value.__enter__.return_value.mac_key_get.return_value = (
             None
@@ -2477,9 +2475,7 @@ class TestAccount(unittest.TestCase):
             "oldkey": {"kty": "EC", "crv": "P-256", "x": "aa", "y": "bb"},
         }
         self.account.repository.lookup_account.return_value = {
-            "jwk": json.dumps(
-                {"kty": "EC", "crv": "P-256", "x": "cc", "y": "dd"}
-            ),
+            "jwk": json.dumps({"kty": "EC", "crv": "P-256", "x": "cc", "y": "dd"}),
             "alg": "ES256",
         }
         with patch.object(self.account, "_lookup_account_by_field", return_value=None):
@@ -2509,9 +2505,7 @@ class TestAccount(unittest.TestCase):
 
     def test_127__old_key_compare_accepts_ecdsa_alg(self):
         """ECDSA in oldKey matches a stored ES* alg"""
-        stored_jwk = json.dumps(
-            {"kty": "EC", "crv": "P-256", "x": "aa", "y": "bb"}
-        )
+        stored_jwk = json.dumps({"kty": "EC", "crv": "P-256", "x": "aa", "y": "bb"})
         self.account.repository.lookup_account.return_value = {
             "jwk": stored_jwk,
             "alg": "ES256",

@@ -462,9 +462,7 @@ def csr_tnauthlist_extension_get(logger: logging.Logger, csr: str) -> Optional[s
         logger.debug("Helper.csr_tnauthlist_extension_get() ended with: None")
         return None
 
-    value = convert_byte_to_string(
-        base64.b64encode(extension.value.public_bytes())
-    )
+    value = convert_byte_to_string(base64.b64encode(extension.value.public_bytes()))
     logger.debug("Helper.csr_tnauthlist_extension_get() ended with: %s", value)
     return value
 

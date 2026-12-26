@@ -765,9 +765,7 @@ class CAhandler(KerberosAuthMixin):
 
         gssapi_creds, gssapi_creds_error = self._kerberos_gssapi_creds_from_cache()
         if gssapi_creds_error:
-            self.logger.error(
-                "Kerberos credential load failed: %s", gssapi_creds_error
-            )
+            self.logger.error("Kerberos credential load failed: %s", gssapi_creds_error)
             self._kerberos_cleanup_temporary_ccache()
             return (gssapi_creds_error, None, None, None)
 

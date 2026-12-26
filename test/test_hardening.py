@@ -1540,9 +1540,7 @@ class TestCsrBinding:
             {"attributes": [("1.3.6.1.4.1.311.2.1.14", b"foo")]},
         ],
     )
-    def test_058_unbound_content_rejected(
-        self, certificate, strict, content
-    ) -> None:
+    def test_058_unbound_content_rejected(self, certificate, strict, content) -> None:
         """A CSR with extensions or attributes outside binding fails finalize."""
         certificate.config.csr_binding_strict = strict
         certificate.config.tnauthlist_support = True
@@ -1647,9 +1645,7 @@ class TestCsrBinding:
                 "_get_certificate_info",
                 return_value={"order": "order1"},
             ),
-            patch.object(
-                certificate, "_csr_extensions_unreadable", return_value=False
-            ),
+            patch.object(certificate, "_csr_extensions_unreadable", return_value=False),
         ):
             certificate.repository.order_lookup.return_value = {
                 "identifiers": identifiers,
@@ -1814,9 +1810,7 @@ class TestCsrBinding:
             certificate.repository.order_lookup.return_value = {
                 "identifiers": identifiers,
             }
-            assert (
-                certificate._validate_csr_against_order("cert1", csr_named) is False
-            )
+            assert certificate._validate_csr_against_order("cert1", csr_named) is False
             assert (
                 certificate._validate_csr_against_order("cert1", csr_nameless) is True
             )
@@ -2869,6 +2863,7 @@ class TestNamedCahandlerAllowedDomainlist:
             "sys.modules", {"acme2certifier.acme_srv.db_handler": models_mock}
         ):
             cert = Certificate(debug=True, srv_name="http://srv", logger=logger)
+
         def _passthrough_rewrite(
             error, certificate, certificate_raw, handler_factory=None, csr=None
         ):

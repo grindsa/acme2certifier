@@ -4167,7 +4167,9 @@ class TestChallenge(unittest.TestCase):
                 "dns", "example.com", False
             ),
         )
-        self.assertTrue(self.challenge.validator_registry.is_supported("dns-persist-01"))
+        self.assertTrue(
+            self.challenge.validator_registry.is_supported("dns-persist-01")
+        )
 
         settings = self.challenge._get_challenge_profile_settings(
             {"test_kid": {"challenge": {"dns_persist_01_support": "False"}}},

@@ -1445,9 +1445,7 @@ def test_477_eab_profile_revocation_check_list_value_cert_raw(
     eab_handler.eab_profile_get.return_value = {"profile": ["v1", "v2"]}
     cahandler.eab_profile_list_check = MagicMock(return_value=None)
     eab_profile_revocation_check(logger, cahandler, "dummy_cert")
-    eab_handler.eab_profile_get.assert_called_once_with(
-        "dummy/cert==", revocation=True
-    )
+    eab_handler.eab_profile_get.assert_called_once_with("dummy/cert==", revocation=True)
     cahandler.eab_profile_list_check.assert_called_once_with(
         eab_handler, "dummy/cert==", "profile", ["v1", "v2"], field_name="cert_raw"
     )

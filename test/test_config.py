@@ -2023,7 +2023,9 @@ def test_243_client_parameter_validate_redacts_credential(
         )
     joined = "\n".join(lcm.output)
     assert "s3cret-value" not in joined
-    assert "client_parameter_validate(api_password) ended with <redacted>/None" in joined
+    assert (
+        "client_parameter_validate(api_password) ended with <redacted>/None" in joined
+    )
     assert "client_parameter_validate(parameter) ended with value0/None" in joined
 
 

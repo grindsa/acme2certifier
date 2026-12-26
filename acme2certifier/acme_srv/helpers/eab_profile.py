@@ -129,9 +129,7 @@ def eab_profile_kid_entry_require(
     deleted) is something else and raises instead of returning ``{}``.
     """
     if eab_kid and (not isinstance(profiles_dic, dict) or eab_kid not in profiles_dic):
-        raise EabProfileLookupError(
-            f"EAB profile store has no entry for kid {eab_kid}"
-        )
+        raise EabProfileLookupError(f"EAB profile store has no entry for kid {eab_kid}")
     return eab_profile_kid_entry_get(profiles_dic, eab_kid)
 
 

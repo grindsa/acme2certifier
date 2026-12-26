@@ -1723,9 +1723,7 @@ class TestHaricaCAhandler(unittest.TestCase):
         "acme2certifier.cahandlers.harica_ca_handler.CAhandler._config_check",
         return_value=None,
     )
-    @patch(
-        "acme2certifier.cahandlers.harica_ca_handler.eab_profile_revocation_check"
-    )
+    @patch("acme2certifier.cahandlers.harica_ca_handler.eab_profile_revocation_check")
     @patch(
         "acme2certifier.cahandlers.harica_ca_handler.cert_serial_get",
         return_value="01AB",

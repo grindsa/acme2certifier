@@ -349,9 +349,7 @@ def _eab_profile_scalar_apply(
         setattr(cahandler, key, value)
 
 
-def _eab_profile_unsupported_warn(
-    logger: logging.Logger, key: str, value: Any
-) -> None:
+def _eab_profile_unsupported_warn(logger: logging.Logger, key: str, value: Any) -> None:
     """Warn about a profile entry of a type that no handler attribute can take."""
     logger.warning(
         "EAB profile: ignoring %s value of attribute: key: %s",

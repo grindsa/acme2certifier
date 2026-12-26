@@ -1089,9 +1089,7 @@ class TestACMEHandler(unittest.TestCase):
         self.assertEqual(("code", None, "content"), self.cahandler.revoke("cert"))
         self.assertFalse(mock_cfgchk.called)
 
-    @patch(
-        "acme2certifier.cahandlers.digicert_ca_handler.eab_profile_revocation_check"
-    )
+    @patch("acme2certifier.cahandlers.digicert_ca_handler.eab_profile_revocation_check")
     @patch("acme2certifier.cahandlers.digicert_ca_handler.CAhandler._api_put")
     @patch("acme2certifier.cahandlers.digicert_ca_handler.CAhandler._api_get")
     @patch(

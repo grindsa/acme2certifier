@@ -3643,11 +3643,12 @@ class TestAuthorization(unittest.TestCase):
         self.authorization.config.dns_persist_jit_validation = True
         self.authorization.config.prevalidated_domainlist = ["intranet.example.com"]
 
-        with patch.object(
-            self.authorization, "_run_jit_dns_validation"
-        ) as mock_jit, patch.object(
-            self.authorization, "_apply_eab_and_prevalidation_whitelist"
-        ) as mock_prevalidate:
+        with (
+            patch.object(self.authorization, "_run_jit_dns_validation") as mock_jit,
+            patch.object(
+                self.authorization, "_apply_eab_and_prevalidation_whitelist"
+            ) as mock_prevalidate,
+        ):
             result = self.authorization.get_authorization_details(
                 "http://example.com/authz/test_authz", read_only=True
             )

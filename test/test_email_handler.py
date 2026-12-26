@@ -374,7 +374,10 @@ class TestEmailHandler(unittest.TestCase):
 
         def fetch_side_effect(email_id, message_parts):
             if message_parts == "(RFC822.SIZE)":
-                return ("OK", [b"%s (RFC822.SIZE %d)" % (email_id, len(mock_email_data))])
+                return (
+                    "OK",
+                    [b"%s (RFC822.SIZE %d)" % (email_id, len(mock_email_data))],
+                )
             return ("OK", [(None, mock_email_data)])
 
         mock_mail.fetch.side_effect = fetch_side_effect
@@ -1247,6 +1250,7 @@ class TestEmailHandler(unittest.TestCase):
             b"1": b"Subject: caf\xe9\r\nFrom: outsider@example.com\r\n\r\nhello\r\n",
             b"2": b"Subject: ACME: token\r\nFrom: sender@example.com\r\n\r\nreply\r\n",
         }
+
         def fetch(email_id, message_parts):
             payload = raw[email_id]
             if message_parts == "(RFC822.SIZE)":

@@ -362,8 +362,7 @@ def test_343_enrollment_config_log_url_userinfo(
         "INFO:test_a2c:Enrollment configuration: ["
         "\"proxy: {'http': 'http://***@proxy.local:3128', "
         "'https': 'socks5://proxy.local:1080'}\", "
-        "'cfssl_url: http://***@cfssl.corp.test:8888']"
-        in lcm.output
+        "'cfssl_url: http://***@cfssl.corp.test:8888']" in lcm.output
     )
     assert myclass.proxy["http"] == "http://user:proxy_pw@proxy.local:3128"
     assert myclass.cfssl_url == "http://cfssluser:cfssl_pw@cfssl.corp.test:8888"

@@ -4448,9 +4448,7 @@ class TestACMEHandler(unittest.TestCase):
         self.cahandler.template_name = "notexist"
         mock_load.return_value = ({}, {})
         with self.assertLogs("test_a2c", level="INFO") as lcm:
-            self.assertEqual(
-                "template lookup failed", self.cahandler._template_check()
-            )
+            self.assertEqual("template lookup failed", self.cahandler._template_check())
         self.assertIn(
             "ERROR:test_a2c:template lookup failed: template 'notexist' not found or not readable",
             lcm.output,
