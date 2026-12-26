@@ -200,7 +200,7 @@ class ChallengeStateManager:
         source_address: Optional[str] = None,
         validation_error: Optional[str] = None,
     ) -> bool:
-        """CAS transition challenge processing → invalid."""
+        """CAS transition challenge processing → invalid; authz only if pending."""
         self.logger.debug(
             "ChallengeStateManager.transition_to_invalid(%s)", challenge_name
         )
@@ -224,7 +224,15 @@ class ChallengeStateManager:
                 )
             )
 
-        success = self.repository.update_authorization_status(challenge_name, "invalid")
+        # RFC 8555 §7.1.6: only a pending authz is invalidated by a failed challenge
+        success = self.repository.update_authorization_status_if(
+            challenge_name, "invalid", "pending"
+        )
+        if not success:
+            self.logger.warning(
+                "Authorization not pending; keeping its status for challenge=%s",
+                challenge_name,
+            )
 
         self.logger.warning(
             "Challenge state transition: challenge=%s status=invalid success=%s reason=%s",
