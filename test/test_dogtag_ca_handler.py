@@ -2,6 +2,7 @@
 """unittests for dogtag rest handler"""
 
 # pylint: disable= C0415, W0212
+import json
 import unittest
 import sys
 import os
@@ -19,15 +20,9 @@ class TestCAhandler(unittest.TestCase):
 
         logging.basicConfig(level=logging.CRITICAL)
         self.logger = logging.getLogger("test_a2c")
-        from acme2certifier.cahandlers.dogtag_ca_handler import (
-            CAhandler,
-            update_validity_attributes,
-            approve_profile_get,
-        )
+        from acme2certifier.cahandlers.dogtag_ca_handler import CAhandler
 
         self.cahandler = CAhandler(False, self.logger)
-        self.update_validity_attributes = update_validity_attributes
-        self.approve_profile_get = approve_profile_get
 
     def test_001_default(self):
         """default test which always passes"""
@@ -375,67 +370,69 @@ class TestCAhandler(unittest.TestCase):
             self.cahandler._api_version_get()
             self.assertEqual(self.cahandler.api_version, "unknown")
 
-    def test_027_get_approval_nonce_success(self):
+    def test_027_get_approval_data_success(self):
         self.cahandler.REST_AGENT_CERTREQUESTS = "/agent/"
         with patch.object(
             self.cahandler, "_api_get", return_value=(200, {"nonce": "abc123"})
         ) as mock_get:
             with patch.object(self.cahandler.logger, "debug") as mock_log:
-                error, nonce = self.cahandler._get_approval_nonce("reqid")
+                error, review = self.cahandler._get_approval_data("reqid")
                 mock_get.assert_called_with("/agent/reqid")
                 self.assertIsNone(error)
-                self.assertEqual(nonce, "abc123")
+                self.assertEqual(review, {"nonce": "abc123"})
                 # Check that the nonce logging statement was called
                 calls = [c[0][0] for c in mock_log.call_args_list]
                 self.assertTrue(
                     any("Received nonce for approval" in msg for msg in calls)
                 )
 
-    def test_028_get_approval_nonce_status_logging(self):
+    def test_028_get_approval_data_status_logging(self):
         self.cahandler.REST_AGENT_CERTREQUESTS = "/agent/"
         response = {"requestStatus": "pending", "nonce": "abc123"}
         with patch.object(
             self.cahandler, "_api_get", return_value=(200, response)
         ) as mock_get:
             with patch.object(self.cahandler.logger, "debug") as mock_log:
-                error, nonce = self.cahandler._get_approval_nonce("reqid")
+                error, review = self.cahandler._get_approval_data("reqid")
                 mock_get.assert_called_with("/agent/reqid")
+                self.assertIsNone(error)
+                self.assertEqual(review, response)
                 # Check that the status logging statement was called
                 calls = [c[0][0] for c in mock_log.call_args_list]
                 self.assertTrue(any("Certificate request" in msg for msg in calls))
 
-    def test_029_get_approval_nonce_failure(self):
+    def test_029_get_approval_data_failure(self):
         self.cahandler.REST_AGENT_CERTREQUESTS = "/agent/"
         with patch.object(
             self.cahandler, "_api_get", return_value=(404, {"error": "not found"})
         ) as mock_get:
             with patch.object(self.cahandler.logger, "error") as mock_log:
-                error, nonce = self.cahandler._get_approval_nonce("reqid")
+                error, review = self.cahandler._get_approval_data("reqid")
                 mock_get.assert_called_with("/agent/reqid")
                 self.assertEqual(
                     error, "Failed to get nonce for certificate request approval."
                 )
-                self.assertIsNone(nonce)
+                self.assertIsNone(review)
                 mock_log.assert_called()
 
-    def test_030_get_approval_nonce_no_nonce(self):
+    def test_030_get_approval_data_no_nonce(self):
         self.cahandler.REST_AGENT_CERTREQUESTS = "/agent/"
         # 200 but no nonce in response
         with patch.object(
             self.cahandler, "_api_get", return_value=(200, {"foo": "bar"})
         ):
             with patch.object(self.cahandler.logger, "error") as mock_log:
-                error, nonce = self.cahandler._get_approval_nonce("reqid")
+                error, review = self.cahandler._get_approval_data("reqid")
                 self.assertEqual(
                     error, "Failed to get nonce for certificate request approval."
                 )
-                self.assertIsNone(nonce)
+                self.assertIsNone(review)
                 mock_log.assert_called()
 
     def test_031_certrequest_approve_nonce_error(self):
         self.cahandler.REST_AGENT_CERTREQUESTS = "/agent/"
         with patch.object(
-            self.cahandler, "_get_approval_nonce", return_value=("nonce error", None)
+            self.cahandler, "_get_approval_data", return_value=("nonce error", None)
         ) as mock_nonce:
             with patch.object(self.cahandler.logger, "error") as mock_log:
                 error, cert_bundle, cert_raw = self.cahandler._certrequest_approve(
@@ -454,245 +451,227 @@ class TestCAhandler(unittest.TestCase):
     def test_032_certrequest_approve_post_error_uses_approve_error(self):
         self.cahandler.REST_AGENT_CERTREQUESTS = "/agent/"
         with patch.object(
-            self.cahandler, "_get_approval_nonce", return_value=(None, "nonce")
+            self.cahandler,
+            "_get_approval_data",
+            return_value=(None, {"nonce": "nonce"}),
         ):
-            with patch(
-                "acme2certifier.cahandlers.dogtag_ca_handler.approve_profile_get",
-                return_value={"Nonce": "nonce"},
+            with patch.object(
+                self.cahandler,
+                "_api_post",
+                return_value=(400, {"error": "bad request"}),
             ):
                 with patch.object(
                     self.cahandler,
-                    "_api_post",
-                    return_value=(400, {"error": "bad request"}),
-                ):
-                    with patch.object(
-                        self.cahandler,
-                        "_approve_error",
-                        return_value=("approve failed", None, None),
-                    ) as mock_approve_error:
-                        result = self.cahandler._certrequest_approve("reqid")
-                        self.assertEqual(result, ("approve failed", None, None))
-                        mock_approve_error.assert_called_once_with(
-                            "Failed to approve certificate request.",
-                            400,
-                            {"error": "bad request"},
-                        )
+                    "_approve_error",
+                    return_value=("approve failed", None, None),
+                ) as mock_approve_error:
+                    result = self.cahandler._certrequest_approve("reqid")
+                    self.assertEqual(result, ("approve failed", None, None))
+                    mock_approve_error.assert_called_once_with(
+                        "Failed to approve certificate request.",
+                        400,
+                        {"error": "bad request"},
+                    )
 
     def test_033_certrequest_approve_missing_certId(self):
         self.cahandler.REST_AGENT_CERTREQUESTS = "/agent/"
         self.cahandler.REST_CERTREQUESTS = "/certreqs"
         with patch.object(
-            self.cahandler, "_get_approval_nonce", return_value=(None, "nonce")
+            self.cahandler,
+            "_get_approval_data",
+            return_value=(None, {"nonce": "nonce"}),
         ):
-            with patch(
-                "acme2certifier.cahandlers.dogtag_ca_handler.approve_profile_get",
-                return_value={},
-            ):
-                with patch.object(self.cahandler, "_api_post", return_value=(200, {})):
-                    with patch.object(
-                        self.cahandler,
-                        "_api_get",
-                        return_value=(200, {"requestStatus": "approved"}),
-                    ):
-                        (
-                            error,
-                            cert_bundle,
-                            cert_raw,
-                        ) = self.cahandler._certrequest_approve("reqid")
-                        self.assertIn("certId is missing", error)
-                        self.assertIsNone(cert_bundle)
-                        self.assertIsNone(cert_raw)
+            with patch.object(self.cahandler, "_api_post", return_value=(200, {})):
+                with patch.object(
+                    self.cahandler,
+                    "_api_get",
+                    return_value=(200, {"requestStatus": "approved"}),
+                ):
+                    (
+                        error,
+                        cert_bundle,
+                        cert_raw,
+                    ) = self.cahandler._certrequest_approve("reqid")
+                    self.assertIn("certId is missing", error)
+                    self.assertIsNone(cert_bundle)
+                    self.assertIsNone(cert_raw)
 
     def test_034_certrequest_approve_no_request_status(self):
         self.cahandler.REST_AGENT_CERTREQUESTS = "/agent/"
         self.cahandler.REST_CERTREQUESTS = "/certreqs"
         with patch.object(
-            self.cahandler, "_get_approval_nonce", return_value=(None, "nonce")
+            self.cahandler,
+            "_get_approval_data",
+            return_value=(None, {"nonce": "nonce"}),
         ):
-            with patch(
-                "acme2certifier.cahandlers.dogtag_ca_handler.approve_profile_get",
-                return_value={},
-            ):
-                with patch.object(self.cahandler, "_api_post", return_value=(200, {})):
-                    with patch.object(
-                        self.cahandler, "_api_get", return_value=(200, {})
-                    ):
-                        with patch.object(self.cahandler.logger, "error") as mock_log:
-                            (
-                                error,
-                                cert_bundle,
-                                cert_raw,
-                            ) = self.cahandler._certrequest_approve("reqid")
-                            self.assertIn(
-                                "Failed to approve certificate request", error
+            with patch.object(self.cahandler, "_api_post", return_value=(200, {})):
+                with patch.object(self.cahandler, "_api_get", return_value=(200, {})):
+                    with patch.object(self.cahandler.logger, "error") as mock_log:
+                        (
+                            error,
+                            cert_bundle,
+                            cert_raw,
+                        ) = self.cahandler._certrequest_approve("reqid")
+                        self.assertIn("Failed to approve certificate request", error)
+                        self.assertIsNone(cert_bundle)
+                        self.assertIsNone(cert_raw)
+                        # Check log message for no requestStatus (line 417)
+                        calls = [c[0][0] for c in mock_log.call_args_list]
+                        self.assertTrue(
+                            any(
+                                "Failed to get certificate request status after approval attempt"
+                                in msg
+                                for msg in calls
                             )
-                            self.assertIsNone(cert_bundle)
-                            self.assertIsNone(cert_raw)
-                            # Check log message for no requestStatus (line 417)
-                            calls = [c[0][0] for c in mock_log.call_args_list]
-                            self.assertTrue(
-                                any(
-                                    "Failed to get certificate request status after approval attempt"
-                                    in msg
-                                    for msg in calls
-                                )
-                            )
+                        )
 
     def test_035_certrequest_approve_cert_fetch_raw_error(self):
         self.cahandler.REST_AGENT_CERTREQUESTS = "/agent/"
         self.cahandler.REST_CERTREQUESTS = "/certreqs"
         self.cahandler.REST_CERTS = "/certs/"
         with patch.object(
-            self.cahandler, "_get_approval_nonce", return_value=(None, "nonce")
+            self.cahandler,
+            "_get_approval_data",
+            return_value=(None, {"nonce": "nonce"}),
         ):
-            with patch(
-                "acme2certifier.cahandlers.dogtag_ca_handler.approve_profile_get",
-                return_value={},
-            ):
-                with patch.object(self.cahandler, "_api_post", return_value=(200, {})):
-                    # First _api_get returns requestStatus+certId, second returns missing Encoded
-                    with patch.object(
-                        self.cahandler,
-                        "_api_get",
-                        side_effect=[
-                            (200, {"requestStatus": "approved", "certId": "cid"}),
-                            (200, {"PKCS7CertChain": "chaindata"}),
-                        ],
+            with patch.object(self.cahandler, "_api_post", return_value=(200, {})):
+                # First _api_get returns requestStatus+certId, second returns missing Encoded
+                with patch.object(
+                    self.cahandler,
+                    "_api_get",
+                    side_effect=[
+                        (200, {"requestStatus": "approved", "certId": "cid"}),
+                        (200, {"PKCS7CertChain": "chaindata"}),
+                    ],
+                ):
+                    with patch(
+                        "acme2certifier.cahandlers.dogtag_ca_handler.pkcs7_to_pem",
+                        return_value="pemchain",
                     ):
                         with patch(
-                            "acme2certifier.cahandlers.dogtag_ca_handler.pkcs7_to_pem",
-                            return_value="pemchain",
+                            "acme2certifier.cahandlers.dogtag_ca_handler.b64_decode",
+                            return_value=b"bytes",
                         ):
                             with patch(
-                                "acme2certifier.cahandlers.dogtag_ca_handler.b64_decode",
-                                return_value=b"bytes",
+                                "acme2certifier.cahandlers.dogtag_ca_handler.cert_pem2der",
+                                return_value=b"der",
                             ):
                                 with patch(
-                                    "acme2certifier.cahandlers.dogtag_ca_handler.cert_pem2der",
-                                    return_value=b"der",
+                                    "acme2certifier.cahandlers.dogtag_ca_handler.b64_encode",
+                                    return_value="rawcert",
                                 ):
-                                    with patch(
-                                        "acme2certifier.cahandlers.dogtag_ca_handler.b64_encode",
-                                        return_value="rawcert",
-                                    ):
-                                        with patch.object(
-                                            self.cahandler.logger, "error"
-                                        ) as mock_log:
-                                            (
-                                                error,
-                                                cert_bundle,
-                                                cert_raw,
-                                            ) = self.cahandler._certrequest_approve(
-                                                "reqid"
+                                    with patch.object(
+                                        self.cahandler.logger, "error"
+                                    ) as mock_log:
+                                        (
+                                            error,
+                                            cert_bundle,
+                                            cert_raw,
+                                        ) = self.cahandler._certrequest_approve(
+                                            "reqid"
+                                        )
+                                        self.assertIn("raw certificate data", error)
+                                        self.assertEqual(cert_bundle, "pemchain")
+                                        self.assertIsNone(cert_raw)
+                                        # Check log message for raw cert error (line 412)
+                                        calls = [
+                                            c[0][0] for c in mock_log.call_args_list
+                                        ]
+                                        self.assertTrue(
+                                            any(
+                                                "failed to fetch raw certificate data"
+                                                in msg
+                                                for msg in calls
                                             )
-                                            self.assertIn("raw certificate data", error)
-                                            self.assertEqual(cert_bundle, "pemchain")
-                                            self.assertIsNone(cert_raw)
-                                            # Check log message for raw cert error (line 412)
-                                            calls = [
-                                                c[0][0] for c in mock_log.call_args_list
-                                            ]
-                                            self.assertTrue(
-                                                any(
-                                                    "failed to fetch raw certificate data"
-                                                    in msg
-                                                    for msg in calls
-                                                )
-                                            )
+                                        )
 
     def test_036_certrequest_approve_cert_fetch_chain_error(self):
         self.cahandler.REST_AGENT_CERTREQUESTS = "/agent/"
         self.cahandler.REST_CERTREQUESTS = "/certreqs"
         self.cahandler.REST_CERTS = "/certs/"
         with patch.object(
-            self.cahandler, "_get_approval_nonce", return_value=(None, "nonce")
+            self.cahandler,
+            "_get_approval_data",
+            return_value=(None, {"nonce": "nonce"}),
         ):
-            with patch(
-                "acme2certifier.cahandlers.dogtag_ca_handler.approve_profile_get",
-                return_value={},
-            ):
-                with patch.object(self.cahandler, "_api_post", return_value=(200, {})):
-                    # First _api_get returns requestStatus+certId, second returns Encoded but missing PKCS7CertChain
-                    with patch.object(
-                        self.cahandler,
-                        "_api_get",
-                        side_effect=[
-                            (200, {"requestStatus": "approved", "certId": "cid"}),
-                            (200, {"Encoded": "encodeddata"}),
-                        ],
+            with patch.object(self.cahandler, "_api_post", return_value=(200, {})):
+                # First _api_get returns requestStatus+certId, second returns Encoded but missing PKCS7CertChain
+                with patch.object(
+                    self.cahandler,
+                    "_api_get",
+                    side_effect=[
+                        (200, {"requestStatus": "approved", "certId": "cid"}),
+                        (200, {"Encoded": "encodeddata"}),
+                    ],
+                ):
+                    with patch(
+                        "acme2certifier.cahandlers.dogtag_ca_handler.pkcs7_to_pem",
+                        return_value=None,
                     ):
                         with patch(
-                            "acme2certifier.cahandlers.dogtag_ca_handler.pkcs7_to_pem",
-                            return_value=None,
+                            "acme2certifier.cahandlers.dogtag_ca_handler.b64_decode",
+                            return_value=b"bytes",
                         ):
                             with patch(
-                                "acme2certifier.cahandlers.dogtag_ca_handler.b64_decode",
-                                return_value=b"bytes",
+                                "acme2certifier.cahandlers.dogtag_ca_handler.cert_pem2der",
+                                return_value=b"der",
                             ):
                                 with patch(
-                                    "acme2certifier.cahandlers.dogtag_ca_handler.cert_pem2der",
-                                    return_value=b"der",
+                                    "acme2certifier.cahandlers.dogtag_ca_handler.b64_encode",
+                                    return_value="rawcert",
                                 ):
-                                    with patch(
-                                        "acme2certifier.cahandlers.dogtag_ca_handler.b64_encode",
-                                        return_value="rawcert",
-                                    ):
-                                        with patch.object(
-                                            self.cahandler.logger, "error"
-                                        ) as mock_log:
-                                            (
-                                                error,
-                                                cert_bundle,
-                                                cert_raw,
-                                            ) = self.cahandler._certrequest_approve(
-                                                "reqid"
+                                    with patch.object(
+                                        self.cahandler.logger, "error"
+                                    ) as mock_log:
+                                        (
+                                            error,
+                                            cert_bundle,
+                                            cert_raw,
+                                        ) = self.cahandler._certrequest_approve(
+                                            "reqid"
+                                        )
+                                        self.assertIn("certificate chain data", error)
+                                        self.assertIsNone(cert_bundle)
+                                        self.assertEqual(cert_raw, "rawcert")
+                                        # Check log message for chain error (line 415)
+                                        calls = [
+                                            c[0][0] for c in mock_log.call_args_list
+                                        ]
+                                        self.assertTrue(
+                                            any(
+                                                "failed to fetch certificate chain data"
+                                                in msg
+                                                for msg in calls
                                             )
-                                            self.assertIn(
-                                                "certificate chain data", error
-                                            )
-                                            self.assertIsNone(cert_bundle)
-                                            self.assertEqual(cert_raw, "rawcert")
-                                            # Check log message for chain error (line 415)
-                                            calls = [
-                                                c[0][0] for c in mock_log.call_args_list
-                                            ]
-                                            self.assertTrue(
-                                                any(
-                                                    "failed to fetch certificate chain data"
-                                                    in msg
-                                                    for msg in calls
-                                                )
-                                            )
+                                        )
 
     def test_037_certrequest_approve_cert_fetch_fail(self):
         self.cahandler.REST_AGENT_CERTREQUESTS = "/agent/"
         self.cahandler.REST_CERTREQUESTS = "/certreqs"
         self.cahandler.REST_CERTS = "/certs/"
         with patch.object(
-            self.cahandler, "_get_approval_nonce", return_value=(None, "nonce")
+            self.cahandler,
+            "_get_approval_data",
+            return_value=(None, {"nonce": "nonce"}),
         ):
-            with patch(
-                "acme2certifier.cahandlers.dogtag_ca_handler.approve_profile_get",
-                return_value={},
-            ):
-                with patch.object(self.cahandler, "_api_post", return_value=(200, {})):
-                    # First _api_get returns requestStatus+certId, second returns code!=200
-                    with patch.object(
-                        self.cahandler,
-                        "_api_get",
-                        side_effect=[
-                            (200, {"requestStatus": "approved", "certId": "cid"}),
-                            (500, {"error": "fail"}),
-                        ],
-                    ):
-                        (
-                            error,
-                            cert_bundle,
-                            cert_raw,
-                        ) = self.cahandler._certrequest_approve("reqid")
-                        self.assertIn("failed to fetch certificate data", error)
-                        self.assertIsNone(cert_bundle)
-                        self.assertIsNone(cert_raw)
+            with patch.object(self.cahandler, "_api_post", return_value=(200, {})):
+                # First _api_get returns requestStatus+certId, second returns code!=200
+                with patch.object(
+                    self.cahandler,
+                    "_api_get",
+                    side_effect=[
+                        (200, {"requestStatus": "approved", "certId": "cid"}),
+                        (500, {"error": "fail"}),
+                    ],
+                ):
+                    (
+                        error,
+                        cert_bundle,
+                        cert_raw,
+                    ) = self.cahandler._certrequest_approve("reqid")
+                    self.assertIn("failed to fetch certificate data", error)
+                    self.assertIsNone(cert_bundle)
+                    self.assertIsNone(cert_raw)
 
     def test_038_parse_cert_key_usage_and_eku(self):
         # Mock the certificate and its extensions to ensure print is called
@@ -1345,182 +1324,6 @@ class TestCAhandler(unittest.TestCase):
         # Should not raise
         self.cahandler.__exit__(None, None, None)
 
-    def test_075_update_validity_attributes_sets_notbefore_and_notafter(self):
-        """Test update_validity_attributes sets notBefore and notAfter and logs debug"""
-        data = {
-            "ProfilePolicySet": [
-                {
-                    "policies": [
-                        {
-                            "def": {
-                                "attributes": [
-                                    {"name": "notBefore", "Value": None},
-                                    {"name": "notAfter", "Value": None},
-                                ]
-                            }
-                        }
-                    ]
-                }
-            ]
-        }
-        mock_logger = Mock()
-        self.update_validity_attributes(mock_logger, data, "2026-01-01", "2027-01-01")
-        attrs = data["ProfilePolicySet"][0]["policies"][0]["def"]["attributes"]
-        self.assertEqual(attrs[0]["Value"], "2026-01-01")
-        self.assertEqual(attrs[1]["Value"], "2027-01-01")
-        calls = [c[0][0] for c in mock_logger.debug.call_args_list]
-        self.assertIn("update_validity_attributes()", calls[0])
-        self.assertTrue(any("Setting notBefore" in msg for msg in calls))
-        self.assertIn("update_validity_attributes() ended", calls[-1])
-
-    def test_076_update_validity_attributes_only_notbefore(self):
-        """Test update_validity_attributes sets only notBefore if notAfter missing"""
-        data = {
-            "ProfilePolicySet": [
-                {
-                    "policies": [
-                        {
-                            "def": {
-                                "attributes": [
-                                    {"name": "notBefore", "Value": None},
-                                ]
-                            }
-                        }
-                    ]
-                }
-            ]
-        }
-        mock_logger = Mock()
-        self.update_validity_attributes(mock_logger, data, "2026-01-01", "2027-01-01")
-        attrs = data["ProfilePolicySet"][0]["policies"][0]["def"]["attributes"]
-        self.assertEqual(attrs[0]["Value"], "2026-01-01")
-        calls = [c[0][0] for c in mock_logger.debug.call_args_list]
-        self.assertTrue(any("Setting notBefore" in msg for msg in calls))
-        self.assertIn("update_validity_attributes() ended", calls[-1])
-
-    def test_077_update_validity_attributes_only_notafter(self):
-        """Test update_validity_attributes sets only notAfter if notBefore missing"""
-        data = {
-            "ProfilePolicySet": [
-                {
-                    "policies": [
-                        {
-                            "def": {
-                                "attributes": [
-                                    {"name": "notAfter", "Value": None},
-                                ]
-                            }
-                        }
-                    ]
-                }
-            ]
-        }
-        mock_logger = Mock()
-        self.update_validity_attributes(mock_logger, data, "2026-01-01", "2027-01-01")
-        attrs = data["ProfilePolicySet"][0]["policies"][0]["def"]["attributes"]
-        self.assertEqual(attrs[0]["Value"], "2027-01-01")
-        calls = [c[0][0] for c in mock_logger.debug.call_args_list]
-        self.assertTrue(any("Setting notAfter" in msg for msg in calls))
-        self.assertIn("update_validity_attributes() ended", calls[-1])
-
-    def test_078_update_validity_attributes_no_attributes(self):
-        """Test update_validity_attributes does nothing if neither attribute present"""
-        data = {
-            "ProfilePolicySet": [
-                {
-                    "policies": [
-                        {
-                            "def": {
-                                "attributes": [
-                                    {"name": "foo", "Value": None},
-                                ]
-                            }
-                        }
-                    ]
-                }
-            ]
-        }
-        mock_logger = Mock()
-        self.update_validity_attributes(mock_logger, data, "2026-01-01", "2027-01-01")
-        attrs = data["ProfilePolicySet"][0]["policies"][0]["def"]["attributes"]
-        self.assertIsNone(attrs[0]["Value"])
-        calls = [c[0][0] for c in mock_logger.debug.call_args_list]
-        self.assertIn("update_validity_attributes()", calls[0])
-        self.assertIn("update_validity_attributes() ended", calls[-1])
-
-    def test_079_approve_profile_get_default(self):
-        """Test approve_profile_get returns correct structure and logs for default call"""
-        mock_logger = Mock()
-        result = self.approve_profile_get(mock_logger)
-        self.assertIn("ProfilePolicySet", result)
-        self.assertIn("policies", result["ProfilePolicySet"][0])
-        self.assertIn(
-            "notBefore",
-            [
-                a["name"]
-                for a in result["ProfilePolicySet"][0]["policies"][0]["def"][
-                    "attributes"
-                ]
-            ],
-        )
-        self.assertIn(
-            "notAfter",
-            [
-                a["name"]
-                for a in result["ProfilePolicySet"][0]["policies"][0]["def"][
-                    "attributes"
-                ]
-            ],
-        )
-        calls = [c[0][0] for c in mock_logger.debug.call_args_list]
-        self.assertIn("approve_profile_get() called with request_id: %s", calls[0])
-        self.assertIn("approve_profile_get() ended", calls[-1])
-
-    def test_080_approve_profile_get_with_nonce_and_request_id(self):
-        """Test approve_profile_get sets nonce and requestId and logs correctly"""
-        mock_logger = Mock()
-        result = self.approve_profile_get(
-            mock_logger, nonce="abc123", request_id="req42"
-        )
-        self.assertEqual(result["nonce"], "abc123")
-        self.assertEqual(result["requestId"], "req42")
-        calls = [c[0][0] for c in mock_logger.debug.call_args_list]
-        self.assertIn("approve_profile_get() called with request_id: %s", calls[0])
-        self.assertIn("approve_profile_get() ended", calls[-1])
-
-    def test_081_approve_profile_get_notbefore_notafter_values(self):
-        """Test approve_profile_get sets notBefore and notAfter values via update_validity_attributes"""
-        mock_logger = Mock()
-        # Patch uts_now and uts_to_date_utc to control output
-        with (
-            patch(
-                "acme2certifier.cahandlers.dogtag_ca_handler.uts_now",
-                return_value=1000000,
-            ),
-            patch(
-                "acme2certifier.cahandlers.dogtag_ca_handler.uts_to_date_utc",
-                side_effect=["NB", "NA"],
-            ),
-        ):
-            result = self.approve_profile_get(mock_logger, nonce="n", request_id="r")
-        attrs = result["ProfilePolicySet"][0]["policies"][0]["def"]["attributes"]
-        nb = next(a for a in attrs if a["name"] == "notBefore")
-        na = next(a for a in attrs if a["name"] == "notAfter")
-        self.assertEqual(nb["Value"], "NB")
-        self.assertEqual(na["Value"], "NA")
-
-    def test_082_approve_profile_get_does_not_log_nonce(self):
-        """Test approve_profile_get does not log nonce value (sensitive)"""
-        mock_logger = Mock()
-        self.approve_profile_get(
-            mock_logger, nonce="shouldnotappear", request_id="reqid"
-        )
-        # Ensure nonce value is not in any log message
-        for call in mock_logger.debug.call_args_list:
-            args = call[0]
-            for arg in args:
-                self.assertNotIn("shouldnotappear", str(arg))
-
     def test_083_handle_enroll_complete_success(self):
         """Test _handle_enroll_complete fetches cert when API returns certId"""
         with (
@@ -1650,6 +1453,76 @@ class TestCAhandler(unittest.TestCase):
         ):
             self.assertFalse(self.cahandler._held_cert_matches("cert", "0x10"))
         mock_equal.assert_called_once_with(self.cahandler.logger, "cert", None)
+
+    def test_090_certrequest_approve_posts_review_data_of_ca(self):
+        """_certrequest_approve posts back the review data received from the CA"""
+        review = {
+            "requestId": "reqid",
+            "requestStatus": "pending",
+            "nonce": "abc123",
+            "ProfilePolicySet": [
+                {
+                    "policies": [
+                        {
+                            "id": "2",
+                            "def": {
+                                "attributes": [
+                                    {"name": "notBefore", "Value": "2026-01-01"},
+                                    {"name": "notAfter", "Value": "2026-01-08"},
+                                ]
+                            },
+                        },
+                        {
+                            "id": "5",
+                            "def": {
+                                "attributes": [
+                                    {
+                                        "name": "authInfoAccessGeneralNames",
+                                        "Value": "Record #0\r\nMethod:1.3.6.1.5.5.7.48.1\r\nLocation Type:URIName\r\nLocation:http://ocsp.example.com/ca/ocsp\r\nEnable:true\r\n\r\n",
+                                    },
+                                ]
+                            },
+                        },
+                        {
+                            "id": "7",
+                            "def": {
+                                "attributes": [
+                                    {
+                                        "name": "exKeyUsageOIDs",
+                                        "Value": "1.3.6.1.5.5.7.3.1",
+                                    },
+                                ]
+                            },
+                        },
+                    ]
+                }
+            ],
+        }
+        with (
+            patch.object(
+                self.cahandler,
+                "_api_get",
+                side_effect=[
+                    (200, json.loads(json.dumps(review))),
+                    (200, {"requestStatus": "complete", "certId": "cid"}),
+                ],
+            ) as mock_get,
+            patch.object(
+                self.cahandler, "_api_post", return_value=(200, {})
+            ) as mock_post,
+            patch.object(
+                self.cahandler,
+                "_fetch_cert_and_bundle",
+                return_value=(None, "bundle", "raw"),
+            ) as mock_fetch,
+        ):
+            result = self.cahandler._certrequest_approve("reqid")
+        self.assertEqual((None, "bundle", "raw"), result)
+        mock_get.assert_any_call("/ca/rest/agent/certrequests/reqid")
+        mock_post.assert_called_once_with(
+            "/ca/rest/agent/certrequests/reqid/approve", review
+        )
+        mock_fetch.assert_called_once_with("cid")
 
 
 if __name__ == "__main__":

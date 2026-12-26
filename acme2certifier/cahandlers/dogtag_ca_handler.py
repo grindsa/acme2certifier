@@ -28,206 +28,8 @@ from acme2certifier.acme_srv.helper import (
     pkcs7_to_pem,
     enrollment_config_log,
     request_operation,
-    uts_now,
-    uts_to_date_utc,
     client_session_apply,
 )
-
-
-def update_validity_attributes(logger, data: dict, notbefore: str, notafter: str):
-    """
-    Update notBefore and notAfter attribute values in the profile policy set.
-
-    Args:
-        logger (logging.Logger): Logger instance for debug output.
-        data (dict): Profile policy set data structure.
-        notbefore (str): NotBefore date string.
-        notafter (str): NotAfter date string.
-    Returns:
-        None
-    """
-    logger.debug("update_validity_attributes()")
-    for policy in data.get("ProfilePolicySet", [])[0].get("policies", []):
-        for attr in policy.get("def", {}).get("attributes", []):
-            if attr.get("name") == "notBefore":
-                # Do not log actual notBefore value (could be sensitive)
-                logger.debug(
-                    "update_validity_attributes(): Setting notBefore attribute value (redacted)"
-                )
-                attr["Value"] = notbefore
-            elif attr.get("name") == "notAfter":
-                # Do not log actual notAfter value (could be sensitive)
-                logger.debug(
-                    "update_validity_attributes(): Setting notAfter attribute value (redacted)"
-                )
-                attr["Value"] = notafter
-    logger.debug("update_validity_attributes() ended")
-
-
-def approve_profile_get(logger, nonce: str = None, request_id: str = None):
-    """
-    Build the approval profile data structure for a certificate request.
-
-    Args:
-        logger (logging.Logger): Logger instance for debug output.
-        nonce (Optional[str]): Nonce value for the request.
-        request_id (Optional[str]): Certificate request ID.
-    Returns:
-        dict: Approval profile data structure.
-    """
-    # Do not log nonce (sensitive); log only request_id
-    logger.debug("approve_profile_get() called with request_id: %s", request_id)
-
-    notbefore = uts_to_date_utc(uts_now() - 300, tformat="%Y-%m-%d %H:%M:%S")
-    notafter = uts_to_date_utc(uts_now() + 365 * 24 * 3600, tformat="%Y-%m-%d %H:%M:%S")
-
-    data = {
-        "nonce": None,
-        "requestId": None,
-        "ProfilePolicySet": [
-            {
-                "policies": [
-                    {
-                        "id": "2",
-                        "def": {
-                            "name": "Validity Default",
-                            "text": "This default populates a Certificate Validity to the request. The default values are Range=720 in days",
-                            "attributes": [
-                                {
-                                    "name": "notBefore",
-                                    "Value": None,
-                                    "Descriptor": {
-                                        "Syntax": "string",
-                                        "Description": "Not Before",
-                                    },
-                                },
-                                {
-                                    "name": "notAfter",
-                                    "Value": None,
-                                    "Descriptor": {
-                                        "Syntax": "string",
-                                        "Description": "Not After",
-                                    },
-                                },
-                            ],
-                        },
-                    },
-                    {
-                        "id": "5",
-                        "def": {
-                            "name": "AIA Extension Default",
-                            "attributes": [
-                                {
-                                    "name": "authInfoAccessCritical",
-                                    "Value": "false",
-                                    "Descriptor": {
-                                        "Syntax": "boolean",
-                                        "Description": "Criticality",
-                                        "DefaultValue": "false",
-                                    },
-                                },
-                                {
-                                    "name": "authInfoAccessGeneralNames",
-                                    "Value": "Record #0\r\nMethod:1.3.6.1.5.5.7.48.1\r\nLocation Type:URIName\r\nLocation:http://dogtag.acme:8080/ca/ocsp\r\nEnable:true\r\n\r\n",
-                                    "Descriptor": {
-                                        "Syntax": "string_list",
-                                        "Description": "General Names",
-                                    },
-                                },
-                            ],
-                        },
-                    },
-                    {
-                        "id": "6",
-                        "def": {
-                            "name": "Key Usage Default",
-                            "attributes": [
-                                {
-                                    "name": "keyUsageCritical",
-                                    "Value": "true",
-                                    "Descriptor": {
-                                        "Syntax": "boolean",
-                                        "Description": "Criticality",
-                                        "DefaultValue": "false",
-                                    },
-                                },
-                                {
-                                    "name": "keyUsageDigitalSignature",
-                                    "Value": "true",
-                                    "Descriptor": {
-                                        "Syntax": "boolean",
-                                        "Description": "Digital Signature",
-                                        "DefaultValue": "false",
-                                    },
-                                },
-                                {
-                                    "name": "keyUsageKeyEncipherment",
-                                    "Value": "true",
-                                    "Descriptor": {
-                                        "Syntax": "boolean",
-                                        "Description": "Key Encipherment",
-                                        "DefaultValue": "false",
-                                    },
-                                },
-                                {
-                                    "name": "keyUsageDataEncipherment",
-                                    "Value": "true",
-                                    "Descriptor": {
-                                        "Syntax": "boolean",
-                                        "Description": "Data Encipherment",
-                                        "DefaultValue": "false",
-                                    },
-                                },
-                            ],
-                        },
-                        "constraint": {
-                            "name": "Key Usage Extension Constraint",
-                            "text": "This constraint accepts the Key Usage extension, if present, only when Criticality=true, Digital Signature=true, Non-Repudiation=false, Key Encipherment=true, Data Encipherment=true, Key Agreement=false, Key Certificate Sign=false, Key CRL Sign=false, Encipher Only=false, Decipher Only=false",
-                            "classId": "KeyUsageExtConstraint",
-                        },
-                    },
-                    {
-                        "id": "7",
-                        "def": {
-                            "name": "Extended Key Usage Extension Default",
-                            "attributes": [
-                                {
-                                    "name": "exKeyUsageCritical",
-                                    "Value": "false",
-                                },
-                                {
-                                    "name": "exKeyUsageOIDs",
-                                    "Value": "1.3.6.1.5.5.7.3.1,1.3.6.1.5.5.7.3.2",
-                                },
-                            ],
-                        },
-                    },
-                    {
-                        "id": "8",
-                        "def": {
-                            "name": "Signing Alg",
-                            "attributes": [
-                                {
-                                    "name": "signingAlg",
-                                    "Value": "SHA256withRSA",
-                                }
-                            ],
-                        },
-                    },
-                ]
-            }
-        ],
-        "Attributes": {"Attribute": []},
-    }
-
-    data["requestId"] = request_id
-    data["nonce"] = nonce
-
-    # update notBefore and notAfter values in the profile policy set
-    update_validity_attributes(logger, data, notbefore, notafter)
-
-    logger.debug("approve_profile_get() ended")
-    return data
 
 
 class CAhandler(object):
@@ -384,23 +186,27 @@ class CAhandler(object):
                 )
                 self.api_version = "unknown"
 
-    def _get_approval_nonce(
+    def _get_approval_data(
         self, request_id: str
-    ) -> Tuple[Optional[str], Optional[str]]:
+    ) -> Tuple[Optional[str], Optional[Dict]]:
         """
-        Get nonce for certificate request approval.
+        Get the review data of a pending certificate request.
+
+        The agent endpoint hands out the request the way the CA presents it to
+        an approving agent: together with the approval nonce and with a policy
+        set already populated from the profile the request was enrolled under.
 
         Args:
             request_id (str): Certificate request ID.
         Returns:
-            Tuple[Optional[str], Optional[str]]: Error message (or None), nonce value (or None).
+            Tuple[Optional[str], Optional[Dict]]: Error message (or None), review data (or None).
         """
-        self.logger.debug("CAhandler._get_approval_nonce(%s)", request_id)
+        self.logger.debug("CAhandler._get_approval_data(%s)", request_id)
 
-        nonce = None
+        review = None
         error = None
 
-        # we need a nonce first to lets send a get to the request status endpoint to get the nonce
+        # read the request from the agent endpoint; it carries the nonce and the policies of the profile
         code, response = self._api_get(f"{self.REST_AGENT_CERTREQUESTS}{request_id}")
 
         if "requestStatus" in response:
@@ -411,7 +217,7 @@ class CAhandler(object):
             )
 
         if code == 200 and isinstance(response, dict) and "nonce" in response:
-            nonce = response["nonce"]
+            review = response
             # Do not log nonce value (sensitive)
             self.logger.debug("Received nonce for approval (redacted)")
 
@@ -424,10 +230,10 @@ class CAhandler(object):
             error = "Failed to get nonce for certificate request approval."
 
         self.logger.debug(
-            "CAhandler._get_approval_nonce() ended with error: %s",
+            "CAhandler._get_approval_data() ended with error: %s",
             error if error else "None",
         )
-        return error, nonce
+        return error, review
 
     def _certrequest_approve(
         self, request_id: str
@@ -441,7 +247,7 @@ class CAhandler(object):
             Tuple[Optional[str], Optional[str], Optional[str]]: Error message (or None), cert_bundle, cert_raw.
         """
         self.logger.debug("CAhandler._certrequest_approve(%s)", request_id)
-        error, nonce = self._get_approval_nonce(request_id)
+        error, review = self._get_approval_data(request_id)
         if error:
             self.logger.error(
                 "Cannot approve certificate request %s due to error: %s",
@@ -450,10 +256,12 @@ class CAhandler(object):
             )
             return (error, None, None)
 
-        # Approve request
-        data = approve_profile_get(self.logger, nonce, request_id)
+        # Approve exactly what the CA put up for review. Dogtag treats every posted
+        # value as an edit by the agent, so the data goes back untouched and the
+        # profile keeps deciding validity, key usage, extended key usage, AIA and
+        # signing algorithm
         code, response = self._api_post(
-            f"{self.REST_AGENT_CERTREQUESTS}{request_id}/approve", data
+            f"{self.REST_AGENT_CERTREQUESTS}{request_id}/approve", review
         )
 
         if code >= 400:
