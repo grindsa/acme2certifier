@@ -4718,6 +4718,24 @@ class TestOrderClass(unittest.TestCase):
         )
         self.order.repository.order_update.assert_not_called()
 
+    def test_286_load_profiles_from_db_if_sync_profiles_configured(self):
+        """A configured [Order] profiles list must win over a stored sync list."""
+        import configparser
+
+        config_dic = configparser.ConfigParser()
+        config_dic.add_section("CAhandler")
+        config_dic.set("CAhandler", "profiles_sync", "True")
+        self.order.config.profiles = {"configured": "http://foo.bar/configured"}
+        self.order.repository.hkparameter_get = MagicMock(
+            return_value='{"profiles": {"synced": "http://foo.bar/synced"}}'
+        )
+        self.order._load_profiles_from_db_if_sync(config_dic)
+        self.assertFalse(self.order.config.profiles_sync)
+        self.order.repository.hkparameter_get.assert_not_called()
+        self.assertEqual(
+            {"configured": "http://foo.bar/configured"}, self.order.config.profiles
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
