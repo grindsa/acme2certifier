@@ -173,6 +173,10 @@ class TestCAhandler(unittest.TestCase):
         self.handler.LOGIN_URL = "/session/login_password"
         result = self.handler._login()
         mock_post.assert_called_once()
+        # a FreeIPA server that never replies must not block the login indefinitely
+        self.assertEqual(
+            self.handler.request_timeout, mock_post.call_args[1]["timeout"]
+        )
         self.logger.debug.assert_any_call("CAhandler._login()")
         self.assertIsNone(result)
 

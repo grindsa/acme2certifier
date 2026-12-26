@@ -218,6 +218,7 @@ class CAhandler(object):
                 self.api_host + self.prefix + login_url,
                 data=payload,
                 verify=self.ca_bundle,
+                timeout=self.request_timeout,
             )
             response.raise_for_status()
         except requests.exceptions.HTTPError as e:
