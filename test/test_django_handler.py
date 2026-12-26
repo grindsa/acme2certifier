@@ -86,7 +86,7 @@ class TestDjangoHandler(unittest.TestCase):
         call_command("migrate", interactive=False, verbosity=0, run_syncdb=True)
         if Status.objects.count() != 8:
             call_command("loaddata", "status", verbosity=0)
-        elif not Housekeeping.objects.filter(name="dbversion").exists():
+        if not Housekeeping.objects.filter(name="dbversion").exists():
             Housekeeping.objects.create(name="dbversion", value=__dbversion__)
 
     def setUp(self) -> None:
@@ -1171,6 +1171,18 @@ class TestDjangoHandler(unittest.TestCase):
             ),
         )
         self.assertEqual("DEACTIVATED", Account.objects.get(name="acctJwk").jwk)
+
+    def test_060_status_fixture_keeps_dbversion(self) -> None:
+        """loaddata status neither creates nor overwrites dbversion."""
+        from django.core.management import call_command
+
+        Housekeeping.objects.filter(name="dbversion").update(value="0.1")
+        call_command("loaddata", "status", verbosity=0)
+        self.assertEqual("0.1", self.dbstore.dbversion_get()[0])
+        Housekeeping.objects.filter(name="dbversion").delete()
+        call_command("loaddata", "status", verbosity=0)
+        self.assertIsNone(self.dbstore.dbversion_get()[0])
+        self.assertEqual(8, Status.objects.count())
 
 
 class TestDjangoHandlerInitializeReload(unittest.TestCase):

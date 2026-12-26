@@ -273,13 +273,19 @@ if [[ "${MODE}" == "${MODE_DJANGO}" ]]; then
     ${SUDO} sed -i '/^env = ACME2CERTIFIER_DATABASE_URL=/d' "${UWSGI_INI}"
     a2c_uwsgi_env_set "${UWSGI_INI}" ACME2CERTIFIER_DATABASE_URL "${ACME2CERTIFIER_DATABASE_URL}"
   fi
+  # prefer a2c-schema-update: it stamps dbversion only after a clean migration.
+  # pinned releases older than 0.46.1 lack it; their status fixture sets dbversion.
+  _django_schema=("${VENV}/bin/a2c-manage" migrate)
+  if [[ -x "${VENV}/bin/a2c-schema-update" ]]; then
+    _django_schema=("${VENV}/bin/a2c-schema-update" --mode django)
+  fi
   ${SUDO} env \
     ACME_SRV_CONFIGFILE="${CFG}" \
     ACME2CERTIFIER_BASE_DIR="${APP_ROOT}" \
     ACME2CERTIFIER_SECRET_KEY="${ACME2CERTIFIER_SECRET_KEY}" \
     ACME2CERTIFIER_DATABASE_URL="${ACME2CERTIFIER_DATABASE_URL:-}" \
     DJANGO_SETTINGS_MODULE="${DJANGO_SETTINGS}" \
-    "${VENV}/bin/a2c-manage" migrate
+    "${_django_schema[@]}"
   ${SUDO} env \
     ACME_SRV_CONFIGFILE="${CFG}" \
     ACME2CERTIFIER_BASE_DIR="${APP_ROOT}" \

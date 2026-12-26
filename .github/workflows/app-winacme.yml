@@ -326,10 +326,10 @@ jobs:
           New-Item -ItemType Directory -Force -Path volume | Out-Null
           # .txt so upload-artifact keeps it (.gitignore has *.log)
           $cfgLog = Join-Path (Get-Location) "volume\configure.log.txt"
-          $migrateOut = & python -m acme2certifier.tools.a2c_manage migrate 2>&1
+          $migrateOut = & python -m acme2certifier.tools.a2c_schema_update --mode django 2>&1
           $migrateOut | Tee-Object -FilePath $cfgLog
           if ($LASTEXITCODE -ne 0) {
-            throw "migrate failed with exit code $LASTEXITCODE`n$($migrateOut -join "`n")"
+            throw "schema-update failed with exit code $LASTEXITCODE`n$($migrateOut -join "`n")"
           }
           $loadOut = & python -m acme2certifier.tools.a2c_manage loaddata status 2>&1
           $loadOut | Tee-Object -FilePath $cfgLog -Append

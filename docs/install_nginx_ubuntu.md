@@ -88,7 +88,7 @@ Export hostnames before migrate (or use the install script — see [Django deplo
 sudo ln -sfn "$A2C" /var/www/acme2certifier/acme2certifier
 # uWSGI module = acme2certifier.django_project.wsgi:application
 export ACME2CERTIFIER_ALLOWED_HOSTS="acme.example.com,127.0.0.1"
-sudo /var/www/acme2certifier/venv/bin/a2c-manage migrate
+sudo /var/www/acme2certifier/venv/bin/a2c-schema-update --mode django
 sudo /var/www/acme2certifier/venv/bin/a2c-manage loaddata status
 ```
 

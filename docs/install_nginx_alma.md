@@ -105,7 +105,7 @@ sudo ln -sfn "$A2C" /opt/acme2certifier/acme2certifier
 export ACME_SRV_CONFIGFILE=/opt/acme2certifier/acme_srv.cfg
 export ACME2CERTIFIER_BASE_DIR=/opt/acme2certifier
 export ACME2CERTIFIER_ALLOWED_HOSTS="acme.example.com,127.0.0.1"
-sudo -E /opt/acme2certifier/venv/bin/a2c-manage migrate
+sudo -E /opt/acme2certifier/venv/bin/a2c-schema-update --mode django
 sudo -E /opt/acme2certifier/venv/bin/a2c-manage loaddata status
 ```
 

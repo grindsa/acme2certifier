@@ -110,7 +110,7 @@ runs:
         export ACME_SRV_CONFIGFILE=/var/www/acme2certifier/acme_srv.cfg
         export ACME2CERTIFIER_BASE_DIR=/var/www/acme2certifier
         export DJANGO_SETTINGS_MODULE=acme2certifier.django_project.settings
-        /var/www/acme2certifier/venv/bin/a2c-manage migrate
+        /var/www/acme2certifier/venv/bin/a2c-schema-update --mode django
         /var/www/acme2certifier/venv/bin/a2c-manage loaddata status
         chown -R www-data:www-data /var/www/acme2certifier
         systemctl restart acme2certifier nginx

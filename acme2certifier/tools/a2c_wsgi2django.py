@@ -685,6 +685,33 @@ def _status_mismatches(models: Any) -> List[str]:
     return mismatches
 
 
+def assert_django_migrations_applied() -> None:
+    """Refuse import while Django migrations are still pending."""
+    from django.db import connection
+    from django.db.migrations.executor import MigrationExecutor
+
+    try:
+        executor = MigrationExecutor(connection)
+        plan = executor.migration_plan(executor.loader.graph.leaf_nodes())
+    except Exception as exc:  # noqa: BLE001 — surface inventory failures to CLI
+        raise MigrationError(
+            f"could not inspect Django migrations: {exc}; "
+            "run a2c-schema-update --mode django first"
+        ) from exc
+
+    pending = [
+        f"{migration.app_label}.{migration.name}"
+        for migration, backwards in plan
+        if not backwards
+    ]
+    if pending:
+        raise MigrationError(
+            "Django migrations are pending: "
+            + ", ".join(pending)
+            + "; run a2c-schema-update --mode django first"
+        )
+
+
 def assert_django_status_fixture(*, auto_seed: bool = True) -> None:
     """Ensure Django Status PKs 1-8 match fixture, optionally auto-seeding."""
     models = _django_models()
@@ -1210,6 +1237,7 @@ def import_dump(
     from django.db import transaction
 
     setup_django_orm()
+    assert_django_migrations_applied()
     _vlog(
         "import: validating dump "
         f"(schema_version={dump.get('meta', {}).get('schema_version')!r}, "

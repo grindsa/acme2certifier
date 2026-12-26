@@ -261,11 +261,17 @@ def _seed_fixture_data(conn: sqlite3.Connection) -> None:
 
 @pytest.fixture(scope="module", autouse=True)
 def _migrate_django_db() -> None:
-    """Apply migrations and load Status (+ dbversion) fixture once."""
+    """Apply migrations, load the Status fixture and store dbversion once."""
     from django.core.management import call_command
 
     call_command("migrate", interactive=False, verbosity=0, run_syncdb=True)
     call_command("loaddata", "status", verbosity=0)
+    from acme2certifier.django_app.models import Housekeeping
+
+    # the fixture has no dbversion row; stamp it like a successful schema update
+    Housekeeping.objects.update_or_create(
+        name="dbversion", defaults={"name": "dbversion", "value": __dbversion__}
+    )
 
 
 @pytest.fixture
@@ -278,6 +284,8 @@ def clean_django_db() -> None:
 
     if Status.objects.count() != 8:
         call_command("loaddata", "status", verbosity=0)
+    if not Housekeeping.objects.filter(name="dbversion").exists():
+        Housekeeping.objects.create(name="dbversion", value=__dbversion__)
     assert Status.objects.count() == 8
     assert Housekeeping.objects.filter(name="dbversion").exists()
 
@@ -1859,3 +1867,24 @@ def test_091_import_dry_run_does_not_reset_id_sequences(
 
     monkeypatch.setattr(connection.ops, "sequence_reset_sql", _sequence_reset_sql)
     migrator.import_dump(sample_dump, dry_run=True)
+
+
+def test_092_import_refuses_pending_migrations(
+    clean_django_db: None,
+    sample_dump: Dict[str, Any],
+) -> None:
+    """Import refuses a dump when Django migrations are still pending."""
+    from django.core.management import call_command
+
+    from acme2certifier.django_app.models import Housekeeping
+
+    call_command("migrate", "acme_srv", "0003", interactive=False, verbosity=0)
+    try:
+        with pytest.raises(migrator.MigrationError, match="pending"):
+            migrator.import_dump(sample_dump)
+    finally:
+        call_command("migrate", interactive=False, verbosity=0, run_syncdb=True)
+        call_command("loaddata", "status", verbosity=0)
+        Housekeeping.objects.update_or_create(
+            name="dbversion", defaults={"name": "dbversion", "value": __dbversion__}
+        )

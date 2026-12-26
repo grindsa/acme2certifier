@@ -30,8 +30,4 @@
     pk: 8
     fields:
         name: revoked
--   model: acme_srv.housekeeping
-    pk: 1
-    fields:
-        name: dbversion
-        value: "0.46"
+

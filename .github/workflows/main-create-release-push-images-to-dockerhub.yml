@@ -59,12 +59,10 @@ jobs:
           APP_NAME=$(echo "${GITHUB_REPOSITORY}" | awk -F / '{print $2}')
           TAG_N=$(grep -i '__version__' acme2certifier/acme_srv/version.py | head -n 1 | sed 's/__version__ = //g' | sed 's/"//g' | tr -d "[:space:]")
           DB_VERSION=$(grep -i '__dbversion__' acme2certifier/acme_srv/version.py | head -n 1 | sed "s/__dbversion__ = //g" | sed "s/'//g" | tr -d "[:space:]")
-          FIXTURE_VERSION=$(awk '/name: dbversion/{getline; print $2}' acme2certifier/django_app/fixtures/status.yaml | tr -d "'")
 
           echo "app_name=${APP_NAME}" >> "${GITHUB_OUTPUT}"
           echo "tag_n=${TAG_N}" >> "${GITHUB_OUTPUT}"
           echo "db_version=${DB_VERSION}" >> "${GITHUB_OUTPUT}"
-          echo "fixture_version=${FIXTURE_VERSION}" >> "${GITHUB_OUTPUT}"
 
           if [[ "${TAG_N}" != "${LATEST_RELEASE}" ]]; then
             echo "created_release=true" >> "${GITHUB_OUTPUT}"
@@ -72,16 +70,10 @@ jobs:
             echo "created_release=false" >> "${GITHUB_OUTPUT}"
           fi
 
-          echo "version.py=${TAG_N} latest_release=${LATEST_RELEASE} db=${DB_VERSION} fixture=${FIXTURE_VERSION}"
+          echo "version.py=${TAG_N} latest_release=${LATEST_RELEASE} db=${DB_VERSION}"
         env:
           GITHUB_REPOSITORY: ${{ github.repository }}
           LATEST_RELEASE: ${{ steps.latest_release.outputs.tag }}
-
-      - name: Check fixture version
-        if: steps.versions.outputs.db_version != steps.versions.outputs.fixture_version
-        run: |
-          echo "Fixture version (${{ steps.versions.outputs.fixture_version }}) != db version (${{ steps.versions.outputs.db_version }})"
-          exit 1
 
       - name: Prepare RPM packaging inputs
         if: steps.versions.outputs.created_release == 'true'
