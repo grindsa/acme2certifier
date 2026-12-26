@@ -1293,7 +1293,9 @@ class CAhandler(object):
         )
         return None
 
-    def _eab_profile_list_set(self, csr: str, key: str, value: str) -> Optional[str]:
+    def _eab_profile_list_set(
+        self, csr: str, key: str, value: str, field_name: str = "csr"
+    ) -> Optional[str]:
         self.logger.debug(
             "CAhandler._acme_keyfile_set(): list: key: %s, value: %s",
             key,
@@ -1304,7 +1306,9 @@ class CAhandler(object):
         if self._eab_try_set_paired_acme_keyfile(key, value):
             return None
 
-        new_value, error = client_parameter_validate(self.logger, csr, self, key, value)
+        new_value, error = client_parameter_validate(
+            self.logger, csr, self, key, value, field_name
+        )
         if not new_value:
             return error
         if eab_profile_warn_if_denied(self.logger, key):
@@ -1326,7 +1330,12 @@ class CAhandler(object):
         return None
 
     def eab_profile_list_check(
-        self, eab_handler: str, csr: str, key: str, value: str
+        self,
+        eab_handler: str,
+        csr: str,
+        key: str,
+        value: str,
+        field_name: str = "csr",
     ) -> Optional[str]:
         """check eab profile list"""
         self.logger.debug(
@@ -1369,7 +1378,7 @@ class CAhandler(object):
                 )
         elif hasattr(self, key):
             if not eab_profile_warn_if_denied(self.logger, key):
-                result = self._eab_profile_list_set(csr, key, value)
+                result = self._eab_profile_list_set(csr, key, value, field_name)
         else:
             self.logger.error(
                 "handler specific EAB profile list checking: ignore list attribute: key: %s value: %s",

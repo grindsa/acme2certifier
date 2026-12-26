@@ -4951,6 +4951,23 @@ class TestACMEHandler(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.cahandler._user_key_load()
 
+    @patch("acme2certifier.cahandlers.acme_ca_handler.client_parameter_validate")
+    def test_238_eab_profile_list_check_field_name(self, mock_val):
+        """eab_profile_list_check passes field_name to the lookup (revocation)"""
+        self.cahandler.acme_keypath = "/keys"
+        self.cahandler.acme_url = "http://acme1.example"
+        acme_url_list = ["http://acme1.example", "http://acme2.example"]
+        mock_val.return_value = ("http://acme2.example", None)
+        result = self.cahandler.eab_profile_list_check(
+            None, "cert", "acme_url", acme_url_list, field_name="cert_raw"
+        )
+        self.assertIsNone(result)
+        mock_val.assert_called_once_with(
+            self.logger, "cert", self.cahandler, "acme_url", acme_url_list, "cert_raw"
+        )
+        self.assertEqual("http://acme2.example", self.cahandler.acme_url)
+        self.assertEqual("/keys/acme2.example.json", self.cahandler.acme_keyfile)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2155,3 +2155,45 @@ def test_252_config_allowed_templates_load_header_info_warning(
         and "ACME profile names are applied separately" in msg
         for msg in lcm_empty_list.output
     )
+
+
+@patch("acme2certifier.acme_srv.helpers.config.profile_lookup")
+@patch("acme2certifier.acme_srv.helpers.config.header_info_lookup")
+def test_253_client_parameter_validate_field_name(
+    mock_lookup: MagicMock,
+    mock_profile: MagicMock,
+    logger: logging.Logger,
+    FakeDBStore: type[Any],
+) -> None:
+    """client_parameter_validate passes field_name to the lookups"""
+    mock_lookup.return_value = "value2"
+    mock_profile.return_value = "value1"
+    cahandler = FakeDBStore()
+    cahandler.header_info_field = "header_info_field"
+    assert ("value2", None) == client_parameter_validate(
+        logger, "cert", cahandler, "key", ["value0", "value1", "value2"], "cert_raw"
+    )
+    mock_lookup.assert_called_once_with(
+        logger, "cert", "header_info_field", "key", "cert_raw"
+    )
+    cahandler.profiles = {"foo": "bar"}
+    assert ("value1", None) == client_parameter_validate(
+        logger, "cert", cahandler, "key", ["value0", "value1", "value2"], "cert_raw"
+    )
+    mock_profile.assert_called_once_with(logger, cert_raw="cert")
+
+
+@patch("acme2certifier.acme_srv.helpers.network.header_info_get")
+def test_254_header_info_lookup_field_name(
+    mock_info: MagicMock, logger: logging.Logger
+) -> None:
+    """header_info_lookup searches the column given as field_name"""
+    mock_info.return_value = [
+        {"header_info": '{"header_info_field": "foo1=value1 foo2=value2"}'}
+    ]
+    assert "value1" == header_info_lookup(logger, "csr", "header_info_field", "foo1")
+    mock_info.assert_called_with(logger, csr="csr", field_name="csr")
+    assert "value2" == header_info_lookup(
+        logger, "cert", "header_info_field", "foo2", "cert_raw"
+    )
+    mock_info.assert_called_with(logger, csr="cert", field_name="cert_raw")
