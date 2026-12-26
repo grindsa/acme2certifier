@@ -2269,10 +2269,6 @@ class Order(object):
         """parse order request (renamed from parse)"""
         self.logger.debug("Order.parse_order_content()")
 
-        # invalidate expired orders
-        if not self.config.expiry_check_disable:
-            self.invalidate_expired_orders()
-
         response_dic = {}
         # check message
         code, message, detail, protected, payload, account_name = self.message.check(
@@ -2280,6 +2276,10 @@ class Order(object):
         )
 
         if code == 200:
+            # invalidate expired orders, but only once the request passed message.check
+            if not self.config.expiry_check_disable:
+                self.invalidate_expired_orders()
+
             # parse message
             (
                 code,
