@@ -4692,6 +4692,265 @@ class TestACMEHandler(unittest.TestCase):
         self.assertEqual({"p1": "v1"}, profiles)
         self.cahandler.dbstore.hkparameter_get.assert_not_called()
 
+    def _write_keyfile(self, path, extra=None):
+        """Write a loadable account keyfile."""
+        key_dic = self._generate_full_jwk().to_json()
+        if extra:
+            key_dic.update(extra)
+        with open(path, "w", encoding="utf8") as fso:
+            fso.write(json.dumps(key_dic))
+        return key_dic
+
+    def test_225_user_key_load_matching_eab_kid(self):
+        """_user_key_load reuses a keyfile bound to the same eab_kid"""
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "acme_account.json")
+            self._write_keyfile(path, {"account": "account", "eab_kid": "partner"})
+            self.cahandler.acme_keyfile = path
+            self.cahandler.eab_kid = "partner"
+            user_key = self.cahandler._user_key_load()
+            self.assertIsInstance(user_key, josepy.JWKRSA)
+            self.assertEqual("account", self.cahandler.account)
+            with open(path, encoding="utf8") as fso:
+                stored = json.loads(fso.read())
+            self.assertEqual("partner", stored["eab_kid"])
+
+    def test_226_user_key_load_mismatched_eab_kid(self):
+        """_user_key_load refuses a keyfile bound to another eab_kid"""
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "acme_account.json")
+            self._write_keyfile(path, {"account": "account", "eab_kid": "headquarters"})
+            self.cahandler.acme_keyfile = path
+            self.cahandler.eab_kid = "partner"
+            with self.assertLogs("test_a2c", level="INFO") as lcm:
+                with self.assertRaises(ValueError) as err:
+                    self.cahandler._user_key_load()
+            self.assertIn("bound to a different eab_kid", str(err.exception))
+            self.assertIn(
+                "ERROR:test_a2c:acme_keyfile "
+                f"'{path}' is bound to eab_kid headquarters; "
+                "this enrollment uses eab_kid partner",
+                lcm.output,
+            )
+
+    def test_227_user_key_load_adopts_legacy_keyfile(self):
+        """_user_key_load adopts a keyfile that has no stored eab_kid"""
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "acme_account.json")
+            self._write_keyfile(path, {"account": "account"})
+            self.cahandler.acme_keyfile = path
+            self.cahandler.eab_kid = "partner"
+            with self.assertLogs("test_a2c", level="INFO") as lcm:
+                user_key = self.cahandler._user_key_load()
+            self.assertIsInstance(user_key, josepy.JWKRSA)
+            self.assertEqual("account", self.cahandler.account)
+            self.assertIn(
+                "WARNING:test_a2c:acme_keyfile "
+                f"'{path}' has no stored eab_kid; adopting it for eab_kid partner",
+                lcm.output,
+            )
+            with open(path, encoding="utf8") as fso:
+                stored = json.loads(fso.read())
+            self.assertEqual("partner", stored["eab_kid"])
+            self.assertEqual("account", stored["account"])
+
+    def test_228_user_key_load_legacy_without_eab_kid(self):
+        """_user_key_load leaves an unbound keyfile unchanged when no eab_kid is set"""
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "acme_account.json")
+            written = self._write_keyfile(path, {"account": "account"})
+            self.cahandler.acme_keyfile = path
+            self.cahandler.eab_kid = None
+            user_key = self.cahandler._user_key_load()
+            self.assertIsInstance(user_key, josepy.JWKRSA)
+            with open(path, encoding="utf8") as fso:
+                stored = json.loads(fso.read())
+            self.assertEqual(written, stored)
+            self.assertNotIn("eab_kid", stored)
+
+    def test_229_user_key_load_generate_stores_eab_kid(self):
+        """_user_key_load stores the current eab_kid with a newly generated key"""
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "acme_account.json")
+            self.cahandler.acme_keyfile = path
+            self.cahandler.eab_kid = "partner"
+            user_key = self.cahandler._user_key_load()
+            self.assertIsInstance(user_key, josepy.JWKRSA)
+            with open(path, encoding="utf8") as fso:
+                stored = json.loads(fso.read())
+            self.assertEqual("partner", stored["eab_kid"])
+            self.assertEqual("RSA", stored["kty"])
+
+    def test_230_user_key_load_strips_eab_kid_from_jwk(self):
+        """_user_key_load does not pass stored eab_kid to josepy"""
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "acme_account.json")
+            self._write_keyfile(path, {"eab_kid": "partner"})
+            self.cahandler.acme_keyfile = path
+            self.cahandler.eab_kid = "partner"
+            with patch(
+                "josepy.JWKRSA.fields_from_json", wraps=josepy.JWKRSA.fields_from_json
+            ) as mock_jwk:
+                self.cahandler._user_key_load()
+            passed = mock_jwk.call_args[0][0]
+            self.assertNotIn("eab_kid", passed)
+            self.assertNotIn("account", passed)
+
+    def test_231_user_key_load_revoke_mismatch_warns(self):
+        """_user_key_load without bind still loads a keyfile bound to another eab_kid"""
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "acme_account.json")
+            self._write_keyfile(path, {"account": "account", "eab_kid": "headquarters"})
+            self.cahandler.acme_keyfile = path
+            self.cahandler.eab_kid = "partner"
+            with self.assertLogs("test_a2c", level="INFO") as lcm:
+                user_key = self.cahandler._user_key_load(bind_eab_kid=False)
+            self.assertIsInstance(user_key, josepy.JWKRSA)
+            self.assertEqual("account", self.cahandler.account)
+            self.assertIn(
+                "WARNING:test_a2c:Revoking with acme_keyfile "
+                f"'{path}' bound to eab_kid headquarters; profile eab_kid is partner",
+                lcm.output,
+            )
+
+    def test_232_user_key_load_adopt_write_fails(self):
+        """_user_key_load raises if a legacy keyfile cannot be stamped"""
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "acme_account.json")
+            self._write_keyfile(path, {"account": "account"})
+            self.cahandler.acme_keyfile = path
+            self.cahandler.eab_kid = "partner"
+            with patch.object(
+                self.cahandler, "_keyfile_write", side_effect=Exception("ex_stamp")
+            ):
+                with self.assertLogs("test_a2c", level="INFO") as lcm:
+                    with self.assertRaises(Exception) as err:
+                        self.cahandler._user_key_load()
+            self.assertEqual("ex_stamp", str(err.exception))
+            self.assertIn(
+                "ERROR:test_a2c:Could not store eab_kid in keyfile: ex_stamp",
+                lcm.output,
+            )
+
+    def test_233_account_to_keyfile_stores_eab_kid(self):
+        """_account_to_keyfile writes the current eab_kid next to the account"""
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "acme_account.json")
+            self._write_keyfile(path)
+            self.cahandler.acme_keyfile = path
+            self.cahandler.account = "account"
+            self.cahandler.eab_kid = "partner"
+            self.cahandler._account_to_keyfile()
+            with open(path, encoding="utf8") as fso:
+                stored = json.loads(fso.read())
+            self.assertEqual("account", stored["account"])
+            self.assertEqual("partner", stored["eab_kid"])
+
+    @patch("acme2certifier.cahandlers.acme_ca_handler.eab_profile_header_info_check")
+    def test_234_enroll_refuses_mismatched_eab_kid(self, mock_eab):
+        """enroll refuses a shared keyfile bound to another profile eab_kid"""
+        import tempfile
+
+        def _profile_apply(_logger, cahandler, _csr, _field):
+            cahandler.eab_kid = "partner"
+            return None
+
+        mock_eab.side_effect = _profile_apply
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "acme_account.json")
+            self._write_keyfile(path, {"account": "account", "eab_kid": "headquarters"})
+            self.cahandler.acme_keyfile = path
+            self.cahandler.eab_kid = "headquarters"
+            with self.assertLogs("test_a2c", level="INFO") as lcm:
+                error, cert_bundle, cert_raw, poll_id = self.cahandler.enroll("csr")
+            self.assertIn("bound to a different eab_kid", error)
+            self.assertIsNone(cert_bundle)
+            self.assertIsNone(cert_raw)
+            self.assertIsNone(poll_id)
+            self.assertTrue(
+                any("Enrollment error:" in line for line in lcm.output), lcm.output
+            )
+
+    @patch("acme2certifier.cahandlers.acme_ca_handler.CAhandler._revoke_for_account")
+    def test_235_revoke_mismatch_uses_shared_keyfile(self, mock_revoke):
+        """revoke still loads a shared keyfile bound to another eab_kid"""
+        import tempfile
+
+        mock_revoke.return_value = (200, None, None)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "acme_account.json")
+            self._write_keyfile(path, {"account": "account", "eab_kid": "headquarters"})
+            self.cahandler.acme_keyfile = path
+            self.cahandler.eab_kid = "partner"
+            self.assertEqual(
+                (200, None, None), self.cahandler.revoke("cert", "reason", "date")
+            )
+            self.assertTrue(mock_revoke.called)
+
+    @patch("acme2certifier.cahandlers.acme_ca_handler.eab_profile_revocation_check")
+    @patch("acme2certifier.cahandlers.acme_ca_handler.CAhandler._revoke_for_account")
+    def test_236_revoke_falls_back_to_shared_keyfile(self, mock_revoke, mock_eabrev):
+        """revoke falls back to the configured keyfile when the profile file is missing"""
+        import tempfile
+
+        mock_revoke.return_value = (200, None, None)
+
+        def _profile_apply(_logger, cahandler, _cert):
+            cahandler.acme_keyfile = os.path.join(
+                os.path.dirname(cahandler.acme_keyfile), "partner.json"
+            )
+
+        mock_eabrev.side_effect = _profile_apply
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "acme_account.json")
+            self._write_keyfile(path, {"account": "account", "eab_kid": "headquarters"})
+            self.cahandler.acme_keyfile = path
+            self.cahandler.eab_profiling = True
+            self.cahandler.eab_kid = "partner"
+            with self.assertLogs("test_a2c", level="INFO") as lcm:
+                self.assertEqual(
+                    (200, None, None), self.cahandler.revoke("cert", "reason", "date")
+                )
+            self.assertEqual(path, self.cahandler.acme_keyfile)
+            self.assertTrue(mock_revoke.called)
+            self.assertIn(
+                "WARNING:test_a2c:Revocation keyfile "
+                f"{os.path.join(tmp, 'partner.json')} is missing; falling back to {path}",
+                lcm.output,
+            )
+
+    def test_237_user_key_load_second_kid_after_legacy_adopt(self):
+        """a second eab_kid is refused after a legacy keyfile was adopted"""
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "acme_account.json")
+            self._write_keyfile(path, {"account": "account"})
+            self.cahandler.acme_keyfile = path
+            self.cahandler.eab_kid = "headquarters"
+            self.cahandler._user_key_load()
+            self.cahandler.eab_kid = "partner"
+            with self.assertRaises(ValueError):
+                self.cahandler._user_key_load()
+
 
 if __name__ == "__main__":
     unittest.main()

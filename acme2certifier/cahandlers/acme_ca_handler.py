@@ -674,8 +674,66 @@ class CAhandler(object):
         self.logger.debug("CAhandler._key_generate() ended.")
         return user_key
 
-    def _user_key_load(self) -> josepy.jwk.JWKRSA:
-        """enroll certificate"""
+    def _eab_kid_text(self, value: Any) -> str:
+        """Normalize an eab_kid for keyfile comparison."""
+        if value is None:
+            return ""
+        return str(value)
+
+    def _keyfile_jwk_dic(self, user_key_dic: Dict[str, Any]) -> Dict[str, Any]:
+        """Return the JWK fields of a keyfile, without account metadata."""
+        jwk_dic = dict(user_key_dic)
+        jwk_dic.pop("account", None)
+        jwk_dic.pop("eab_kid", None)
+        return jwk_dic
+
+    def _keyfile_eab_kid_bind(self, user_key_dic: Dict[str, Any]) -> None:
+        """Refuse a keyfile bound to another eab_kid; adopt a legacy unbound file."""
+        self.logger.debug("CAhandler._keyfile_eab_kid_bind()")
+        stored = self._eab_kid_text(user_key_dic.get("eab_kid"))
+        current = self._eab_kid_text(self.eab_kid)
+        if stored:
+            if stored != current:
+                self.logger.error(
+                    "acme_keyfile '%s' is bound to eab_kid %s; this enrollment uses eab_kid %s",
+                    self.acme_keyfile,
+                    stored,
+                    current or "(none)",
+                )
+                raise ValueError(
+                    "acme_keyfile is bound to a different eab_kid; "
+                    "give this profile its own acme_keyfile under acme_keypath"
+                )
+            return
+        if not current:
+            return
+        self.logger.warning(
+            "acme_keyfile '%s' has no stored eab_kid; adopting it for eab_kid %s",
+            self.acme_keyfile,
+            current,
+        )
+        stamped = dict(user_key_dic)
+        stamped["eab_kid"] = current
+        try:
+            self._keyfile_write(self.acme_keyfile, json.dumps(stamped))
+        except Exception as err:
+            self.logger.error("Could not store eab_kid in keyfile: %s", err)
+            raise
+
+    def _keyfile_eab_kid_warn_mismatch(self, user_key_dic: Dict[str, Any]) -> None:
+        """Log a stored eab_kid that differs from the current profile."""
+        stored = self._eab_kid_text(user_key_dic.get("eab_kid"))
+        current = self._eab_kid_text(self.eab_kid)
+        if stored and stored != current:
+            self.logger.warning(
+                "Revoking with acme_keyfile '%s' bound to eab_kid %s; profile eab_kid is %s",
+                self.acme_keyfile,
+                stored,
+                current or "(none)",
+            )
+
+    def _user_key_load(self, bind_eab_kid: bool = True) -> josepy.jwk.JWKRSA:
+        """Load or create the upstream account key."""
         self.logger.debug("CAhandler._user_key_load(%s)", self.acme_keyfile)
 
         if os.path.exists(self.acme_keyfile):
@@ -689,16 +747,24 @@ class CAhandler(object):
                 if "account" in user_key_dic:
                     self.account = user_key_dic["account"]
                     self.logger.info("Account %s found in keyfile", self.account)
-                    del user_key_dic["account"]
-                user_key = josepy.JWKRSA.fields_from_json(user_key_dic)
+                if bind_eab_kid:
+                    self._keyfile_eab_kid_bind(user_key_dic)
+                else:
+                    self._keyfile_eab_kid_warn_mismatch(user_key_dic)
+                user_key = josepy.JWKRSA.fields_from_json(
+                    self._keyfile_jwk_dic(user_key_dic)
+                )
         else:
             self.logger.debug("CAhandler._user_key_load() generate and register key")
             user_key = self._key_generate()
             # dump keyfile to file
             created = True
             try:
+                key_dic = dict(user_key.to_json())
+                if self.eab_kid:
+                    key_dic["eab_kid"] = self.eab_kid
                 created = self._keyfile_write(
-                    self.acme_keyfile, json.dumps(user_key.to_json()), overwrite=False
+                    self.acme_keyfile, json.dumps(key_dic), overwrite=False
                 )
             except Exception as err:
                 self.logger.error("Error during key dumping: %s", err)
@@ -708,7 +774,7 @@ class CAhandler(object):
                 self.logger.info(
                     "Keyfile %s has been created in the meantime", self.acme_keyfile
                 )
-                return self._user_key_load()
+                return self._user_key_load(bind_eab_kid=bind_eab_kid)
 
         self.logger.debug("CAhandler._user_key_load() ended with: %s", bool(user_key))
         return user_key
@@ -1126,6 +1192,8 @@ class CAhandler(object):
                 with open(self.acme_keyfile, "r", encoding="utf8") as keyf:
                     key_dic = json.loads(keyf.read())
                     key_dic["account"] = self.account
+                    if self.eab_kid:
+                        key_dic["eab_kid"] = self.eab_kid
 
                 self._keyfile_write(self.acme_keyfile, json.dumps(key_dic))
             except Exception as err:
@@ -1677,21 +1745,37 @@ class CAhandler(object):
             return str(err)
         return "revocation failed"
 
-    def _revoke_loaded_key(self, cert: str) -> Tuple[int, Optional[str], Optional[str]]:
+    def _revoke_loaded_key(
+        self, cert: str, fallback_keyfile: Optional[str] = None
+    ) -> Tuple[int, Optional[str], Optional[str]]:
         """Load the upstream account key and revoke *cert*. Drops the key afterwards."""
         user_key = None
         try:
-            if not os.path.exists(self.acme_keyfile):
-                self.logger.error(
-                    "Error during revocation: Could not load user_key %s",
-                    self.acme_keyfile,
-                )
-                return (
-                    500,
-                    _ACME_ERR_SERVER_INTERNAL,
-                    "Internal Error",
-                )
-            user_key = self._user_key_load()
+            if not self.acme_keyfile or not os.path.exists(self.acme_keyfile):
+                if (
+                    fallback_keyfile
+                    and fallback_keyfile != self.acme_keyfile
+                    and os.path.exists(fallback_keyfile)
+                ):
+                    self.logger.warning(
+                        "Revocation keyfile %s is missing; falling back to %s",
+                        self.acme_keyfile,
+                        fallback_keyfile,
+                    )
+                    self.acme_keyfile = fallback_keyfile
+                    self.account = None
+                else:
+                    self.logger.error(
+                        "Error during revocation: Could not load user_key %s",
+                        self.acme_keyfile,
+                    )
+                    return (
+                        500,
+                        _ACME_ERR_SERVER_INTERNAL,
+                        "Internal Error",
+                    )
+            # revocation must still reach the account that issued the certificate
+            user_key = self._user_key_load(bind_eab_kid=False)
             if not user_key:
                 return 500, _ACME_ERR_SERVER_INTERNAL, None
             return self._revoke_for_account(user_key, cert)
@@ -1755,11 +1839,14 @@ class CAhandler(object):
         detail = None
 
         # modify handler configuration in case of eab profiling
+        cfg_keyfile = self.acme_keyfile
         if self.eab_profiling:
             eab_profile_revocation_check(self.logger, self, _cert)
 
         try:
-            code, message, detail = self._revoke_loaded_key(_cert)
+            code, message, detail = self._revoke_loaded_key(
+                _cert, fallback_keyfile=cfg_keyfile
+            )
         except Exception as err:
             self.logger.error("Revocation error: %s", err)
             detail = self._revocation_exception_detail(err)
