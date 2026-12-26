@@ -940,9 +940,11 @@ class Order(object):
                     "Failed to parse identifier_limit from configuration: %s",
                     config_dic["Order"].get("identifier_limit", None),
                 )
-            _not_used, self.config.dryrun_profilename = config_dryrun_load(
-                self.logger, config_dic
-            )
+
+        # dryrun / dryrun_profile live in [DEFAULT] and must load without [Order]
+        _not_used, self.config.dryrun_profilename = config_dryrun_load(
+            self.logger, config_dic
+        )
 
         self.logger.debug("Order._load_order_config() ended")
 
@@ -1003,7 +1005,8 @@ class Order(object):
 
     def _maybe_disable_profile_check(self, config_dic: Any):
         """Disable profile check"""
-        if self.config.profiles and "Order" in config_dic:
+        if self.config.profiles:
+            # synchronized profiles exist without an [Order] section
             self.config.profiles_check_disable = config_dic.getboolean(
                 "Order", "profiles_check_disable", fallback=False
             )

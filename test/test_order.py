@@ -5073,6 +5073,80 @@ class TestOrderClass(unittest.TestCase):
             {"configured": "http://foo.bar/configured"}, self.order.config.profiles
         )
 
+    def test_287_maybe_disable_profile_check_no_order_section(self):
+        """Synchronized profiles must enable the check without an [Order] section."""
+        import configparser
+
+        self.order.config.profiles = {"foo": {}}
+        config_dic = configparser.ConfigParser()
+        self.order.config.profiles_check_disable = True
+        self.order._maybe_disable_profile_check(config_dic)
+        self.assertFalse(self.order.config.profiles_check_disable)
+
+    def test_288_maybe_disable_profile_check_no_order_section_no_profiles(self):
+        """Without profiles the dataclass default stays in place."""
+        import configparser
+
+        self.order.config.profiles = {}
+        config_dic = configparser.ConfigParser()
+        self.order.config.profiles_check_disable = True
+        self.order._maybe_disable_profile_check(config_dic)
+        self.assertTrue(self.order.config.profiles_check_disable)
+
+    def test_289_load_profile_config_sync_no_order_section(self):
+        """profiles_sync without [Order] refuses a name outside the synced list."""
+        import configparser
+
+        config_dic = configparser.ConfigParser()
+        config_dic.add_section("CAhandler")
+        config_dic.set("CAhandler", "profiles_sync", "True")
+        self.order.config.profiles = {}
+        self.order.config.profiles_check_disable = True
+        self.order.repository.hkparameter_get = MagicMock(
+            return_value='{"profiles": {"foo": {}, "bar": {}}}'
+        )
+        self.order._load_profile_config(config_dic)
+        self.assertFalse(self.order.config.profiles_check_disable)
+        self.assertIsNone(self.order.is_profile_valid("foo"))
+        self.assertEqual(
+            self.order.error_msg_dic["invalidprofile"],
+            self.order.is_profile_valid("unknown"),
+        )
+
+    def test_290_load_order_config_dryrun_without_order_section(self):
+        """dryrun_profile is a [DEFAULT] option and loads without [Order]."""
+        import configparser
+
+        config_dic = configparser.ConfigParser()
+        config_dic["DEFAULT"]["dryrun"] = "profile"
+        config_dic["DEFAULT"]["dryrun_profile"] = "dry-run"
+        self.order.config.dryrun_profilename = None
+        self.order._load_order_config(config_dic)
+        self.assertEqual("dry-run", self.order.config.dryrun_profilename)
+
+    def test_291_one_synced_profile_keeps_dryrun_name_without_order_section(self):
+        """A single synced profile must not rewrite the dry-run profile name."""
+        import configparser
+
+        config_dic = configparser.ConfigParser()
+        config_dic["DEFAULT"]["dryrun"] = "profile"
+        config_dic["DEFAULT"]["dryrun_profile"] = "dry-run"
+        config_dic.add_section("CAhandler")
+        config_dic.set("CAhandler", "profiles_sync", "True")
+        self.order.config.profiles = {}
+        self.order.config.profiles_check_disable = True
+        self.order.repository.hkparameter_get = MagicMock(
+            return_value='{"profiles": {"tlsserver": "45 days"}}'
+        )
+        self.order._load_order_config(config_dic)
+        self.order._load_profile_config(config_dic)
+        data_dic = {}
+        error, updated_dic = self.order.add_profile_to_order(
+            data_dic, {"profile": "dry-run"}
+        )
+        self.assertIsNone(error)
+        self.assertEqual("dry-run", updated_dic["profile"])
+
 
 if __name__ == "__main__":
     unittest.main()
