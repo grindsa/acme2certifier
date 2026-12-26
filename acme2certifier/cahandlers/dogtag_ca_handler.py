@@ -656,7 +656,12 @@ class CAhandler(object):
             code,
             response,
         )
-        return (code, "Failed to revoke certificate", str(response))
+        # revocation not confirmed - a code below 400 must not go out as a non-error
+        return (
+            code if code >= 400 else 500,
+            "Failed to revoke certificate",
+            str(response),
+        )
 
     def _revoke_status_error(
         self, serial: str, code: int, response
@@ -677,10 +682,12 @@ class CAhandler(object):
             code,
             response,
         )
+        # no revoke request was sent - the 200 of the status lookup is not a result.
+        # response can carry the revocation nonce, keep it in the log only
         return (
-            code,
+            code if code >= 400 else 500,
+            "urn:ietf:params:acme:error:serverInternal",
             "Failed to get certificate status before revocation attempt",
-            str(response),
         )
 
     def enroll(

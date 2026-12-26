@@ -965,8 +965,9 @@ class TestCAhandler(unittest.TestCase):
         ):
             code, msg, detail = self.cahandler._revoke(serial)
             self.assertEqual(code, 500)
+            self.assertEqual(msg, "urn:ietf:params:acme:error:serverInternal")
             self.assertEqual(
-                msg, "Failed to get certificate status before revocation attempt"
+                detail, "Failed to get certificate status before revocation attempt"
             )
             mock_error.assert_any_call(
                 "Failed to get certificate status for serial %s before revocation attempt. Status code: %s, Response: %s",
@@ -976,38 +977,49 @@ class TestCAhandler(unittest.TestCase):
             )
 
     def test_054_revoke_missing_nonce_uses_status_error(self):
-        """Test _revoke handles missing Nonce via status error helper."""
+        """Test _revoke fails without sending a revoke request if Nonce is missing."""
         serial = "0x1234"
         response = {"Status": "valid"}
-        expected = (500, "status error", "missing nonce")
         with (
             patch.object(self.cahandler, "_api_get", return_value=(200, response)),
-            patch.object(
-                self.cahandler,
-                "_revoke_status_error",
-                return_value=expected,
-            ) as mock_status_error,
+            patch.object(self.cahandler, "_api_post") as mock_post,
+            patch.object(self.cahandler.logger, "error") as mock_error,
         ):
-            result = self.cahandler._revoke(serial)
-            self.assertEqual(result, expected)
-            mock_status_error.assert_called_once_with(serial, 200, response)
+            code, msg, detail = self.cahandler._revoke(serial)
+            self.assertEqual(code, 500)
+            self.assertEqual(msg, "urn:ietf:params:acme:error:serverInternal")
+            self.assertEqual(
+                detail, "Failed to get certificate status before revocation attempt"
+            )
+            mock_post.assert_not_called()
+            mock_error.assert_any_call(
+                "Failed to get certificate status for serial %s before revocation attempt. Status code: %s, Response: %s",
+                serial,
+                200,
+                response,
+            )
 
     def test_055_revoke_unknown_status_uses_status_error(self):
-        """Test _revoke handles unknown status via status error helper."""
+        """Test _revoke fails without sending a revoke request if status is unknown."""
         serial = "0x1234"
         response = {"Nonce": "nonce", "Status": "pending"}
-        expected = (500, "status error", "unexpected status")
         with (
             patch.object(self.cahandler, "_api_get", return_value=(200, response)),
-            patch.object(
-                self.cahandler,
-                "_revoke_status_error",
-                return_value=expected,
-            ) as mock_status_error,
+            patch.object(self.cahandler, "_api_post") as mock_post,
+            patch.object(self.cahandler.logger, "error") as mock_error,
         ):
-            result = self.cahandler._revoke(serial)
-            self.assertEqual(result, expected)
-            mock_status_error.assert_called_once_with(serial, 200, response)
+            code, msg, detail = self.cahandler._revoke(serial)
+            self.assertEqual(code, 500)
+            self.assertEqual(msg, "urn:ietf:params:acme:error:serverInternal")
+            # the CA's nonce stays out of what the client receives
+            self.assertNotIn("nonce", detail)
+            mock_post.assert_not_called()
+            mock_error.assert_any_call(
+                "Failed to get certificate status for serial %s before revocation attempt. Status code: %s, Response: %s",
+                serial,
+                200,
+                response,
+            )
 
     def test_056_revoke_prepends_0x_to_serial(self):
         """Test _revoke prepends '0x' to serial if missing (lines 654-655)"""
@@ -1523,6 +1535,29 @@ class TestCAhandler(unittest.TestCase):
             "/ca/rest/agent/certrequests/reqid/approve", review
         )
         mock_fetch.assert_called_once_with("cid")
+
+    def test_091_revoke_status_not_a_dict(self):
+        """Test _revoke fails if the status lookup answers 200 with a non-dict body"""
+        for response in (None, [], "foo"):
+            with (
+                patch.object(self.cahandler, "_api_get", return_value=(200, response)),
+                patch.object(self.cahandler, "_api_post") as mock_post,
+            ):
+                code, msg, _detail = self.cahandler._revoke("0x1234")
+                self.assertEqual(code, 500)
+                self.assertEqual(msg, "urn:ietf:params:acme:error:serverInternal")
+                mock_post.assert_not_called()
+
+    def test_092_revoke_failed_revoke_non_error_code(self):
+        """Test _revoke fails if the revoke request is answered with 204"""
+        response = {"Nonce": "nonce", "Status": "valid"}
+        with (
+            patch.object(self.cahandler, "_api_get", return_value=(200, response)),
+            patch.object(self.cahandler, "_api_post", return_value=(204, None)),
+        ):
+            code, msg, _detail = self.cahandler._revoke("0x1234")
+            self.assertEqual(code, 500)
+            self.assertEqual(msg, "Failed to revoke certificate")
 
 
 if __name__ == "__main__":
