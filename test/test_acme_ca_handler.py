@@ -4680,6 +4680,18 @@ class TestACMEHandler(unittest.TestCase):
         )
         self.assertIs(False, self.cahandler.enrollment_config_log)
 
+    def test_224_config_profiles_load_config_wins(self):
+        """_config_profiles_load uses the profiles from config file even if a synchronized list is stored"""
+        parser = configparser.ConfigParser()
+        parser["CAhandler"] = {"profiles_sync": "True"}
+        parser["Order"] = {"profiles": json.dumps({"p1": "v1"})}
+        self.cahandler.dbstore.hkparameter_get = MagicMock(
+            return_value=json.dumps({"profiles": {"p2": "v2"}})
+        )
+        profiles = self.cahandler._config_profiles_load(parser)
+        self.assertEqual({"p1": "v1"}, profiles)
+        self.cahandler.dbstore.hkparameter_get.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

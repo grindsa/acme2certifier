@@ -291,8 +291,15 @@ class CAhandler(object):
     def _config_profiles_load(self, config_dic: Any) -> Dict[str, str]:
         """ " load profiles from config file"""
         self.logger.debug("CAhandler._config_profiles_load()")
-        if "CAhandler" in config_dic and "profiles_sync" in config_dic["CAhandler"]:
-            # load profiles from db if profiles_sync is set
+        # load profiles from config file
+        profiles = config_profile_load(self.logger, config_dic)
+        if (
+            not profiles
+            and "CAhandler" in config_dic
+            and "profiles_sync" in config_dic["CAhandler"]
+        ):
+            # load profiles from db if profiles_sync is set. A list configured in
+            # acme_srv.cfg switches the sync off and is used instead of the db one
             try:
                 profiles_string = self.dbstore.hkparameter_get("profiles")
                 profile_dic = json.loads(profiles_string)
@@ -302,9 +309,6 @@ class CAhandler(object):
                     "Database error: failed to get profile list: %s", err
                 )
                 profiles = {}
-        else:
-            # load profiles from config file
-            profiles = config_profile_load(self.logger, config_dic)
 
         self.logger.debug("CAhandler._config_profiles_load() ended")
         return profiles

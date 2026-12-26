@@ -967,6 +967,14 @@ class Order(object):
             self.config.profiles_sync = config_dic.getboolean(
                 "CAhandler", "profiles_sync", fallback=False
             )
+            if self.config.profiles_sync and self.config.profiles:
+                # a profile list from acme_srv.cfg switches the profile sync off,
+                # same rule as in Directory._validate_profiles_sync(). Otherwise a
+                # list left in the database by a previous sync would override it
+                self.logger.debug(
+                    "Order._config_load(): profiles configured via acme_srv.cfg. Disabling profile sync."
+                )
+                self.config.profiles_sync = False
             if self.config.profiles_sync:
                 self.logger.debug(
                     "Order._config_load(): profile_sync set. Loading profiles"
