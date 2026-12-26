@@ -1377,13 +1377,14 @@ class Authorization(object):
     def handle_post_request(self, content: str) -> Dict[str, str]:
         """Handle POST request for authorization"""
         self.logger.debug("Authorization.handle_post_request()")
-        self._expire_authorizations_if_enabled()
 
         code, message, detail, protected, _payload, account_name = self.message.check(
             content
         )
         response_dic: Dict[str, Any] = {}
         if code == 200:
+            # Sweep overdue authorizations (of all accounts) only for accepted requests.
+            self._expire_authorizations_if_enabled()
             code, message, detail, response_dic = self._process_valid_post(
                 protected, account_name, code, message, detail
             )

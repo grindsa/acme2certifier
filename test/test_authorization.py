@@ -1784,6 +1784,7 @@ class TestAuthorization(unittest.TestCase):
     def test_079_handle_post_request_success_with_expiry_check(self):
         """Test successful POST request handling with expiry check"""
         self.authorization.config.expiry_check_disable = False
+        self.authorization.message = self.mock_message
 
         # Mock message check
         self.mock_message.check.return_value = (
@@ -1806,17 +1807,14 @@ class TestAuthorization(unittest.TestCase):
 
                 result = self.authorization.handle_post_request('{"test": "content"}')
 
+        # an accepted request triggers the expiry sweep exactly once
         mock_invalidate.assert_called_once()
-        # Accept the actual error structure
-        self.assertIsInstance(result, dict)
-        self.assertEqual(result.get("code"), 400)
-        self.assertIn("header", result)
-        self.assertIn("data", result)
-        self.assertEqual(result["data"].get("status"), 400)
+        self.assertEqual(result, {"final": "response"})
 
     def test_080_handle_post_request_expiry_check_disabled(self):
         """Test POST request handling with expiry check disabled"""
         self.authorization.config.expiry_check_disable = True
+        self.authorization.message = self.mock_message
 
         self.mock_message.check.return_value = (
             200,
@@ -1840,6 +1838,7 @@ class TestAuthorization(unittest.TestCase):
 
     def test_081_handle_post_request_invalidate_error(self):
         """Test POST request handling when invalidate fails"""
+        self.authorization.message = self.mock_message
         self.mock_message.check.return_value = (
             200,
             "OK",
@@ -1862,13 +1861,9 @@ class TestAuthorization(unittest.TestCase):
                 )
 
         # Should continue processing despite invalidate error
-        self.assertIsInstance(result, dict)
-        self.assertEqual(result.get("code"), 400)
-        self.assertIn("header", result)
-        self.assertIn("data", result)
-        self.assertEqual(result["data"].get("status"), 400)
+        self.assertEqual(result, {"final": "response"})
         self.assertTrue(self.mock_logger.warning.called)
-        call_args = self.mock_logger.warning.call_args[0]
+        call_args = self.mock_logger.warning.call_args_list[0][0]
         # Check the warning log message format and text
         self.assertEqual(call_args[0], "Failed to expire authorizations: %s")
         self.assertIn("Invalidate failed", str(call_args[1]))
@@ -1934,6 +1929,7 @@ class TestAuthorization(unittest.TestCase):
 
     def test_083_handle_post_request_message_check_failure(self):
         """Test POST request handling when message check fails"""
+        self.authorization.message = self.mock_message
         self.mock_message.check.return_value = (
             400,
             "Bad Request",
@@ -1944,13 +1940,12 @@ class TestAuthorization(unittest.TestCase):
         )
         self.mock_message.prepare_response.return_value = {"error": "response"}
 
-        result = self.authorization.handle_post_request('{"invalid": "content"}')
+        with patch.object(self.authorization, "invalidate") as mock_invalidate:
+            result = self.authorization.handle_post_request('{"invalid": "content"}')
 
-        self.assertIsInstance(result, dict)
-        self.assertEqual(result.get("code"), 400)
-        self.assertIn("header", result)
-        self.assertIn("data", result)
-        self.assertEqual(result["data"].get("status"), 400)
+        # a request refused by the message check must not start the expiry sweep
+        mock_invalidate.assert_not_called()
+        self.assertEqual(result, {"error": "response"})
 
     def test_084_handle_post_request_missing_url(self):
         """Test POST request handling with missing URL in protected"""

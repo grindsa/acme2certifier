@@ -3451,3 +3451,98 @@ class TestFinalizeIdentifierPolicy:
         assert result == (200, "cert1", None)
         cert_mock.enroll_and_store.assert_called_once()
         order.repository.order_update.assert_not_called()
+
+
+class TestExpirySweepAfterMessageCheck:
+    """A POST refused by message.check must not start the all-accounts expiry sweep."""
+
+    REFUSED = (400, "urn:ietf:params:acme:error:malformed", "detail", {}, {}, None)
+
+    @pytest.fixture
+    def authorization(self):
+        auth = Authorization(debug=True, srv_name="http://srv", logger=MagicMock())
+        auth.message = MagicMock()
+        auth.message.prepare_response.side_effect = lambda resp, status, **_: {
+            **resp,
+            **status,
+        }
+        auth.repository = MagicMock()
+        auth.business_logic = MagicMock()
+        auth.business_logic.extract_authorization_name_from_url.return_value = "authz1"
+        yield auth
+
+    @pytest.fixture
+    def order(self):
+        models_mock = MagicMock()
+        with patch.dict(
+            "sys.modules", {"acme2certifier.acme_srv.db_handler": models_mock}
+        ):
+            from acme2certifier.acme_srv.order import Order
+
+            order_obj = Order(debug=True, server_name="http://srv", logger=MagicMock())
+            order_obj.message = MagicMock()
+            order_obj.message.prepare_response.side_effect = lambda resp, status, **_: {
+                **resp,
+                **status,
+            }
+            order_obj.repository = MagicMock()
+            yield order_obj
+
+    def test_001_authorization_post_refused_no_sweep(self, authorization) -> None:
+        assert authorization.config.expiry_check_disable is False
+        authorization.message.check.return_value = self.REFUSED
+        result = authorization.handle_post_request("{}")
+        assert result["code"] == 400
+        authorization.repository.search_expired_authorizations.assert_not_called()
+        authorization.repository.mark_authorization_as_expired.assert_not_called()
+
+    def test_002_authorization_post_sweeps_after_check(self, authorization) -> None:
+        calls = MagicMock()
+        calls.check.return_value = (
+            200,
+            "ok",
+            "",
+            {"url": "http://srv/acme/authz/authz1"},
+            {},
+            "owner",
+        )
+        calls.details.return_value = {"status": "valid"}
+        authorization.message.check = calls.check
+        authorization.repository.find_authorization_by_name.return_value = {
+            "order__account__name": "owner"
+        }
+        with (
+            patch.object(authorization, "invalidate", calls.sweep),
+            patch.object(authorization, "get_authorization_details", calls.details),
+        ):
+            result = authorization.handle_post_request("content")
+        assert result["code"] == 200
+        assert [call[0] for call in calls.mock_calls] == ["check", "sweep", "details"]
+
+    def test_003_order_post_refused_no_sweep(self, order) -> None:
+        assert order.config.expiry_check_disable is False
+        order.message.check.return_value = self.REFUSED
+        result = order.parse_order_content("{}")
+        assert result["code"] == 400
+        order.repository.orders_invalid_search.assert_not_called()
+        order.repository.order_update.assert_not_called()
+
+    def test_004_order_post_sweeps_after_check(self, order) -> None:
+        calls = MagicMock()
+        calls.check.return_value = (
+            200,
+            None,
+            None,
+            {"url": "http://srv/acme/order/order1"},
+            {},
+            "owner",
+        )
+        calls.parse.return_value = (403, UNAUTHORIZED_TYPE, "detail", None, "order1")
+        order.message.check = calls.check
+        with (
+            patch.object(order, "invalidate_expired_orders", calls.sweep),
+            patch.object(order, "_parse_order_message", calls.parse),
+        ):
+            result = order.parse_order_content("content")
+        assert result["code"] == 403
+        assert [call[0] for call in calls.mock_calls] == ["check", "sweep", "parse"]
