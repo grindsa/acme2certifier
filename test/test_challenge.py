@@ -2440,6 +2440,7 @@ class TestChallenge(unittest.TestCase):
                     "http_01_support": "False",
                     "dns_01_support": "True",
                     "tls_alpn_01_support": "False",
+                    "dns_persist_01_support": "False",
                 }
             }
         }
@@ -2449,6 +2450,7 @@ class TestChallenge(unittest.TestCase):
         self.assertFalse(result["http_01_support"])
         self.assertTrue(result["dns_01_support"])
         self.assertFalse(result["tls_alpn_01_support"])
+        self.assertFalse(result["dns_persist_01_support"])
 
         result_default = self.challenge._get_challenge_profile_settings(
             {"test_kid": {"challenge": {}}}, "test_kid"
@@ -2463,14 +2465,17 @@ class TestChallenge(unittest.TestCase):
             "reverse_address_check": False,
             "http_01_support": False,
             "tls_alpn_01_support": False,
+            "dns_persist_01_support": False,
         }
         self.challenge.config.http_01_support = True
         self.challenge.config.dns_01_support = True
         self.challenge.config.tls_alpn_01_support = True
+        self.challenge.config.dns_persist_01_support = True
         self.challenge.factory = Mock()
         self.challenge.factory.http_01_support = True
         self.challenge.factory.dns_01_support = True
         self.challenge.factory.tls_alpn_01_support = True
+        self.challenge.factory.dns_persist_01_support = True
         mock_registry = Mock()
         mock_registry.get_supported_types.return_value = ["dns-01"]
 
@@ -2488,6 +2493,8 @@ class TestChallenge(unittest.TestCase):
         refresh_mock.assert_called_once()
         self.assertFalse(self.challenge.config.http_01_support)
         self.assertFalse(self.challenge.config.tls_alpn_01_support)
+        self.assertFalse(self.challenge.config.dns_persist_01_support)
+        self.assertFalse(self.challenge.factory.dns_persist_01_support)
         self.assertTrue(self.challenge.config.dns_01_support)
         self.assertEqual(self.challenge.validator_registry, mock_registry)
 
@@ -4140,6 +4147,49 @@ class TestChallenge(unittest.TestCase):
             self.challenge.service.get_challenge_set_for_authorization.call_args
         )
         self.assertTrue(kwargs["read_only"])
+
+    def test_195_apply_eab_profile_settings_dns_persist_disabled(self):
+        """dns_persist_01_support off in EAB profile: type not offered, not validated"""
+        from acme2certifier.acme_srv.challenge_business_logic import ChallengeFactory
+
+        self.challenge.config.dns_persist_01_support = True
+        self.challenge.factory = ChallengeFactory(
+            self.challenge.repository,
+            self.logger,
+            "srv",
+            "/acme/chall/",
+            dns_persist_01_support=True,
+        )
+        self.challenge._refresh_challenge_type_components()
+        self.assertIn(
+            "dns-persist-01",
+            self.challenge.factory._resolve_standard_challenge_types(
+                "dns", "example.com", False
+            ),
+        )
+        self.assertTrue(self.challenge.validator_registry.is_supported("dns-persist-01"))
+
+        settings = self.challenge._get_challenge_profile_settings(
+            {"test_kid": {"challenge": {"dns_persist_01_support": "False"}}},
+            "test_kid",
+        )
+        self.challenge._apply_eab_profile_settings(settings, "test_kid")
+
+        self.assertEqual(
+            ["http-01", "dns-01", "tls-alpn-01"],
+            self.challenge.factory._resolve_standard_challenge_types(
+                "dns", "example.com", False
+            ),
+        )
+        self.assertEqual(
+            ["dns-01"],
+            self.challenge.factory._resolve_standard_challenge_types(
+                "dns", "*.example.com", True
+            ),
+        )
+        self.assertFalse(
+            self.challenge.validator_registry.is_supported("dns-persist-01")
+        )
 
 
 if __name__ == "__main__":

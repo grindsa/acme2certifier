@@ -3674,6 +3674,105 @@ class TestAuthorization(unittest.TestCase):
             read_only=True,
         )
 
+    def test_148_dns_persist_01_support_get_eab_profile(self):
+        """Per-kid dns_persist_01_support of the EAB profile wins over the global one"""
+        auth_details = {"order__account__eab_kid": "kid"}
+        self.authorization.config.dns_persist_01_support = True
+        # EAB profiling not configured: global value
+        self.assertTrue(
+            self.authorization._dns_persist_01_support_get("authz", auth_details)
+        )
+        # profile does not list the key: global value
+        self._mock_eab_profile({"kid": {"challenge": {"http_01_support": "False"}}})
+        self.assertTrue(
+            self.authorization._dns_persist_01_support_get("authz", auth_details)
+        )
+        # account without eab_kid: global value
+        self.assertTrue(self.authorization._dns_persist_01_support_get("authz", {}))
+        # switched off in the profile
+        self._mock_eab_profile(
+            {"kid": {"challenge": {"dns_persist_01_support": "False"}}}
+        )
+        self.assertFalse(
+            self.authorization._dns_persist_01_support_get("authz", auth_details)
+        )
+        # switched on in the profile while off globally
+        self.authorization.config.dns_persist_01_support = False
+        self._mock_eab_profile({"kid": {"challenge": {"dns_persist_01_support": True}}})
+        self.assertTrue(
+            self.authorization._dns_persist_01_support_get("authz", auth_details)
+        )
+
+    def test_149_dns_persist_01_support_get_eab_profile_exception(self):
+        """A failing EAB profile lookup switches dns-persist JIT validation off"""
+        self.authorization.config.dns_persist_01_support = True
+        self.authorization.config.eab_profiling = True
+        mock_context = MagicMock()
+        mock_context.__enter__.side_effect = Exception("fail")
+        self.authorization.config.eab_handler = Mock(return_value=mock_context)
+        self.assertFalse(
+            self.authorization._dns_persist_01_support_get(
+                "authz", {"order__account__eab_kid": "kid"}
+            )
+        )
+        self.mock_logger.error.assert_called()
+
+    def test_150_get_authorization_details_jit_disabled_by_eab_profile(self):
+        """No JIT dns-persist validation for a kid whose EAB profile bars the type"""
+        self._mock_eab_profile(
+            {"kid": {"challenge": {"dns_persist_01_support": "False"}}}
+        )
+        self.authorization.config.dns_persist_01_support = True
+        self.authorization.config.dns_persist_jit_validation = True
+        self.authorization.repository = Mock()
+        self.authorization.repository.find_authorization_by_name.side_effect = [
+            {"name": "authz", "token": "token", "expires": 1234567890},
+            {
+                "status__name": "pending",
+                "type": "dns",
+                "value": "example.com",
+                "order__name": "order",
+                "order__account__name": "account",
+                "order__account__eab_kid": "kid",
+            },
+        ]
+        business_logic = Mock()
+        business_logic.extract_authorization_name_from_url.return_value = "authz"
+        business_logic.resolve_authorization_token_and_expiry.return_value = (
+            "token",
+            1234567890,
+            False,
+        )
+        business_logic.enrich_authorization_with_identifier_info.return_value = (
+            {
+                "status": "pending",
+                "identifier": {"type": "dns", "value": "example.com"},
+            },
+            False,
+        )
+        business_logic.extract_identifier_info_for_challenge.return_value = (
+            "dns",
+            "example.com",
+            False,
+        )
+        self.authorization.business_logic = business_logic
+        challenge_manager = Mock()
+        challenge_manager.get_challenge_set_for_authorization.return_value = [
+            {"type": "dns-01"}
+        ]
+        self.authorization.challenge_manager = challenge_manager
+
+        with patch.object(
+            self.authorization, "_run_jit_dns_validation", return_value=True
+        ) as mock_jit:
+            result = self.authorization.get_authorization_details(
+                "http://example.com/authz/authz"
+            )
+
+        mock_jit.assert_not_called()
+        self.assertEqual(result["status"], "pending")
+        self.assertEqual(result["challenges"], [{"type": "dns-01"}])
+
 
 class TestAuthorizationExceptions(unittest.TestCase):
     # Test custom exception classes
