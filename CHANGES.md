@@ -24,11 +24,20 @@ This is a high-level summary of the most important changes. For a full list of c
 - Security: finalize rejects CSR extensions and attributes the order did not authorize, including CA / OCSP signing extensions. With `csr_binding_strict: False`, the subject CN must also be an order identifier. Mixed TNAuthList orders bind the remaining dns / ip / email names.
 - Security: CA handler HTTP redirects, and `acme_ca_handler` links, must stay on the requested origin / `acme_url`.
 - `acme_ca_handler` refuses a configured ACME profile when the installed `acme` library cannot send `profile` (stock EL8 / EL9 packages). `[CAhandler] profile_ignore_unsupported: True` omits the profile and continues. Default remains refuse. See [`docs/acme_ca.md`](docs/acme_ca.md).
+- Security: enrollment fails closed when configured hooks cannot be loaded. `success_hook` failure no longer leaves the order valid. Path-based plugin loads take a lock so a concurrent finalize cannot skip `pre_hook`.
+- Security: ARI ignores a certid that does not yield serial and AKI, serves local windows for certificates of non-default handlers, and rejects a non-certid lookup string before any upstream fetch.
+- Security: kid-bound ACME requests are refused when the EAB handler is not loaded.
+- Security: `[Challenge] sectigo_sim` stores authorizations `valid` only when `ACME2CERTIFIER_I_KNOW_THE_RISK` is set. See [`docs/security_gate.md`](docs/security_gate.md).
+- Security: `cmp_ca_handler` creates a temp directory only during enroll and deletes it afterwards.
 - Security: revocation fails closed when the stored CA handler cannot be read or the configured issuer did not sign the certificate. CA error details stay hidden unless `ca_error_details_forward` is on.
 - XCA refuses enrollment when the requested template cannot be loaded.
 - MS-ICPR refuses named-pipe login when the CA selects SMB1.
 - mscepces polls a pending request only on the CES origin that returned it.
 - Multi-handler backfill of empty `orders.cahandler` now pins only orders that already have an issued certificate, so pending orders still resolve the handler at first enroll.
+- The WSGI handler keeps stored certificate dates when an update has no timestamps.
+- CMP passes the secret and key passphrases through the openssl child environment, and does not copy RA certificate SANs into the request.
+- Vault roles and DigiCert certificate types must be a single path segment.
+- Finalize does not mark an order valid when the issued certificate could not be stored.
 
 ## Changes in 0.47.3
 
@@ -36,6 +45,7 @@ This is a high-level summary of the most important changes. For a full list of c
 
 - Security: finalize rejects a CSR whose extension list cannot be read, instead of continuing with an incomplete SAN set
 - Security: an exact `prevalidated_domainlist` entry no longer also prevalidates the matching wildcard
+- Security: the HARICA handler no longer rewrites a requested name by stripping a leading `www.`
 - Security: the WSGI SQLite handler rolls back and closes the connection when a database operation fails, so a failed write cannot leave the database locked. Deactivation JWK markers include the account name so two deactivations in the same second stay unique
 - Security: client JWKs are imported with `import_key()`; a `generate` member in the request JWK can no longer make the server create a key
 - Security: the WSGI adapter rejects request bodies larger than 1 MiB with `413` before the body is read or decoded
