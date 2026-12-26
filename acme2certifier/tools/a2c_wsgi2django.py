@@ -1174,7 +1174,30 @@ def _write_import_tables(
         for row in rows:
             handler(row, models)
             imported[key] += 1
+    _reset_id_sequences(models)
     return imported
+
+
+def _reset_id_sequences(models: Any) -> None:
+    """Advance the id sequences of all imported tables beyond the stored ids.
+
+    The import keeps the primary keys of the WSGI database. A backend that
+    hands out ids from a separate sequence (PostgreSQL) leaves that sequence
+    untouched when a row brings its own id, so the first rows the server adds
+    afterwards would reuse ids which are already taken. Django's ``loaddata``
+    finishes the same way; SQLite and MariaDB/MySQL have nothing to reset.
+    """
+    from django.core.management.color import no_style
+    from django.db import connection
+
+    model_list = [getattr(models, CHECK_MODEL_MAP[key]) for key in IMPORT_TABLE_ORDER]
+    statements = connection.ops.sequence_reset_sql(no_style(), model_list)
+    if not statements:
+        return
+    _vlog(f"import: resetting id sequences: {len(statements)} statement(s)")
+    with connection.cursor() as cursor:
+        for statement in statements:
+            cursor.execute(statement)
 
 
 def import_dump(

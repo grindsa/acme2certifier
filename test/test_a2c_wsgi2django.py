@@ -1809,3 +1809,53 @@ def test_089_check_fields_cover_all_django_model_columns() -> None:
         columns = {field.attname for field in model._meta.concrete_fields}
         missing = columns - timestamps - set(migrator.CHECK_FIELDS[table])
         assert not missing, f"{table}: not compared by check: {sorted(missing)}"
+
+
+def test_090_import_resets_id_sequences(
+    clean_django_db: None,
+    sample_dump: Dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Import resets the id sequences once all rows are written."""
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    from acme2certifier.django_app import models as dj_models
+
+    reset_models: List[Any] = []
+    in_transaction: List[bool] = []
+
+    def _sequence_reset_sql(_style: Any, model_list: Sequence[Any]) -> List[str]:
+        reset_models.extend(model_list)
+        in_transaction.append(connection.in_atomic_block)
+        return ["SELECT 'sequence reset'"]
+
+    # the SQLite backend returns no reset statements; fake one that does
+    monkeypatch.setattr(connection.ops, "sequence_reset_sql", _sequence_reset_sql)
+    with CaptureQueriesContext(connection) as queries:
+        migrator.import_dump(sample_dump)
+
+    assert reset_models == [
+        getattr(dj_models, migrator.CHECK_MODEL_MAP[key])
+        for key in migrator.IMPORT_TABLE_ORDER
+    ]
+    # a single call, in the open import transaction and behind the last insert
+    assert in_transaction == [True]
+    statements = [query["sql"] for query in queries]
+    last_insert = max(i for i, sql in enumerate(statements) if "INSERT INTO" in sql)
+    assert statements.index("SELECT 'sequence reset'") > last_insert
+
+
+def test_091_import_dry_run_does_not_reset_id_sequences(
+    clean_django_db: None,
+    sample_dump: Dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Dry-run does not touch the id sequences."""
+    from django.db import connection
+
+    def _sequence_reset_sql(_style: Any, _model_list: Sequence[Any]) -> List[str]:
+        raise AssertionError("id sequences reset by a dry-run")
+
+    monkeypatch.setattr(connection.ops, "sequence_reset_sql", _sequence_reset_sql)
+    migrator.import_dump(sample_dump, dry_run=True)
