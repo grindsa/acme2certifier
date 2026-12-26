@@ -1258,3 +1258,126 @@ def test_468_eab_profile_acme_keyfile_applied_last(logger: logging.Logger) -> No
     assert ["foo", "acme_url", "acme_keyfile"] * 2 == [
         call.args[2] for call in mock_string.call_args_list
     ]
+
+
+@pytest.mark.parametrize(
+    "current, value",
+    [
+        (365, 30),
+        (2.0, 0.5),
+        (None, 30),
+        (False, True),
+    ],
+)
+def test_469_eab_profile_check_numeric_value(
+    logger: logging.Logger, FakeDBStore: type[Any], current: Any, value: Any
+) -> None:
+    """an unquoted number or bool in a profile replaces the handler attribute"""
+    cahandler = FakeDBStore()
+    cahandler.header_info_field = None
+    cahandler.foo = current
+    eab_handler = MagicMock()
+    cahandler.eab_handler = MagicMock()
+    cahandler.eab_handler.return_value.__enter__.return_value = eab_handler
+    eab_handler.eab_profile_get.return_value = {"foo": value, "unknown": 1}
+    assert eab_profile_check(logger, cahandler, "csr", "field") is None
+    assert value == cahandler.foo
+    assert type(value) is type(cahandler.foo)
+    assert not hasattr(cahandler, "unknown")
+
+
+def test_470_eab_profile_check_numeric_value_denied(
+    logger: logging.Logger, FakeDBStore: type[Any]
+) -> None:
+    """a numeric value cannot overwrite an attribute on the profile deny list"""
+    cahandler = FakeDBStore()
+    cahandler.header_info_field = None
+    cahandler.eab_profiling = True
+    eab_handler = MagicMock()
+    cahandler.eab_handler = MagicMock()
+    cahandler.eab_handler.return_value.__enter__.return_value = eab_handler
+    eab_handler.eab_profile_get.return_value = {"eab_profiling": 0}
+    assert eab_profile_check(logger, cahandler, "csr", "field") is None
+    assert cahandler.eab_profiling is True
+
+
+def test_471_eab_profile_check_numeric_value_redacts_credential(
+    logger: logging.Logger,
+    capture_logs: Callable[..., AbstractContextManager[Any]],
+    FakeDBStore: type[Any],
+) -> None:
+    """a numeric value under a credential-like key is set but kept out of the log"""
+    cahandler = FakeDBStore()
+    cahandler.header_info_field = None
+    cahandler.api_password = "old"
+    eab_handler = MagicMock()
+    cahandler.eab_handler = MagicMock()
+    cahandler.eab_handler.return_value.__enter__.return_value = eab_handler
+    eab_handler.eab_profile_get.return_value = {"api_password": 73519264}
+    with capture_logs("test_a2c", level="DEBUG") as lcm:
+        assert eab_profile_check(logger, cahandler, "csr", "field") is None
+    assert 73519264 == cahandler.api_password
+    joined = "\n".join(lcm.output)
+    assert "73519264" not in joined
+    assert "<redacted>" in joined
+
+
+def test_472_eab_profile_check_unsupported_value_logged(
+    logger: logging.Logger,
+    capture_logs: Callable[..., AbstractContextManager[Any]],
+    FakeDBStore: type[Any],
+) -> None:
+    """a value of a type that cannot be applied is skipped and a warning is logged"""
+    cahandler = FakeDBStore()
+    cahandler.header_info_field = None
+    cahandler.foo = "foo"
+    eab_handler = MagicMock()
+    cahandler.eab_handler = MagicMock()
+    cahandler.eab_handler.return_value.__enter__.return_value = eab_handler
+    eab_handler.eab_profile_get.return_value = {"foo": {"bar": 1}}
+    with capture_logs("test_a2c", level="WARNING") as lcm:
+        assert eab_profile_check(logger, cahandler, "csr", "field") is None
+    assert "foo" == cahandler.foo
+    assert (
+        "WARNING:test_a2c:EAB profile: ignoring dict value of attribute: key: foo"
+        in lcm.output
+    )
+
+
+@pytest.mark.parametrize("value", [30, 0.5, False])
+def test_473_eab_profile_revocation_check_scalar_value(
+    logger: logging.Logger, FakeDBStore: type[Any], value: Any
+) -> None:
+    """revocation applies bool and numeric profile values the way enrollment does"""
+    cahandler = FakeDBStore()
+    cahandler.foo = 365
+    eab_handler = MagicMock()
+    cahandler.eab_handler = MagicMock()
+    cahandler.eab_handler.return_value.__enter__.return_value = eab_handler
+    eab_handler.eab_profile_get.return_value = {"foo": value, "eab_profiling": 0}
+    cahandler.eab_profiling = True
+    eab_profile_revocation_check(logger, cahandler, "cert")
+    assert value == cahandler.foo
+    assert type(value) is type(cahandler.foo)
+    assert cahandler.eab_profiling is True
+
+
+def test_474_eab_profile_revocation_check_unsupported_value_logged(
+    logger: logging.Logger,
+    capture_logs: Callable[..., AbstractContextManager[Any]],
+    FakeDBStore: type[Any],
+) -> None:
+    """revocation warns about a profile value of a type that cannot be applied"""
+    cahandler = FakeDBStore()
+    cahandler.foo = "foo"
+    eab_handler = MagicMock()
+    cahandler.eab_handler = MagicMock()
+    cahandler.eab_handler.return_value.__enter__.return_value = eab_handler
+    eab_handler.eab_profile_get.return_value = {"foo": None}
+    with capture_logs("test_a2c", level="WARNING") as lcm:
+        eab_profile_revocation_check(logger, cahandler, "cert")
+    assert "foo" == cahandler.foo
+    assert (
+        "WARNING:test_a2c:EAB profile: ignoring NoneType value of attribute: key: foo"
+        in lcm.output
+    )
