@@ -26,6 +26,13 @@ class FakeDBStore(object):
     pass
 
 
+# order row in the shape Order._get_order_info() hands back
+ORDER1_INFO = {
+    "name": "order1",
+    "identifiers": '[{"type": "dns", "value": "foo.bar"}]',
+}
+
+
 class TestOrderRepository(unittest.TestCase):
     def setUp(self):
 
@@ -297,7 +304,7 @@ class TestOrderClass(unittest.TestCase):
         with patch(
             "acme2certifier.acme_srv.helper.b64_url_recode", return_value="csrval"
         ):
-            self.order._get_order_info = MagicMock(return_value={"name": "order1"})
+            self.order._get_order_info = MagicMock(return_value=ORDER1_INFO)
             cert_mock = MagicMock()
             cert_mock.store_csr.return_value = "cert1"
             cert_mock.enroll_and_store.return_value = (
@@ -1635,7 +1642,7 @@ class TestOrderClass(unittest.TestCase):
             "acme2certifier.acme_srv.helper.b64_url_recode", return_value="csrval"
         ):
             # Found path
-            self.order._get_order_info = MagicMock(return_value={"name": "order1"})
+            self.order._get_order_info = MagicMock(return_value=ORDER1_INFO)
             cert_mock = MagicMock()
             cert_mock.store_csr.return_value = "cert1"
             cert_mock.enroll_and_store.return_value = (None, None)
@@ -1662,7 +1669,7 @@ class TestOrderClass(unittest.TestCase):
         with patch(
             "acme2certifier.acme_srv.helper.b64_url_recode", return_value="csrval"
         ):
-            self.order._get_order_info = MagicMock(return_value={"name": "order1"})
+            self.order._get_order_info = MagicMock(return_value=ORDER1_INFO)
             cert_mock = MagicMock()
             cert_mock.store_csr.return_value = "cert1"
             rej = "urn:ietf:params:acme:error:rejectedIdentifier"
@@ -1687,7 +1694,7 @@ class TestOrderClass(unittest.TestCase):
             "acme2certifier.acme_srv.helper.b64_url_recode", return_value="csrval"
         ):
 
-            self.order._get_order_info = MagicMock(return_value={"name": "order1"})
+            self.order._get_order_info = MagicMock(return_value=ORDER1_INFO)
             cert_mock = MagicMock()
             cert_mock.store_csr.return_value = "cert1"
             cert_mock.enroll_and_store.return_value = (
@@ -1716,7 +1723,7 @@ class TestOrderClass(unittest.TestCase):
         with patch(
             "acme2certifier.acme_srv.helper.b64_url_recode", return_value="csrval"
         ):
-            self.order._get_order_info = MagicMock(return_value={"name": "order1"})
+            self.order._get_order_info = MagicMock(return_value=ORDER1_INFO)
             cert_mock = MagicMock()
             cert_mock.store_csr.return_value = None
             with patch("acme2certifier.acme_srv.order.Certificate") as cert_class:
@@ -1930,7 +1937,7 @@ class TestOrderClass(unittest.TestCase):
             self.order.config.eab_profiling = True
             self.order.config.eab_handler = MagicMock()
             self.order.config.ca_error_details_forward = False
-            self.order._get_order_info = MagicMock(return_value={"name": "order1"})
+            self.order._get_order_info = MagicMock(return_value=ORDER1_INFO)
             self.order._get_order_account_name = MagicMock(return_value="acc1")
             self.order._apply_eab_profile = MagicMock(
                 side_effect=lambda _account: setattr(
@@ -2264,9 +2271,7 @@ class TestOrderClass(unittest.TestCase):
 
     def test_135_process_csr_generic_error(self):
         # Covers lines 681-684: error is not rejectedIdentifier or serverinternal
-        with patch.object(
-            self.order, "_get_order_info", return_value={"name": "order1"}
-        ):
+        with patch.object(self.order, "_get_order_info", return_value=ORDER1_INFO):
             cert_mock = MagicMock()
             cert_mock.store_csr.return_value = "cert1"
             cert_mock.enroll_and_store.return_value = ("someerror", "detail")
@@ -2278,9 +2283,7 @@ class TestOrderClass(unittest.TestCase):
 
     def test_136_process_csr_serverinternal_error(self):
         # Covers lines 684-689: error == serverinternal triggers code=500
-        with patch.object(
-            self.order, "_get_order_info", return_value={"name": "order1"}
-        ):
+        with patch.object(self.order, "_get_order_info", return_value=ORDER1_INFO):
             cert_mock = MagicMock()
             cert_mock.store_csr.return_value = "cert1"
             cert_mock.enroll_and_store.return_value = (
@@ -4612,6 +4615,108 @@ class TestOrderClass(unittest.TestCase):
         )
         self.assertEqual(error, "urn:ietf:params:acme:error:invalidProfile")
         self.assertNotIn("profile", updated_dic)
+
+    def test_281_process_csr_identifier_no_longer_allowed(self):
+        """finalize refuses an order whose identifier the policy no longer permits."""
+        self.order._get_order_info = MagicMock(return_value=ORDER1_INFO)
+        self.order.config.allowed_domainlist = ["*.bar.foo"]
+        with (
+            patch("acme2certifier.acme_srv.order.Certificate") as cert_class,
+        ):
+            with self.assertLogs("test_a2c", level="WARNING") as log_cm:
+                result = self.order._process_csr("order1", "csr", "header")
+        self.assertEqual(
+            (
+                401,
+                self.order.error_msg_dic["rejectedidentifier"],
+                "FQDN/SAN foo.bar not allowed by configuration",
+            ),
+            result,
+        )
+        self.assertIn(
+            "WARNING:test_a2c:Order finalize failed: identifiers not allowed by configuration order=order1",
+            log_cm.output,
+        )
+        cert_class.assert_not_called()
+        self.order.repository.order_update.assert_called_once_with(
+            {"name": "order1", "status": "invalid"}
+        )
+
+    def test_282_process_csr_identifier_refused_by_eab_profile(self):
+        """finalize compares the order with the EAB profile it has just loaded."""
+        self.order.config.eab_profiling = True
+        self.order.config.eab_handler = MagicMock()
+        self.order._get_order_info = MagicMock(
+            return_value={
+                "name": "order1",
+                "identifiers": '[{"type": "ip", "value": "10.0.0.1"}]',
+            }
+        )
+        self.order._get_order_account_name = MagicMock(return_value="acc1")
+        self.order._apply_eab_profile = MagicMock(
+            side_effect=lambda _account: setattr(
+                self.order.config, "allowed_iplist", ["192.168.0.0/24"]
+            )
+        )
+        with patch("acme2certifier.acme_srv.order.Certificate") as cert_class:
+            result = self.order._process_csr("order1", "csr", "header")
+        self.assertEqual(
+            (
+                401,
+                self.order.error_msg_dic["rejectedidentifier"],
+                "IP address 10.0.0.1 not allowed by configuration",
+            ),
+            result,
+        )
+        self.order._apply_eab_profile.assert_called_once_with("acc1")
+        cert_class.assert_not_called()
+        self.order.repository.order_update.assert_called_once_with(
+            {"name": "order1", "status": "invalid"}
+        )
+
+    def test_283_process_csr_stored_identifiers_malformed(self):
+        """finalize refuses an order whose stored identifiers cannot be read."""
+        for order_dic in ({"name": "order1"}, {"identifiers": "[{"}):
+            self.order._get_order_info = MagicMock(return_value=order_dic)
+            with patch("acme2certifier.acme_srv.order.Certificate") as cert_class:
+                with self.assertLogs("test_a2c", level="ERROR") as log_cm:
+                    result = self.order._process_csr("order1", "csr", "header")
+            self.assertEqual(
+                (
+                    400,
+                    self.order.error_msg_dic["malformed"],
+                    "malformed identifiers list",
+                ),
+                result,
+            )
+            self.assertIn(
+                "ERROR:test_a2c:Error while parsing the identifiers of order order1",
+                log_cm.output,
+            )
+            cert_class.assert_not_called()
+
+    def test_284_check_finalize_identifiers_order_update_db_error(self):
+        """a failing status update does not turn the refusal into a pass."""
+        from acme2certifier.acme_srv.order import OrderDatabaseError
+
+        self.order.config.allowed_domainlist = ["*.bar.foo"]
+        self.order.repository.order_update.side_effect = OrderDatabaseError("db")
+        self.assertEqual(
+            (
+                self.order.error_msg_dic["rejectedidentifier"],
+                "FQDN/SAN foo.bar not allowed by configuration",
+            ),
+            self.order._check_finalize_identifiers("order1", ORDER1_INFO),
+        )
+
+    def test_285_check_finalize_identifiers_allowed(self):
+        """identifiers the policy still permits pass and the order is not updated."""
+        self.order.config.allowed_domainlist = ["*.bar"]
+        self.assertEqual(
+            (None, None),
+            self.order._check_finalize_identifiers("order1", ORDER1_INFO),
+        )
+        self.order.repository.order_update.assert_not_called()
 
 
 if __name__ == "__main__":
