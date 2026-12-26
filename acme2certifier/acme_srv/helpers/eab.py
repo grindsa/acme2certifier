@@ -295,7 +295,9 @@ def eab_profile_revocation_check(
                 *CERT_CHAIN_PROFILE_KEYS,
             ):
                 continue
-            if isinstance(value, str):
+            if isinstance(value, (bool, int, float)):
+                _eab_profile_scalar_apply(logger, cahandler, key, value)
+            elif isinstance(value, str):
                 eab_profile_string_check(logger, cahandler, key, value)
             elif isinstance(value, list):
                 # check if we need to execute a function from the handler
@@ -307,8 +309,34 @@ def eab_profile_revocation_check(
                     _result = eab_profile_list_check(
                         logger, cahandler, eab_handler, certificate_raw, key, value
                     )
+            else:
+                _eab_profile_unsupported_warn(logger, key, value)
 
     logger.debug("Helper.eab_profile_revocation_check() ended")
+
+
+def _eab_profile_scalar_apply(
+    logger: logging.Logger, cahandler: Any, key: str, value: Any
+) -> None:
+    """Set a bool, int or float profile value on *cahandler*, type unchanged."""
+    if hasattr(cahandler, key) and not eab_profile_warn_if_denied(logger, key):
+        logger.debug(
+            "Helper.eab_profile_entry_check(): setting attribute: %s to %s",
+            key,
+            eab_profile_value_for_log(key, value),
+        )
+        setattr(cahandler, key, value)
+
+
+def _eab_profile_unsupported_warn(
+    logger: logging.Logger, key: str, value: Any
+) -> None:
+    """Warn about a profile entry of a type that no handler attribute can take."""
+    logger.warning(
+        "EAB profile: ignoring %s value of attribute: key: %s",
+        type(value).__name__,
+        key,
+    )
 
 
 def _eab_profile_list_dispatch(
@@ -341,14 +369,8 @@ def _eab_profile_entry_check(
         return error
     if key == "subject":
         return eab_profile_subject_check(logger, csr, value)
-    if isinstance(value, bool):
-        if hasattr(cahandler, key) and not eab_profile_warn_if_denied(logger, key):
-            logger.debug(
-                "Helper.eab_profile_entry_check(): setting attribute: %s to %s",
-                key,
-                value,
-            )
-            setattr(cahandler, key, value)
+    if isinstance(value, (bool, int, float)):
+        _eab_profile_scalar_apply(logger, cahandler, key, value)
         return None
     if isinstance(value, str):
         eab_profile_string_check(logger, cahandler, key, value)
@@ -357,6 +379,7 @@ def _eab_profile_entry_check(
         return _eab_profile_list_dispatch(
             logger, cahandler, eab_handler, csr, key, value
         )
+    _eab_profile_unsupported_warn(logger, key, value)
     return None
 
 
