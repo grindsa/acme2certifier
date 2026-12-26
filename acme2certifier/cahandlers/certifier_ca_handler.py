@@ -116,16 +116,16 @@ class CAhandler(object):
         self.logger.debug("CAhandler._api_poll() ended")
         return (error, cert_bundle, cert_raw)
 
-    def _api_post(self, url: str, data: Dict[str, str]) -> Dict[str, str]:
+    def _api_post(self, url: str, data: Dict[str, str]) -> Tuple[int, Any]:
         """
         generic wrapper for an API post call
         args:
             url - API URL
             data - data to post
         returns:
-            result of the post command
+            http status code and result of the post command
         """
-        _code, api_response = request_operation(
+        code, api_response = request_operation(
             self.logger,
             url=url,
             method="post",
@@ -138,7 +138,7 @@ class CAhandler(object):
             retry_backoff=self.request_retry_backoff,
         )
 
-        return api_response
+        return code, api_response
 
     def _ca_get(
         self, filter_key: str = None, filter_value: str = None
@@ -217,7 +217,7 @@ class CAhandler(object):
             if self.profile_id:
                 data["profileId"] = self.profile_id
 
-            cert_dic = self._api_post(self.api_host + "/v1/requests", data)
+            _code, cert_dic = self._api_post(self.api_host + "/v1/requests", data)
 
         if not cert_dic:
             cert_dic = ca_dic
@@ -314,19 +314,23 @@ class CAhandler(object):
             "crlReason": rev_reason,
             "invalidityDate": rev_date,
         }
-        cert_dic = self._api_post(status_url, data)
-        if not isinstance(cert_dic, dict):
-            self.logger.error("CA revocation returned an unexpected response")
-            return (
-                500,
-                err_dic["serverinternal"],
-                "CA revocation failed",
-            )
-        if "status" in cert_dic:
+        http_code, cert_dic = self._api_post(status_url, data)
+        if isinstance(cert_dic, dict) and "status" in cert_dic:
             if "message" in cert_dic:
                 return (400, err_dic["alreadyrevoked"], cert_dic["message"])
             return (400, err_dic["alreadyrevoked"], "no details")
-        return (200, None, None)
+        if 200 <= http_code < 300 and isinstance(cert_dic, dict):
+            return (200, None, None)
+        self.logger.error(
+            "Revocation request failed with http status %s: %s",
+            http_code,
+            cert_dic,
+        )
+        return (
+            500,
+            err_dic["serverinternal"],
+            "CA revocation failed",
+        )
 
     def _config_user_load(self, config_dic: Any):
         """load username"""
