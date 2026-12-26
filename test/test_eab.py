@@ -918,7 +918,13 @@ def test_525_eab_profile_revocation_check_list_value(
     eab_handler.eab_profile_get.return_value = {"profile": ["v1", "v2"]}
     cahandler.eab_profile_list_check = MagicMock()
     eab_profile_revocation_check(logger, cahandler, certificate_raw)
-    cahandler.eab_profile_list_check.assert_called_once()
+    cahandler.eab_profile_list_check.assert_called_once_with(
+        eab_handler,
+        "dummy/cert==",
+        "profile",
+        ["v1", "v2"],
+        field_name="cert_raw",
+    )
     assert not mock_b64_url_recode.called
 
 
@@ -941,7 +947,15 @@ def test_526_eab_profile_revocation_check_list_value_fallback(
         "acme2certifier.acme_srv.helpers.eab.eab_profile_list_check"
     ) as mock_list_check:
         eab_profile_revocation_check(logger, cahandler, certificate_raw)
-        mock_list_check.assert_called_once()
+        mock_list_check.assert_called_once_with(
+            logger,
+            cahandler,
+            eab_handler,
+            "dummy/cert==",
+            "profile",
+            ["v1", "v2"],
+            field_name="cert_raw",
+        )
 
 
 def test_675_eab_profile_check_skips_cahandler_name(logger: logging.Logger) -> None:
@@ -1387,3 +1401,79 @@ def test_476_eab_profile_list_check_boolean_attribute(
         logger, cahandler, Mock(spec=[]), "csr", "foo", ["False", "True"]
     )
     assert cahandler.foo is False
+
+
+def test_477_eab_profile_revocation_check_list_value_cert_raw(
+    logger: logging.Logger,
+) -> None:
+    """list values are looked up by the certificate to be revoked"""
+    cahandler = MagicMock()
+    eab_handler = cahandler.eab_handler.return_value.__enter__.return_value
+    eab_handler.eab_profile_get.return_value = {"profile": ["v1", "v2"]}
+    cahandler.eab_profile_list_check = MagicMock(return_value=None)
+    eab_profile_revocation_check(logger, cahandler, "dummy_cert")
+    eab_handler.eab_profile_get.assert_called_once_with(
+        "dummy/cert==", revocation=True
+    )
+    cahandler.eab_profile_list_check.assert_called_once_with(
+        eab_handler, "dummy/cert==", "profile", ["v1", "v2"], field_name="cert_raw"
+    )
+
+
+def test_478_eab_profile_revocation_check_list_value_cert_raw_fallback(
+    logger: logging.Logger,
+) -> None:
+    """list values are looked up by the certificate, fallback to global function"""
+    cahandler = MagicMock()
+    eab_handler = cahandler.eab_handler.return_value.__enter__.return_value
+    eab_handler.eab_profile_get.return_value = {"profile": ["v1", "v2"]}
+    delattr(cahandler, "eab_profile_list_check")
+    with patch(
+        "acme2certifier.acme_srv.helpers.eab.eab_profile_list_check"
+    ) as mock_list_check:
+        mock_list_check.return_value = None
+        eab_profile_revocation_check(logger, cahandler, "dummy_cert")
+        mock_list_check.assert_called_once_with(
+            logger,
+            cahandler,
+            eab_handler,
+            "dummy/cert==",
+            "profile",
+            ["v1", "v2"],
+            field_name="cert_raw",
+        )
+
+
+def test_479_eab_profile_revocation_check_list_value_error(
+    logger: logging.Logger,
+    capture_logs: Callable[..., AbstractContextManager[Any]],
+) -> None:
+    """error returned by the list check gets logged"""
+    cahandler = MagicMock()
+    eab_handler = cahandler.eab_handler.return_value.__enter__.return_value
+    eab_handler.eab_profile_get.return_value = {"profile": ["v1", "v2"]}
+    cahandler.eab_profile_list_check = MagicMock(return_value="error")
+    with capture_logs("test_a2c", level="ERROR") as lcm:
+        eab_profile_revocation_check(logger, cahandler, "dummy_cert")
+    assert (
+        "ERROR:test_a2c:EAB profile revocation check failed for profile: error"
+        in lcm.output
+    )
+
+
+@patch("acme2certifier.acme_srv.helpers.eab.client_parameter_validate")
+def test_480_eab_profile_list_check_field_name(
+    mock_hifv: MagicMock, logger: logging.Logger, FakeDBStore: type[Any]
+) -> None:
+    """test eab_profile_list_check() passes field_name to the lookup"""
+    cahandler = FakeDBStore()
+    cahandler.foo = "foo"
+    eabhandler = Mock()
+    mock_hifv.return_value = ("bar2", None)
+    assert not eab_profile_list_check(
+        logger, cahandler, eabhandler, "cert", "foo", ["bar1", "bar2"], "cert_raw"
+    )
+    mock_hifv.assert_called_once_with(
+        logger, "cert", cahandler, "foo", ["bar1", "bar2"], "cert_raw"
+    )
+    assert "bar2" == cahandler.foo

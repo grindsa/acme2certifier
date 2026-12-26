@@ -1790,7 +1790,9 @@ def header_info_jsonify(logger: logging.Logger, header_info: str) -> Dict[str, s
     return header_info_dic
 
 
-def header_info_lookup(logger, csr: str, header_info_field, key: str) -> str:
+def header_info_lookup(
+    logger, csr: str, header_info_field, key: str, field_name: str = "csr"
+) -> str:
     """lookup header info"""
     logger.debug("Helper.header_info_lookup(%s)", key)
 
@@ -1798,7 +1800,7 @@ def header_info_lookup(logger, csr: str, header_info_field, key: str) -> str:
     from .network import header_info_get  # pylint: disable=C0415
 
     result = None
-    header_info = header_info_get(logger, csr=csr)
+    header_info = header_info_get(logger, csr=csr, field_name=field_name)
 
     if header_info:
         header_info_dic = header_info_jsonify(logger, header_info)
@@ -1887,7 +1889,12 @@ def cahandler_lookup(
 
 
 def client_parameter_validate(
-    logger, csr: str, cahandler, value: str, value_list: List[str]
+    logger,
+    csr: str,
+    cahandler,
+    value: str,
+    value_list: List[str],
+    field_name: str = "csr",
 ) -> Tuple[str, str]:
     """select value from list"""
     logger.debug("Helper.client_parameter_validate(%s)", value)
@@ -1897,12 +1904,15 @@ def client_parameter_validate(
     if cahandler.profiles:
         logger.debug("Helper.client_parameter_validate(): using profile")
         # get profile info
-        client_parameter = profile_lookup(logger, csr)
+        if field_name == "cert_raw":
+            client_parameter = profile_lookup(logger, cert_raw=csr)
+        else:
+            client_parameter = profile_lookup(logger, csr)
     else:
         logger.debug("Helper.client_parameter_validate(): using header info")
         # get header info
         client_parameter = header_info_lookup(
-            logger, csr, cahandler.header_info_field, value
+            logger, csr, cahandler.header_info_field, value, field_name
         )
     if client_parameter:
         if client_parameter in value_list:
