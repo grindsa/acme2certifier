@@ -138,7 +138,8 @@ def run_django_schema_update() -> int:
     if not update_status_fields():
         exit_code = 1
 
-    if not update_db_version():
+    # only a fully updated schema may be stamped; a failed run keeps the old dbversion
+    if exit_code == 0 and not update_db_version():
         exit_code = 1
 
     if exit_code == 0:

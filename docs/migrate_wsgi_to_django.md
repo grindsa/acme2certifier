@@ -74,7 +74,7 @@ Typical root: `/var/www/acme2certifier`.
    ```bash
    export ACME_SRV_CONFIGFILE=/var/www/acme2certifier/acme_srv.cfg
    sed -i 's/^handler:.*/handler: django/' /var/www/acme2certifier/acme_srv.cfg
-   /var/www/acme2certifier/venv/bin/a2c-manage migrate
+   /var/www/acme2certifier/venv/bin/a2c-schema-update --mode django
    /var/www/acme2certifier/venv/bin/a2c-manage loaddata status
    ```
 
@@ -126,7 +126,7 @@ Typical root: `/var/www/acme2certifier`.
 
    ```bash
    export ACME_SRV_CONFIGFILE=/var/www/acme2certifier/acme_srv.cfg
-   sudo -E a2c-manage migrate
+   sudo -E a2c-schema-update --mode django
    sudo -E a2c-manage loaddata status
    ```
 
@@ -173,7 +173,7 @@ Typical root: `/opt/acme2certifier`.
    ```bash
    export ACME_SRV_CONFIGFILE=/opt/acme2certifier/acme_srv.cfg
    export PYTHONPATH=/opt/acme2certifier
-   sudo -E a2c-manage migrate
+   sudo -E a2c-schema-update --mode django
    sudo -E a2c-manage loaddata status
    ```
 

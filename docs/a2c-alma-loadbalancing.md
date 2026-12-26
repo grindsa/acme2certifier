@@ -587,7 +587,7 @@ cn_enforce: True
 
 ```bash
 cd /opt/acme2certifier
-sudo a2c-manage migrate
+sudo a2c-schema-update --mode django
 sudo a2c-manage loaddata status
 ```
 

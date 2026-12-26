@@ -191,7 +191,7 @@ export ACME_SRV_CONFIGFILE=/var/www/acme2certifier/acme_srv.cfg
 export ACME2CERTIFIER_BASE_DIR=/var/www/acme2certifier
 export ACME2CERTIFIER_ALLOWED_HOSTS="acme.example.com,127.0.0.1"
 export ACME2CERTIFIER_SECRET_KEY="$(/var/www/acme2certifier/venv/bin/a2c-django-secret-keygen)"
-sudo -E /var/www/acme2certifier/venv/bin/a2c-manage migrate
+sudo -E /var/www/acme2certifier/venv/bin/a2c-schema-update --mode django
 sudo -E /var/www/acme2certifier/venv/bin/a2c-manage loaddata status
 ```
 
