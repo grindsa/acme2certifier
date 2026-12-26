@@ -569,17 +569,27 @@ class TestOrderClass(unittest.TestCase):
         # test _update_validity_list sets order to ready
         authz_list = [{"name": "auth1", "status__name": "valid"}]
         order_dic = {"status": "pending", "authorizations": []}
-        with patch.object(self.order.repository, "order_update") as mock_update:
+        with patch.object(
+            self.order.repository, "order_update"
+        ) as mock_update, patch.object(
+            self.order.repository, "order_update_if_status"
+        ) as mock_update_if_status:
             self.order._update_validity_list(authz_list, order_dic, "_")
-            mock_update.assert_called_with({"name": "_", "status": "ready"})
+            mock_update_if_status.assert_called_once_with("_", "ready", "pending")
+            mock_update.assert_not_called()
 
     def test_046_update_validity_list_not_ready(self):
         # test _update_validity_list does not set order to ready
         authz_list = [{"name": "auth1", "status__name": "pending"}]
         order_dic = {"status": "pending", "authorizations": []}
-        with patch.object(self.order.repository, "order_update") as mock_update:
+        with patch.object(
+            self.order.repository, "order_update"
+        ) as mock_update, patch.object(
+            self.order.repository, "order_update_if_status"
+        ) as mock_update_if_status:
             self.order._update_validity_list(authz_list, order_dic, "_")
             mock_update.assert_not_called()
+            mock_update_if_status.assert_not_called()
 
     def test_047_get_order_details_with_authz(self):
         # test get_order_details with authorizations
@@ -2023,6 +2033,10 @@ class TestOrderClass(unittest.TestCase):
             authz_list = [{"name": "a", "status__name": "valid"}]
             order_dic = {"status": "pending", "authorizations": []}
             self.order._update_validity_list(authz_list, order_dic, "order1")
+            self.order.repository.order_update_if_status.assert_called_with(
+                "order1", "ready", "pending"
+            )
+            self.order.repository.order_update.assert_not_called()
             # Some invalid
             authz_list = [{"name": "a", "status__name": "invalid"}]
             order_dic = {"status": "pending", "authorizations": []}
@@ -5174,6 +5188,107 @@ class TestOrderClass(unittest.TestCase):
         self.order.repository.update_authorization.assert_not_called()
         record = self.order.repository.add_authorization.call_args.args[0]
         self.assertEqual(record["status"], "pending")
+
+    def test_293_stale_pending_read_keeps_claimed_order(self):
+        """A stale pending snapshot must not reopen a claimed order."""
+        import tempfile
+
+        from acme2certifier.acme_srv.order import OrderRepository
+        from acme2certifier.dbhandlers.wsgi_handler import DBstore
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            dbstore = DBstore(
+                False, self.logger, os.path.join(tmp_dir, "acme_test.db")
+            )
+            dbstore.account_add(
+                {
+                    "alg": "alg1",
+                    "jwk": '{"key": "val"}',
+                    "contact": "c1",
+                    "name": "acct1",
+                }
+            )
+            dbstore.order_add(
+                {
+                    "name": "ord1",
+                    "identifiers": json.dumps(
+                        [{"type": "dns", "value": "example.com"}]
+                    ),
+                    "account": "acct1",
+                    "status": 2,
+                    "expires": "25",
+                }
+            )
+            dbstore.authorization_add(
+                {
+                    "name": "authz1",
+                    "type": "dns",
+                    "value": "example.com",
+                    "order": 1,
+                }
+            )
+            dbstore.authorization_update({"name": "authz1", "status": "valid"})
+            self.order.repository = OrderRepository(dbstore, self.logger)
+            authorization_lookup = dbstore.authorization_lookup
+
+            def _claim_in_between(*args, **kwargs):
+                dbstore.order_update({"name": "ord1", "status": "ready"})
+                self.assertEqual(
+                    1, dbstore.order_update_if_status("ord1", "processing", "ready")
+                )
+                return authorization_lookup(*args, **kwargs)
+
+            with patch.object(
+                dbstore, "authorization_lookup", side_effect=_claim_in_between
+            ):
+                self.order.get_order_details("ord1")
+
+            self.assertEqual(
+                "processing", dbstore.order_lookup("name", "ord1")["status"]
+            )
+
+    def test_294_pending_all_valid_cas_promotes_ready(self):
+        """A still-pending order with valid authorizations becomes ready."""
+        import tempfile
+
+        from acme2certifier.acme_srv.order import OrderRepository
+        from acme2certifier.dbhandlers.wsgi_handler import DBstore
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            dbstore = DBstore(
+                False, self.logger, os.path.join(tmp_dir, "acme_test.db")
+            )
+            dbstore.account_add(
+                {
+                    "alg": "alg1",
+                    "jwk": '{"key": "val"}',
+                    "contact": "c1",
+                    "name": "acct1",
+                }
+            )
+            dbstore.order_add(
+                {
+                    "name": "ord1",
+                    "identifiers": json.dumps(
+                        [{"type": "dns", "value": "example.com"}]
+                    ),
+                    "account": "acct1",
+                    "status": 2,
+                    "expires": "25",
+                }
+            )
+            dbstore.authorization_add(
+                {
+                    "name": "authz1",
+                    "type": "dns",
+                    "value": "example.com",
+                    "order": 1,
+                }
+            )
+            dbstore.authorization_update({"name": "authz1", "status": "valid"})
+            self.order.repository = OrderRepository(dbstore, self.logger)
+            self.order.get_order_details("ord1")
+            self.assertEqual("ready", dbstore.order_lookup("name", "ord1")["status"])
 
 
 if __name__ == "__main__":
