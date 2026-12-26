@@ -361,6 +361,7 @@ class TestACMEHandler(unittest.TestCase):
     @patch("os.path.exists")
     def test_032_tmp_dir_delete(self, mock_exists, mock_remove):
         """test files_delete if file exists"""
+        self.cahandler.tmp_dir = "/tmp/foo"
         mock_exists.return_value = True
         self.cahandler._tmp_dir_delete()
         self.assertTrue(mock_remove.called)
@@ -369,6 +370,7 @@ class TestACMEHandler(unittest.TestCase):
     @patch("os.path.exists")
     def test_033_tmp_dir_delete(self, mock_exists, mock_remove):
         """test files_delete if file exists"""
+        self.cahandler.tmp_dir = "/tmp/foo"
         mock_exists.return_value = False
         self.cahandler._tmp_dir_delete()
         self.assertFalse(mock_remove.called)
@@ -671,6 +673,7 @@ class TestACMEHandler(unittest.TestCase):
             ("Configuration error", None, None, None), self.cahandler.enroll("csr")
         )
 
+    @patch("acme2certifier.cahandlers.cmp_ca_handler.CAhandler._tmp_dir_create")
     @patch("acme2certifier.cahandlers.cmp_ca_handler.CAhandler._certs_bundle")
     @patch("acme2certifier.cahandlers.cmp_ca_handler.CAhandler._tmp_dir_delete")
     @patch("os.path.isfile")
@@ -685,6 +688,7 @@ class TestACMEHandler(unittest.TestCase):
         mock_exists,
         mock_del,
         mock_bundle,
+        mock_create,
     ):
         """test enroll subprocess.call returns 0"""
         self.cahandler.openssl_bin = "openssl_bin"
@@ -706,9 +710,11 @@ class TestACMEHandler(unittest.TestCase):
             {**os.environ, "A2C_CMP_SECRET": "secret"}, mock_call.call_args[1]["env"]
         )
         self.assertTrue(mock_exists.called)
+        self.assertTrue(mock_create.called)
         self.assertTrue(mock_del.called)
         self.assertTrue(mock_bundle.called)
 
+    @patch("acme2certifier.cahandlers.cmp_ca_handler.CAhandler._tmp_dir_create")
     @patch("acme2certifier.cahandlers.cmp_ca_handler.CAhandler._certs_bundle")
     @patch("acme2certifier.cahandlers.cmp_ca_handler.CAhandler._tmp_dir_delete")
     @patch("os.path.isfile")
@@ -716,7 +722,14 @@ class TestACMEHandler(unittest.TestCase):
     @patch("acme2certifier.cahandlers.cmp_ca_handler.CAhandler._opensslcmd_build")
     @patch("acme2certifier.cahandlers.cmp_ca_handler.CAhandler._file_save")
     def test_053_enroll(
-        self, mock_save, mock_build, mock_call, mock_exists, mock_del, mock_bundle
+        self,
+        mock_save,
+        mock_build,
+        mock_call,
+        mock_exists,
+        mock_del,
+        mock_bundle,
+        mock_create,
     ):
         """test enroll subprocess.call returns other than 0"""
         self.cahandler.openssl_bin = "openssl_bin"
@@ -736,9 +749,11 @@ class TestACMEHandler(unittest.TestCase):
         self.assertTrue(mock_build.called)
         self.assertTrue(mock_call.called)
         self.assertTrue(mock_exists.called)
+        self.assertTrue(mock_create.called)
         self.assertTrue(mock_del.called)
         self.assertTrue(mock_bundle.called)
 
+    @patch("acme2certifier.cahandlers.cmp_ca_handler.CAhandler._tmp_dir_create")
     @patch("acme2certifier.cahandlers.cmp_ca_handler.CAhandler._certs_bundle")
     @patch("acme2certifier.cahandlers.cmp_ca_handler.CAhandler._tmp_dir_delete")
     @patch("os.path.isfile")
@@ -746,7 +761,14 @@ class TestACMEHandler(unittest.TestCase):
     @patch("acme2certifier.cahandlers.cmp_ca_handler.CAhandler._opensslcmd_build")
     @patch("acme2certifier.cahandlers.cmp_ca_handler.CAhandler._file_save")
     def test_054_enroll(
-        self, mock_save, mock_build, mock_call, mock_exists, mock_del, mock_bundle
+        self,
+        mock_save,
+        mock_build,
+        mock_call,
+        mock_exists,
+        mock_del,
+        mock_bundle,
+        mock_create,
     ):
         """test enroll tmp_dir does not exists"""
         self.cahandler.openssl_bin = "openssl_bin"
@@ -765,6 +787,7 @@ class TestACMEHandler(unittest.TestCase):
         self.assertTrue(mock_build.called)
         self.assertTrue(mock_call.called)
         self.assertTrue(mock_exists.called)
+        self.assertTrue(mock_create.called)
         self.assertTrue(mock_del.called)
         self.assertFalse(mock_bundle.called)
 
@@ -866,6 +889,90 @@ class TestACMEHandler(unittest.TestCase):
             "10",
         ]
         self.assertEqual(result, self.cahandler._opensslcmd_build())
+
+    @patch("tempfile.mkdtemp")
+    @patch("acme2certifier.cahandlers.cmp_ca_handler.load_config")
+    def test_061_config_load(self, mock_load_cfg, mock_mkdtemp):
+        """test _config_load does not create a temporary directory"""
+        parser = configparser.ConfigParser()
+        parser["CAhandler"] = {"cmp_recipient": "foo"}
+        mock_load_cfg.return_value = parser
+        self.cahandler._config_load()
+        self.assertFalse(mock_mkdtemp.called)
+        self.assertFalse(self.cahandler.tmp_dir)
+        self.assertFalse(self.cahandler.ca_pubs_file)
+        self.assertFalse(self.cahandler.cert_file)
+
+    @patch("tempfile.mkdtemp")
+    @patch("acme2certifier.cahandlers.cmp_ca_handler.load_config")
+    def test_062__enter__(self, mock_load_cfg, mock_mkdtemp):
+        """test context without enrollment does not create a temporary directory"""
+        parser = configparser.ConfigParser()
+        parser["CAhandler"] = {"cmp_recipient": "foo"}
+        mock_load_cfg.return_value = parser
+        with self.cahandler as cahandler:
+            cahandler.revoke("cert", "rev_reason", "rev_date")
+        self.assertFalse(mock_mkdtemp.called)
+        self.assertFalse(self.cahandler.tmp_dir)
+
+    @patch("tempfile.mkdtemp")
+    def test_063_tmp_dir_create(self, mock_mkdtemp):
+        """test tmp_dir_create"""
+        mock_mkdtemp.return_value = "/tmp/foo"
+        self.cahandler._tmp_dir_create()
+        self.assertEqual("/tmp/foo", self.cahandler.tmp_dir)
+        self.assertEqual("/tmp/foo/capubs.pem", self.cahandler.ca_pubs_file)
+        self.assertEqual("/tmp/foo/cert.pem", self.cahandler.cert_file)
+
+    @patch("acme2certifier.cahandlers.cmp_ca_handler.CAhandler._tmp_dir_create")
+    @patch("acme2certifier.cahandlers.cmp_ca_handler.CAhandler._certs_bundle")
+    @patch("acme2certifier.cahandlers.cmp_ca_handler.CAhandler._tmp_dir_delete")
+    @patch("subprocess.call")
+    @patch("acme2certifier.cahandlers.cmp_ca_handler.CAhandler._opensslcmd_build")
+    @patch("acme2certifier.cahandlers.cmp_ca_handler.CAhandler._file_save")
+    def test_064_enroll(
+        self, mock_save, mock_build, mock_call, mock_del, mock_bundle, mock_create
+    ):
+        """test enroll deletes tmp_dir if subprocess.call raises an exception"""
+        self.cahandler.openssl_bin = "openssl_bin"
+        mock_build.return_value = "opensslcmd"
+        mock_call.side_effect = FileNotFoundError("openssl_bin")
+        with self.assertRaises(FileNotFoundError):
+            self.cahandler.enroll("csr")
+        self.assertTrue(mock_create.called)
+        self.assertTrue(mock_save.called)
+        self.assertTrue(mock_call.called)
+        self.assertTrue(mock_del.called)
+        self.assertFalse(mock_bundle.called)
+
+    @patch("subprocess.call")
+    def test_065_enroll(self, mock_call):
+        """test enroll removes the temporary directory it created"""
+        self.cahandler.openssl_bin = "openssl_bin"
+        mock_call.return_value = 25
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            self.assertEqual(
+                ("Enrollment failed", None, None, None), self.cahandler.enroll("csr")
+            )
+        self.assertIn("ERROR:test_a2c:Enrollment failed with rcode: 25", lcm.output)
+        self.assertTrue(self.cahandler.tmp_dir)
+        self.assertFalse(os.path.exists(self.cahandler.tmp_dir))
+        # the next enrollment must get a fresh directory, not the deleted one
+        tmp_dir = self.cahandler.tmp_dir
+        with self.assertLogs("test_a2c", level="INFO"):
+            self.assertEqual(
+                ("Enrollment failed", None, None, None), self.cahandler.enroll("csr")
+            )
+        self.assertNotEqual(tmp_dir, self.cahandler.tmp_dir)
+        self.assertFalse(os.path.exists(self.cahandler.tmp_dir))
+
+    @patch("shutil.rmtree")
+    @patch("os.path.exists")
+    def test_066_tmp_dir_delete(self, mock_exists, mock_remove):
+        """test files_delete is a no-op when tmp_dir is unset"""
+        self.cahandler._tmp_dir_delete()
+        self.assertFalse(mock_exists.called)
+        self.assertFalse(mock_remove.called)
 
 
 if __name__ == "__main__":

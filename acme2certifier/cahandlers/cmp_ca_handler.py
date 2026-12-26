@@ -100,11 +100,6 @@ class CAhandler(object):
         if "popo" not in self.config_dic:
             self.config_dic["popo"] = 0
 
-        # create temporary directory
-        self.tmp_dir = tempfile.mkdtemp()
-        self.ca_pubs_file = f"{self.tmp_dir}/capubs.pem"
-        self.cert_file = f"{self.tmp_dir}/cert.pem"
-
         # defaulting openssl_bin
         if not self.openssl_bin:
             self.logger.warning(
@@ -271,10 +266,22 @@ class CAhandler(object):
             fso.write(content)
         self.logger.debug("CAhandler._file_save() ended")
 
-    def _tmp_dir_delete(self):
+    def _tmp_dir_create(self) -> None:
+        """create temp directory and set file names"""
+        self.logger.debug("CAhandler._tmp_dir_create()")
+
+        self.tmp_dir = tempfile.mkdtemp()
+        self.ca_pubs_file = f"{self.tmp_dir}/capubs.pem"
+        self.cert_file = f"{self.tmp_dir}/cert.pem"
+
+        self.logger.debug("CAhandler._tmp_dir_create() ended with %s", self.tmp_dir)
+
+    def _tmp_dir_delete(self) -> None:
         """delete temp files"""
         self.logger.debug("CAhandler._tmp_dir_delete(%s)", self.tmp_dir)
 
+        if not self.tmp_dir:
+            return
         if os.path.exists(self.tmp_dir):
             shutil.rmtree(self.tmp_dir)
         else:
@@ -289,31 +296,34 @@ class CAhandler(object):
 
         if self.openssl_bin:
 
-            # prepare the CSR to be signed
-            csr = build_pem_file(
-                self.logger, None, b64_url_recode(self.logger, csr), None, True
-            )
-            # dump csr key
-            self._file_save(f"{self.tmp_dir}/csr.pem", csr)
+            # temporary directory lives only as long as this enrollment
+            self._tmp_dir_create()
+            try:
+                # prepare the CSR to be signed
+                csr = build_pem_file(
+                    self.logger, None, b64_url_recode(self.logger, csr), None, True
+                )
+                # dump csr key
+                self._file_save(f"{self.tmp_dir}/csr.pem", csr)
 
-            # build openssl command and run it
-            openssl_cmd = self._opensslcmd_build()
-            # unlike the argument list, the environment is visible to its owner only
-            rcode = subprocess.call(
-                openssl_cmd, env={**os.environ, **self.openssl_env}
-            )
-            if rcode:
-                self.logger.error(f"Enrollment failed with rcode: {rcode}")
-                error = "rc from enrollment not 0"
+                # build openssl command and run it
+                openssl_cmd = self._opensslcmd_build()
+                # unlike the argument list, the environment is visible to its owner only
+                rcode = subprocess.call(
+                    openssl_cmd, env={**os.environ, **self.openssl_env}
+                )
+                if rcode:
+                    self.logger.error(f"Enrollment failed with rcode: {rcode}")
+                    error = "rc from enrollment not 0"
 
-            # generate certificates we need to return
-            if os.path.isfile(f"{self.tmp_dir}/cert.pem"):
-                cert_bundle, cert_raw = self._certs_bundle()
-            else:
-                error = "Enrollment failed"
-
-            # delete temporary files
-            self._tmp_dir_delete()
+                # generate certificates we need to return
+                if os.path.isfile(f"{self.tmp_dir}/cert.pem"):
+                    cert_bundle, cert_raw = self._certs_bundle()
+                else:
+                    error = "Enrollment failed"
+            finally:
+                # delete temporary files
+                self._tmp_dir_delete()
 
         else:
             error = CONFIGURATION_ERROR_DETAIL
