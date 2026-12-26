@@ -14,6 +14,7 @@ from acme2certifier.acme_srv.challenge_validators.dns_persist_validator import (
     ChallengeContext,
 )
 from acme2certifier.acme_srv.helper import (
+    eab_profile_as_bool,
     generate_random_string,
     uts_now,
     uts_to_date_utc,
@@ -732,6 +733,43 @@ class Authorization(object):
             timeout=10,
         )
 
+    def _dns_persist_01_support_get(
+        self, authz_name: str, auth_details: Optional[Dict[str, str]]
+    ) -> bool:
+        """Return dns_persist_01_support as it applies to the account's EAB profile."""
+        dns_persist_01_support = getattr(self.config, "dns_persist_01_support", False)
+        eab_kid = auth_details.get("order__account__eab_kid") if auth_details else None
+        if not eab_kid or not (self.config.eab_profiling and self.config.eab_handler):
+            return dns_persist_01_support
+
+        try:
+            with self.config.eab_handler(self.logger) as eab_handler:
+                from acme2certifier.acme_srv.helpers.eab_profile import (  # pylint: disable=C0415
+                    eab_profile_kid_entry_get,
+                )
+
+                profile_dic = eab_handler.key_file_load()
+                entry = eab_profile_kid_entry_get(profile_dic, eab_kid)
+                challenge_cfg = entry.get("challenge", {})
+                if (
+                    isinstance(challenge_cfg, dict)
+                    and "dns_persist_01_support" in challenge_cfg
+                ):
+                    dns_persist_01_support = eab_profile_as_bool(
+                        challenge_cfg["dns_persist_01_support"]
+                    )
+        except Exception as err:
+            self.logger.error(
+                "EAB challenge profile lookup failed for authorization %s (kid: %s): %s",
+                authz_name,
+                eab_kid,
+                err,
+            )
+            # fail closed: without a readable profile there is no JIT shortcut
+            return False
+
+        return dns_persist_01_support
+
     def _run_jit_dns_validation(
         self,
         authz_name: str,
@@ -863,8 +901,8 @@ class Authorization(object):
         if (
             not read_only
             and id_type == "dns"
-            and getattr(self.config, "dns_persist_01_support", False)
             and getattr(self.config, "dns_persist_jit_validation", False)
+            and self._dns_persist_01_support_get(authz_name, auth_details)
         ):
             jit_valid = self._run_jit_dns_validation(
                 authz_name, token, id_value, auth_details, is_wildcard=is_wildcard

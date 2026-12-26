@@ -82,6 +82,7 @@ CHALLENGE_TYPE_SUPPORT_KEYS = (
     "http_01_support",
     "dns_01_support",
     "tls_alpn_01_support",
+    "dns_persist_01_support",
 )
 
 
@@ -1163,6 +1164,7 @@ class Challenge:
             self.factory.http_01_support = self.config.http_01_support
             self.factory.dns_01_support = self.config.dns_01_support
             self.factory.tls_alpn_01_support = self.config.tls_alpn_01_support
+            self.factory.dns_persist_01_support = self.config.dns_persist_01_support
 
     def _ensure_components_initialized(self):
         """Ensure factory and service components are initialized."""
