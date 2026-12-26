@@ -7,7 +7,7 @@ import functools
 import sqlite3
 import json
 import threading
-from typing import List, Tuple, Dict
+from typing import List, Tuple, Dict, Optional
 import os
 
 # pylint: disable=E0401
@@ -950,6 +950,42 @@ class DBstore(object):
             self._db_close()
         self.logger.debug("DBStore.account_update() ended")
         return result
+
+    def account_update_if_jwk(
+        self,
+        name: str,
+        new_jwk: str,
+        expected_jwk: str,
+        new_alg: Optional[str] = None,
+    ) -> int:
+        """Replace the account key only while the stored key is the expected one."""
+        self.logger.debug("DBStore.account_update_if_jwk(%s)", name)
+        self._db_open()
+        if new_alg:
+            self.cursor.execute(
+                """UPDATE account SET jwk = :new_jwk, alg = :new_alg
+                   WHERE name = :name AND status_id = 5 AND jwk = :expected_jwk""",
+                {
+                    "name": name,
+                    "new_jwk": new_jwk,
+                    "expected_jwk": expected_jwk,
+                    "new_alg": new_alg,
+                },
+            )
+        else:
+            self.cursor.execute(
+                """UPDATE account SET jwk = :new_jwk
+                   WHERE name = :name AND status_id = 5 AND jwk = :expected_jwk""",
+                {
+                    "name": name,
+                    "new_jwk": new_jwk,
+                    "expected_jwk": expected_jwk,
+                },
+            )
+        updated = self.cursor.rowcount
+        self._db_close()
+        self.logger.debug("DBStore.account_update_if_jwk() ended with: %s", updated)
+        return updated
 
     def accountlist_get(self) -> Tuple[List[str], List[str]]:
         """accountlist_get"""

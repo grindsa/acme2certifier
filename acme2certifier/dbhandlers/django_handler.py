@@ -211,6 +211,24 @@ class DBstore(object):
         self.logger.debug("acct_id(%s)", result)
         return result
 
+    def account_update_if_jwk(
+        self,
+        name: str,
+        new_jwk: str,
+        expected_jwk: str,
+        new_alg: Optional[str] = None,
+    ) -> int:
+        """Replace the account key only while the stored key is the expected one."""
+        self.logger.debug("DBStore.account_update_if_jwk(%s)", name)
+        update_dic = {"jwk": new_jwk}
+        if new_alg:
+            update_dic["alg"] = new_alg
+        updated = Account.objects.filter(
+            name=name, status_id=5, jwk=expected_jwk
+        ).update(**update_dic)
+        self.logger.debug("DBStore.account_update_if_jwk() ended with: %s", updated)
+        return updated
+
     def accountlist_get(self) -> Tuple[List[str], QuerySet]:
         """accountlist_get"""
         self.logger.debug("DBStore.accountlist_get()")

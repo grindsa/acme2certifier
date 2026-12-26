@@ -1116,6 +1116,39 @@ class TestDjangoHandler(unittest.TestCase):
         )
         self.assertFalse(Account.objects.filter(name="acctMissing").exists())
 
+    def test_059_account_update_if_jwk(self) -> None:
+        """key-change write succeeds once while the expected key is stored"""
+        account = self._seed_account("acctJwk")
+        old_jwk = account.jwk
+        self.assertEqual(
+            1,
+            self.dbstore.account_update_if_jwk(
+                "acctJwk", _jwk_str("new"), old_jwk, "ES256"
+            ),
+        )
+        stored = Account.objects.get(name="acctJwk")
+        self.assertEqual(_jwk_str("new"), stored.jwk)
+        self.assertEqual("ES256", stored.alg)
+        self.assertEqual(
+            0,
+            self.dbstore.account_update_if_jwk(
+                "acctJwk", _jwk_str("other"), old_jwk, "RS256"
+            ),
+        )
+        stored = Account.objects.get(name="acctJwk")
+        self.assertEqual(_jwk_str("new"), stored.jwk)
+        self.assertEqual("ES256", stored.alg)
+        stored.status_id = 7
+        stored.jwk = "DEACTIVATED"
+        stored.save()
+        self.assertEqual(
+            0,
+            self.dbstore.account_update_if_jwk(
+                "acctJwk", _jwk_str("late"), "DEACTIVATED", "ES256"
+            ),
+        )
+        self.assertEqual("DEACTIVATED", Account.objects.get(name="acctJwk").jwk)
+
 
 class TestDjangoHandlerInitializeReload(unittest.TestCase):
     """cover initialize monkey_patches import for Django < 4 via reload"""
