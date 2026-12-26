@@ -3667,3 +3667,58 @@ def test_285_filter_http01_target_ips_strict_ipv4_mapped(
         )
     assert [] == allowed
     assert "No allowed address for HTTP-01 validation" == err
+
+
+def test_286_request_deadline_shuts_down_watched_socket() -> None:
+    """The deadline ends a read that no socket timeout would end"""
+    import socket
+
+    from acme2certifier.acme_srv.helpers import network
+
+    peer, sock = socket.socketpair()
+    late_peer, late_sock = socket.socketpair()
+    try:
+        sock.settimeout(5)
+        late_sock.settimeout(5)
+        with network.RequestDeadline(0.05) as guard:
+            assert network._request_deadline_watch(sock) is sock
+            # nothing is ever sent: the read can only end through the deadline
+            assert b"" == sock.recv(1)
+            assert guard.expired
+            # a socket registered once the deadline is over is shut down right
+            # away, and a peer that has closed already raises nothing
+            late_peer.close()
+            guard.watch(late_sock)
+            assert b"" == late_sock.recv(1)
+    finally:
+        for ele in (peer, sock, late_peer, late_sock):
+            ele.close()
+
+
+def test_287_request_deadline_released_after_request() -> None:
+    """Leaving the request stops the timer and releases the watched sockets"""
+    import socket
+
+    from acme2certifier.acme_srv.helpers import network
+
+    peer, sock = socket.socketpair()
+    try:
+        with network.RequestDeadline(60) as outer:
+            with network.RequestDeadline(60) as guard:
+                assert network._request_deadline_tls.active is guard
+                network._request_deadline_watch(sock)
+                watched = list(guard._socks)
+            assert network._request_deadline_tls.active is outer
+        assert network._request_deadline_tls.active is None
+        assert guard._timer.finished.is_set()
+        assert [-1] == [dup.fileno() for dup in watched]
+        assert not guard.expired
+        # without a request in progress a socket passes through untouched
+        with patch.object(network.RequestDeadline, "watch") as mock_watch:
+            assert network._request_deadline_watch(peer) is peer
+        mock_watch.assert_not_called()
+        sock.send(b"a")
+        assert b"a" == peer.recv(1)
+    finally:
+        peer.close()
+        sock.close()

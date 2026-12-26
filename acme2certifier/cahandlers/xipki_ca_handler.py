@@ -16,6 +16,7 @@ from requests.auth import HTTPBasicAuth
 
 # pylint: disable=e0401
 from acme2certifier.acme_srv.helper import (
+    RequestDeadline,
     b64_encode,
     b64_url_recode,
     cert_der2pem,
@@ -167,22 +168,37 @@ class CAhandler(object):
         code = 500
         content = b""
         text = ""
+        # the timeout of requests restarts with every socket read, so a reply
+        # sent byte by byte never reaches it: the guard bounds the whole request
+        guard = RequestDeadline(self.request_timeout)
         try:
-            response = self.session.request(
-                method=method,
-                url=url,
-                data=data,
-                headers=headers,
-                verify=self.ca_bundle,
-                proxies=self.proxy,
-                timeout=self.request_timeout,
-            )
-            code = response.status_code
-            content = response.content or b""
-            text = response.text or ""
+            with guard:
+                # only connections opened while the guard is active are known
+                # to it: drop any that an earlier request left in the pool
+                self.session.close()
+                response = self.session.request(
+                    method=method,
+                    url=url,
+                    data=data,
+                    headers=headers,
+                    verify=self.ca_bundle,
+                    proxies=self.proxy,
+                    timeout=self.request_timeout,
+                )
+                code = response.status_code
+                content = response.content or b""
+                text = response.text or ""
         except Exception as err:
-            self.logger.error("HTTP request failed: %s", err)
+            if not guard.expired:
+                self.logger.error("HTTP request failed: %s", err)
             text = str(err)
+        if guard.expired:
+            # a socket the guard shut down may surface as an error or as the
+            # ordinary end of a reply: nothing that was read is to be trusted
+            code = 500
+            content = b""
+            text = f"no complete reply within {self.request_timeout} seconds"
+            self.logger.error("HTTP request failed: %s", text)
         self.logger.debug("CAhandler._http_request() ended with: %s", code)
         return code, content, text
 

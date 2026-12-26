@@ -6,11 +6,14 @@
 import base64
 import configparser
 import datetime
+import http.server
 import logging
 import os
 import sys
+import threading
+import time
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, PropertyMock, patch
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -693,6 +696,85 @@ class TestACMEHandler(unittest.TestCase):
                 {"http": "http://labproxy:3128", "https": "http://labproxy:3128"},
                 self.cahandler.proxy,
             )
+
+    def test_042_http_request_trickled_reply(self):
+        """request_timeout limits the whole request, not each single read"""
+
+        class _Gateway(http.server.BaseHTTPRequestHandler):
+            """answers /cacerts; any other reply trickles in byte by byte"""
+
+            protocol_version = "HTTP/1.1"
+
+            def do_GET(self):  # pylint: disable=C0103
+                """handle GET"""
+                if self.path == "/cacerts":
+                    self.send_response(200)
+                    self.send_header("Content-Length", "4")
+                    self.end_headers()
+                    self.wfile.write(b"cert")
+                    return
+                self.wfile.write(b"HTTP/1.1 200 OK\r\nX-Trickle: ")
+                try:
+                    for _ in range(100):
+                        self.wfile.write(b"a")
+                        self.wfile.flush()
+                        time.sleep(0.05)
+                except OSError:
+                    pass
+                self.close_connection = True
+
+            def log_message(self, *_args):
+                """no logging"""
+
+        gateway = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Gateway)
+        gateway.daemon_threads = True
+        threading.Thread(target=gateway.serve_forever, daemon=True).start()
+        self.addCleanup(gateway.server_close)
+        self.addCleanup(gateway.shutdown)
+        url = f"http://127.0.0.1:{gateway.server_address[1]}"
+
+        self.cahandler.api_user = "api_user"
+        self.cahandler.api_password = "api_password"
+        self.cahandler._auth_set()
+        self.addCleanup(self.cahandler.session.close)
+        self.cahandler.request_timeout = 0.5
+        reply = self.cahandler._http_request("GET", f"{url}/cacerts")
+        self.assertEqual((200, b"cert", "cert"), reply)
+        # no gap between two bytes comes anywhere near request_timeout
+        start = time.monotonic()
+        with self.assertLogs("test_a2c", level="ERROR") as lcm:
+            code, content, text = self.cahandler._http_request("GET", f"{url}/cacert")
+        self.assertLess(time.monotonic() - start, 3)
+        self.assertEqual(500, code)
+        self.assertEqual(b"", content)
+        self.assertEqual("no complete reply within 0.5 seconds", text)
+        self.assertEqual([f"ERROR:test_a2c:HTTP request failed: {text}"], lcm.output)
+        # the handler still gets a good reply afterwards
+        reply = self.cahandler._http_request("GET", f"{url}/cacerts")
+        self.assertEqual((200, b"cert", "cert"), reply)
+
+    def test_043_http_request_reply_ended_by_timeout(self):
+        """a reply that ends because request_timeout closed the socket is not used"""
+        from acme2certifier.acme_srv.helpers import network
+
+        def _content() -> bytes:
+            # the timer firing while the body is still being read
+            network._request_deadline_tls.active._expire()
+            return b"trunc"
+
+        response = Mock()
+        response.status_code = 200
+        type(response).content = PropertyMock(side_effect=_content)
+        response.text = "trunc"
+        self.cahandler.session = Mock()
+        self.cahandler.session.request.return_value = response
+        self.cahandler.request_timeout = 5
+        with self.assertLogs("test_a2c", level="ERROR"):
+            code, content, text = self.cahandler._http_request("GET", "https://example")
+        self.assertEqual(500, code)
+        self.assertEqual(b"", content)
+        self.assertEqual("no complete reply within 5 seconds", text)
+        self.assertIsNone(network._request_deadline_tls.active)
 
 
 if __name__ == "__main__":

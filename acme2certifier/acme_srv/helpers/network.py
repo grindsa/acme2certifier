@@ -265,6 +265,8 @@ def dns_server_list_load() -> List[str]:
 _dns_connect_tls = threading.local()
 _dns_connect_install_lock = threading.Lock()
 _dns_connect_wrapper_installed = False
+# Per thread: the RequestDeadline of the HTTP request this thread is running.
+_request_deadline_tls = threading.local()
 
 
 def _first_resolved_address(
@@ -278,6 +280,73 @@ def _first_resolved_address(
     return fallback
 
 
+class RequestDeadline:
+    """Upper bound on the total duration of an outbound HTTP request.
+
+    The timeout handed to requests is applied to each ``recv()`` on its own,
+    so a peer that sends its response headers or body a byte at a time never
+    exceeds it. While this guard is active, every socket that urllib3 connects
+    in the calling thread is registered with it and shut down when *timeout*
+    seconds are over, which ends the read that is blocked on it. Connections
+    that were opened before the guard became active are not covered.
+    """
+
+    def __init__(self, timeout: float) -> None:
+        self.expired = False
+        self._outer: Optional["RequestDeadline"] = None
+        self._socks: List[socket.socket] = []
+        self._lock = threading.Lock()
+        self._timer = threading.Timer(timeout, self._expire)
+        self._timer.daemon = True
+
+    def __enter__(self) -> "RequestDeadline":
+        _ensure_custom_dns_connect_wrapper()
+        self._outer = getattr(_request_deadline_tls, "active", None)
+        _request_deadline_tls.active = self
+        self._timer.start()
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        _request_deadline_tls.active = self._outer
+        self._timer.cancel()
+        with self._lock:
+            for sock in self._socks:
+                sock.close()
+            self._socks = []
+
+    def watch(self, sock: socket.socket) -> None:
+        """Register a connected socket of the request."""
+        # Hold a duplicate of the descriptor: wrapping the socket in TLS
+        # detaches the original object, and the duplicate is ours to close.
+        sock = socket.fromfd(sock.fileno(), sock.family, sock.type, sock.proto)
+        with self._lock:
+            self._socks.append(sock)
+            if self.expired:
+                self._shutdown(sock)
+
+    def _expire(self) -> None:
+        with self._lock:
+            self.expired = True
+            for sock in self._socks:
+                self._shutdown(sock)
+
+    @staticmethod
+    def _shutdown(sock: socket.socket) -> None:
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            # the connection is gone already
+            pass
+
+
+def _request_deadline_watch(sock: socket.socket) -> socket.socket:
+    """Hand a new socket to the RequestDeadline of this thread, if there is one."""
+    deadline = getattr(_request_deadline_tls, "active", None)
+    if deadline is not None:
+        deadline.watch(sock)
+    return sock
+
+
 def _thread_local_create_connection(address, *args, **kwargs):  # pragma: no cover
     """urllib3 create_connection that optionally uses configured DNS servers."""
     host, port = address
@@ -286,11 +355,21 @@ def _thread_local_create_connection(address, *args, **kwargs):  # pragma: no cov
         resolved, _invalid, _error = fqdn_resolve(host, dns_server_list)
         host = _first_resolved_address(resolved, host)
     # pylint: disable=W0212
-    return connection._orig_create_connection((host, port), *args, **kwargs)
+    return _request_deadline_watch(
+        connection._orig_create_connection((host, port), *args, **kwargs)
+    )
+
+
+def _thread_local_socks_create_connection(
+    *args: Any, **kwargs: Any
+) -> socket.socket:  # pragma: no cover
+    """PySocks create_connection, which urllib3 calls for SOCKS proxies."""
+    # pylint: disable=W0212
+    return _request_deadline_watch(socks._orig_create_connection(*args, **kwargs))
 
 
 def _ensure_custom_dns_connect_wrapper() -> None:
-    """Install the thread-local urllib3 create_connection wrapper once."""
+    """Install the thread-local urllib3/PySocks create_connection wrappers once."""
     global _dns_connect_wrapper_installed
     if _dns_connect_wrapper_installed:
         return
@@ -301,6 +380,9 @@ def _ensure_custom_dns_connect_wrapper() -> None:
         if getattr(connection, "_orig_create_connection", None) is None:
             connection._orig_create_connection = connection.create_connection
         connection.create_connection = _thread_local_create_connection
+        if getattr(socks, "_orig_create_connection", None) is None:
+            socks._orig_create_connection = socks.create_connection
+        socks.create_connection = _thread_local_socks_create_connection
         _dns_connect_wrapper_installed = True
 
 
