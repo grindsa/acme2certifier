@@ -80,7 +80,7 @@ class CAhandler(object):
         self.username = None
         self.password = None
         self.organization_name = None
-        self.certtype = "STANDARD_SSL"
+        self.cert_type = "STANDARD_SSL"
         self.cert_validity_days = 365
         self.entrust_root_cert = ENTRUST_ROOT_CA
         self.proxy = None
@@ -107,6 +107,15 @@ class CAhandler(object):
 
     def __exit__(self, *args):
         """cose the connection at the end of the context"""
+
+    @property
+    def certtype(self) -> str:
+        """old name of cert_type, still accepted as key of an eab-profile"""
+        return self.cert_type
+
+    @certtype.setter
+    def certtype(self, value: str) -> None:
+        self.cert_type = value
 
     def _api_get(self, url: str) -> Tuple[int, Dict[str, str]]:
         """post data to API"""
@@ -233,8 +242,13 @@ class CAhandler(object):
             self.organization_name = config_dic.get(
                 "CAhandler", "organization_name", fallback=self.organization_name
             )
-            self.certtype = config_dic.get(
-                "CAhandler", "certtype", fallback="STANDARD_SSL"
+            # the option was named "certtype" in earlier releases
+            self.cert_type = config_dic.get(
+                "CAhandler",
+                "cert_type",
+                fallback=config_dic.get(
+                    "CAhandler", "certtype", fallback=self.cert_type
+                ),
             )
             self._config_session_load(config_dic)
 
@@ -555,7 +569,7 @@ class CAhandler(object):
             "cn": cn,
             "org": self.organization_name,
             "endUserKeyStorageAgreement": True,
-            "certType": self.certtype,
+            "certType": self.cert_type,
             "certExpiryDate": certexpirydate.strftime("%Y-%m-%d"),
         }
 

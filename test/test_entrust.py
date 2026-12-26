@@ -300,7 +300,7 @@ class TestACMEHandler(unittest.TestCase):
         self.assertFalse(self.cahandler.username)
         self.assertFalse(self.cahandler.password)
         self.assertFalse(self.cahandler.organization_name)
-        self.assertEqual("STANDARD_SSL", self.cahandler.certtype)
+        self.assertEqual("STANDARD_SSL", self.cahandler.cert_type)
         self.assertFalse(self.cahandler.allowed_domainlist)
         self.assertEqual("hil", self.cahandler.header_info_field)
 
@@ -335,7 +335,7 @@ class TestACMEHandler(unittest.TestCase):
         self.assertFalse(self.cahandler.username)
         self.assertFalse(self.cahandler.password)
         self.assertFalse(self.cahandler.organization_name)
-        self.assertEqual("STANDARD_SSL", self.cahandler.certtype)
+        self.assertEqual("STANDARD_SSL", self.cahandler.cert_type)
         self.assertFalse(self.cahandler.allowed_domainlist)
         self.assertEqual("hil", self.cahandler.header_info_field)
 
@@ -368,7 +368,7 @@ class TestACMEHandler(unittest.TestCase):
         self.assertFalse(self.cahandler.username)
         self.assertFalse(self.cahandler.password)
         self.assertFalse(self.cahandler.organization_name)
-        self.assertEqual("STANDARD_SSL", self.cahandler.certtype)
+        self.assertEqual("STANDARD_SSL", self.cahandler.cert_type)
         self.assertFalse(self.cahandler.allowed_domainlist)
         self.assertEqual("hil", self.cahandler.header_info_field)
 
@@ -403,7 +403,7 @@ class TestACMEHandler(unittest.TestCase):
         self.assertFalse(self.cahandler.username)
         self.assertFalse(self.cahandler.password)
         self.assertFalse(self.cahandler.organization_name)
-        self.assertEqual("STANDARD_SSL", self.cahandler.certtype)
+        self.assertEqual("STANDARD_SSL", self.cahandler.cert_type)
         self.assertFalse(self.cahandler.allowed_domainlist)
         self.assertEqual("hil", self.cahandler.header_info_field)
 
@@ -443,7 +443,7 @@ class TestACMEHandler(unittest.TestCase):
         self.assertFalse(self.cahandler.username)
         self.assertFalse(self.cahandler.password)
         self.assertFalse(self.cahandler.organization_name)
-        self.assertEqual("STANDARD_SSL", self.cahandler.certtype)
+        self.assertEqual("STANDARD_SSL", self.cahandler.cert_type)
         self.assertFalse(self.cahandler.allowed_domainlist)
         self.assertEqual("hil", self.cahandler.header_info_field)
 
@@ -478,7 +478,7 @@ class TestACMEHandler(unittest.TestCase):
         self.assertFalse(self.cahandler.username)
         self.assertFalse(self.cahandler.password)
         self.assertFalse(self.cahandler.organization_name)
-        self.assertEqual("STANDARD_SSL", self.cahandler.certtype)
+        self.assertEqual("STANDARD_SSL", self.cahandler.cert_type)
         self.assertFalse(self.cahandler.allowed_domainlist)
         self.assertEqual("hil", self.cahandler.header_info_field)
 
@@ -518,7 +518,7 @@ class TestACMEHandler(unittest.TestCase):
         self.assertFalse(self.cahandler.username)
         self.assertFalse(self.cahandler.password)
         self.assertFalse(self.cahandler.organization_name)
-        self.assertEqual("STANDARD_SSL", self.cahandler.certtype)
+        self.assertEqual("STANDARD_SSL", self.cahandler.cert_type)
         self.assertFalse(self.cahandler.allowed_domainlist)
         self.assertEqual("hil", self.cahandler.header_info_field)
 
@@ -553,7 +553,7 @@ class TestACMEHandler(unittest.TestCase):
         self.assertEqual("username", self.cahandler.username)
         self.assertFalse(self.cahandler.password)
         self.assertFalse(self.cahandler.organization_name)
-        self.assertEqual("STANDARD_SSL", self.cahandler.certtype)
+        self.assertEqual("STANDARD_SSL", self.cahandler.cert_type)
         self.assertFalse(self.cahandler.allowed_domainlist)
         self.assertEqual("hil", self.cahandler.header_info_field)
 
@@ -588,7 +588,7 @@ class TestACMEHandler(unittest.TestCase):
         self.assertFalse(self.cahandler.username)
         self.assertEqual("password", self.cahandler.password)
         self.assertFalse(self.cahandler.organization_name)
-        self.assertEqual("STANDARD_SSL", self.cahandler.certtype)
+        self.assertEqual("STANDARD_SSL", self.cahandler.cert_type)
         self.assertFalse(self.cahandler.allowed_domainlist)
         self.assertEqual("hil", self.cahandler.header_info_field)
 
@@ -623,7 +623,7 @@ class TestACMEHandler(unittest.TestCase):
         self.assertFalse(self.cahandler.username)
         self.assertFalse(self.cahandler.password)
         self.assertEqual("organization_name", self.cahandler.organization_name)
-        self.assertEqual("STANDARD_SSL", self.cahandler.certtype)
+        self.assertEqual("STANDARD_SSL", self.cahandler.cert_type)
         self.assertFalse(self.cahandler.allowed_domainlist)
         self.assertEqual("hil", self.cahandler.header_info_field)
 
@@ -658,7 +658,7 @@ class TestACMEHandler(unittest.TestCase):
         self.assertFalse(self.cahandler.username)
         self.assertFalse(self.cahandler.password)
         self.assertFalse(self.cahandler.organization_name)
-        self.assertEqual("certtype", self.cahandler.certtype)
+        self.assertEqual("certtype", self.cahandler.cert_type)
         self.assertFalse(self.cahandler.allowed_domainlist)
         self.assertEqual("hil", self.cahandler.header_info_field)
 
@@ -693,7 +693,7 @@ class TestACMEHandler(unittest.TestCase):
         self.assertFalse(self.cahandler.username)
         self.assertFalse(self.cahandler.password)
         self.assertFalse(self.cahandler.organization_name)
-        self.assertEqual("STANDARD_SSL", self.cahandler.certtype)
+        self.assertEqual("STANDARD_SSL", self.cahandler.cert_type)
         self.assertEqual(["foo", "bar"], self.cahandler.allowed_domainlist)
         self.assertEqual("hil", self.cahandler.header_info_field)
 
@@ -728,7 +728,7 @@ class TestACMEHandler(unittest.TestCase):
         self.assertFalse(self.cahandler.username)
         self.assertFalse(self.cahandler.password)
         self.assertFalse(self.cahandler.organization_name)
-        self.assertEqual("STANDARD_SSL", self.cahandler.certtype)
+        self.assertEqual("STANDARD_SSL", self.cahandler.cert_type)
         self.assertEqual("failed to parse", self.cahandler.allowed_domainlist)
         self.assertEqual("hil", self.cahandler.header_info_field)
 
@@ -1740,6 +1740,71 @@ class TestACMEHandler(unittest.TestCase):
         self.assertEqual("stop", self.cahandler._enroll_check("csr"))
         self.assertEqual(("kid-cert", "kid-key"), self.cahandler.session.cert)
         self.assertEqual(("kid", "kid-password"), self.cahandler.session.auth)
+
+    @patch("acme2certifier.cahandlers.entrust_ca_handler.config_headerinfo_load")
+    @patch("acme2certifier.cahandlers.entrust_ca_handler.config_eab_profile_load")
+    @patch("acme2certifier.cahandlers.entrust_ca_handler.CAhandler._config_root_load")
+    @patch(
+        "acme2certifier.cahandlers.entrust_ca_handler.CAhandler._config_session_load"
+    )
+    @patch("acme2certifier.cahandlers.entrust_ca_handler.load_config")
+    def test_101_config_load_cert_type(
+        self, mock_load, mock_session, mock_root, mock_eab, mock_header
+    ):
+        """CAhandler.cert_type is loaded from config."""
+        parser = configparser.ConfigParser()
+        parser["CAhandler"] = {"cert_type": "cert_type"}
+        mock_load.return_value = parser
+        mock_eab.return_value = (False, None)
+        mock_header.return_value = False
+        self.cahandler._config_load()
+        self.assertEqual("cert_type", self.cahandler.cert_type)
+
+    @patch("acme2certifier.cahandlers.entrust_ca_handler.config_headerinfo_load")
+    @patch("acme2certifier.cahandlers.entrust_ca_handler.config_eab_profile_load")
+    @patch("acme2certifier.cahandlers.entrust_ca_handler.CAhandler._config_root_load")
+    @patch(
+        "acme2certifier.cahandlers.entrust_ca_handler.CAhandler._config_session_load"
+    )
+    @patch("acme2certifier.cahandlers.entrust_ca_handler.load_config")
+    def test_102_config_load_cert_type(
+        self, mock_load, mock_session, mock_root, mock_eab, mock_header
+    ):
+        """CAhandler.cert_type takes precedence over the old option certtype."""
+        parser = configparser.ConfigParser()
+        parser["CAhandler"] = {"cert_type": "cert_type", "certtype": "certtype"}
+        mock_load.return_value = parser
+        mock_eab.return_value = (False, None)
+        mock_header.return_value = False
+        self.cahandler._config_load()
+        self.assertEqual("cert_type", self.cahandler.cert_type)
+
+    @patch("acme2certifier.cahandlers.entrust_ca_handler.csr_cn_lookup")
+    @patch("acme2certifier.cahandlers.entrust_ca_handler.CAhandler._api_post")
+    def test_103_enroll_eab_profile_cert_type(self, mock_req, mock_cn):
+        """cert_type set by an eab profile ends up as certType of the order"""
+        from acme2certifier.acme_srv.helpers.eab import eab_profile_string_check
+
+        mock_cn.return_value = "cn"
+        mock_req.return_value = (500, "response")
+        eab_profile_string_check(
+            self.logger, self.cahandler, "cert_type", "PRIVATE_SSL"
+        )
+        self.cahandler._enroll("csr")
+        self.assertEqual("PRIVATE_SSL", mock_req.call_args[0][1]["certType"])
+
+    @patch("acme2certifier.cahandlers.entrust_ca_handler.csr_cn_lookup")
+    @patch("acme2certifier.cahandlers.entrust_ca_handler.CAhandler._api_post")
+    def test_104_enroll_eab_profile_certtype(self, mock_req, mock_cn):
+        """an eab profile using the old key certtype still sets the certType"""
+        from acme2certifier.acme_srv.helpers.eab import eab_profile_string_check
+
+        mock_cn.return_value = "cn"
+        mock_req.return_value = (500, "response")
+        eab_profile_string_check(self.logger, self.cahandler, "certtype", "PRIVATE_SSL")
+        self.assertEqual("PRIVATE_SSL", self.cahandler.certtype)
+        self.cahandler._enroll("csr")
+        self.assertEqual("PRIVATE_SSL", mock_req.call_args[0][1]["certType"])
 
 
 if __name__ == "__main__":
