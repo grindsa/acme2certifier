@@ -2041,7 +2041,8 @@ class Order(object):
         # update orders status from pending to ready
         if validity_list and "status" in order_dic:
             if False not in validity_list and order_dic["status"] == "pending":
-                self.repository.order_update({"name": order_name, "status": "ready"})
+                # status read earlier in the request may be stale
+                self.repository.order_update_if_status(order_name, "ready", "pending")
 
         self.logger.debug("Order.get_order_details() ended")
 
