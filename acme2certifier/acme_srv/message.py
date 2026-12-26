@@ -277,8 +277,21 @@ class Message(object):
             )
             return None
 
+        if eab_kid and not self.config.eab_handler:
+            # EAB is configured but no handler is available, so the kid cannot
+            # be checked: reject the request and leave the account untouched
+            self.logger.error(
+                "EAB credentials of account %s cannot be verified: no EAB handler loaded",
+                account_name,
+            )
+            self.logger.debug(
+                self._CHECK_EAB_CREDENTIALS_LOG_MSG,
+                None,
+            )
+            return None
+
         eab_mac_key_exists = True
-        if self.config.eab_handler and eab_kid:
+        if eab_kid:
             eab_mac_key_exists = self._eab_mac_key_exists(eab_kid)
         if not eab_mac_key_exists:
             if eab_mac_key_exists is None:
