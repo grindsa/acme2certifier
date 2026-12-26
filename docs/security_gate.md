@@ -23,6 +23,7 @@ The helper lives in `acme2certifier.acme_srv.helpers.security_gate`. Acknowledge
 | :--- | :--- | :--- |
 | `[Nonce]` | `signature_check_disable`, `nonce_check_disable` | [acme_srv.cfg](acme_srv.md) |
 | `[Challenge]` | `challenge_validation_disable` **without** `forward_address_check` / `reverse_address_check` | [acme_srv.cfg](acme_srv.md) — address-check combo allowed without the env |
+| `[Challenge]` | `sectigo_sim` (all new authorizations `valid` without challenge validation) | [acme_srv.cfg](acme_srv.md) |
 | `[EABhandler]` | `eabkid_check_disable` | [EAB](eab.md) |
 | `[Trigger]` | `auth_disable` | [Trigger](trigger.md) |
 | `[Order]` | `tnauthlist_support` (accept unverified tkauth-01) | [TNAuthList](tnauthlist.md) |

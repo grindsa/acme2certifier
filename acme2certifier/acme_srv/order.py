@@ -47,6 +47,7 @@ from acme2certifier.acme_srv.helpers.resource_ownership import (
 from acme2certifier.acme_srv.helpers.otel import set_span_outcome, span
 from acme2certifier.acme_srv.helpers.security_gate import (
     SECURITY_DISABLE_ACK_ENV,
+    sectigo_sim_decide,
     shortname_without_challenge_validation_decide,
 )
 from acme2certifier.acme_srv.message import Message, finish_response
@@ -861,8 +862,9 @@ class Order(object):
             "DEFAULT", "legacy_acme_get", fallback=False
         )
         if "Challenge" in config_dic:
-            self.config.sectigo_sim = config_dic.getboolean(
-                "Challenge", "sectigo_sim", fallback=False
+            self.config.sectigo_sim = sectigo_sim_decide(
+                self.logger,
+                config_dic.getboolean("Challenge", "sectigo_sim", fallback=False),
             )
         if "Order" in config_dic:
             self.config.tnauthlist_support = config_dic.getboolean(
