@@ -260,6 +260,79 @@ class TestA2cDjangoDeployEnv(unittest.TestCase):
             with patch("builtins.print"):
                 runpy.run_path(mod_file, run_name="__main__")
 
+    def _load_deploy_env(self, roots, apache_env, **extra_env) -> dict:
+        """Call load_deploy_env() with no inherited ACME2CERTIFIER_*; return the env."""
+        env = {
+            key: val
+            for key, val in os.environ.items()
+            if not key.startswith("ACME2CERTIFIER_")
+        }
+        env.update(extra_env)
+        mod = "acme2certifier.tools.a2c_django_deploy_env"
+        with patch.dict(os.environ, env, clear=True):
+            with patch(f"{mod}._INSTALL_ROOTS", roots):
+                with patch(f"{mod}._read_apache_envvars", return_value=apache_env):
+                    with patch(
+                        "acme2certifier.tools.a2c_django_secret_keygen.generate_secret_key",
+                        return_value="generated-secret",
+                    ):
+                        load_deploy_env()
+            return dict(os.environ)
+
+    def test_014_load_deploy_env_base_dir_from_apache_envvars(self) -> None:
+        """Without an ini, BASE_DIR is taken over from Apache envvars."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = self._load_deploy_env(
+                (root / "www", root / "opt"),
+                {
+                    "ACME2CERTIFIER_BASE_DIR": "/srv/acme2certifier",
+                    "ACME2CERTIFIER_ALLOWED_HOSTS": "acme.example.com",
+                },
+            )
+        self.assertEqual("/srv/acme2certifier", env["ACME2CERTIFIER_BASE_DIR"])
+        self.assertEqual("acme.example.com", env["ACME2CERTIFIER_ALLOWED_HOSTS"])
+
+    def test_015_load_deploy_env_base_dir_from_uwsgi_ini(self) -> None:
+        """A BASE_DIR line in the discovered ini beats its directory and Apache."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            opt = root / "opt"
+            opt.mkdir()
+            (opt / "acme2certifier.ini").write_text(
+                "env = ACME2CERTIFIER_BASE_DIR=/srv/acme2certifier\n",
+                encoding="utf-8",
+            )
+            env = self._load_deploy_env(
+                (root / "www", opt),
+                {"ACME2CERTIFIER_BASE_DIR": "/from/apache"},
+            )
+            self.assertEqual("/srv/acme2certifier", env["ACME2CERTIFIER_BASE_DIR"])
+
+            # An empty value counts as absent: fall back to where the ini lives.
+            (opt / "acme2certifier.ini").write_text(
+                "env = ACME2CERTIFIER_BASE_DIR=\n", encoding="utf-8"
+            )
+            env = self._load_deploy_env(
+                (root / "www", opt),
+                {"ACME2CERTIFIER_BASE_DIR": "/from/apache"},
+            )
+            self.assertEqual(str(opt), env["ACME2CERTIFIER_BASE_DIR"])
+
+    def test_016_load_deploy_env_keeps_base_dir_from_environment(self) -> None:
+        """Deployment files never replace a BASE_DIR that is already exported."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / "acme2certifier.ini").write_text(
+                "env = ACME2CERTIFIER_BASE_DIR=/from/ini\n", encoding="utf-8"
+            )
+            env = self._load_deploy_env(
+                (base,),
+                {"ACME2CERTIFIER_BASE_DIR": "/from/apache"},
+                ACME2CERTIFIER_BASE_DIR=tmp,
+            )
+        self.assertEqual(tmp, env["ACME2CERTIFIER_BASE_DIR"])
+
 
 if __name__ == "__main__":
     unittest.main()
