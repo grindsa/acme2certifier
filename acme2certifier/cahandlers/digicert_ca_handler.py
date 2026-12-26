@@ -3,7 +3,7 @@
 
 from __future__ import print_function
 import re
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 # pylint: disable=e0401
 from acme2certifier.acme_srv.helper import (
@@ -225,11 +225,7 @@ class CAhandler(object):
             # padding if needed
             csr = csr + "=" * (-len(csr) % 4)
 
-        if (
-            (not self.organization_id or self.eab_profiling)
-            and self.organization_name
-            and self.api_key
-        ):
+        if not self.organization_id and self.organization_name and self.api_key:
             self.organization_id = self._organiation_id_get()
 
         if not self.organization_id:
@@ -327,14 +323,37 @@ class CAhandler(object):
             CERT_TYPE_RE.fullmatch(self.cert_type)
         )
 
+    def _organization_id_after_eab_profile(
+        self,
+        configured_organization_id: Any,
+        configured_organization_name: Optional[str],
+    ) -> Any:
+        """Keep a profile organization, otherwise restore the configured id."""
+        if self.organization_id:
+            return self.organization_id
+        if self.organization_name != configured_organization_name:
+            return None
+        return configured_organization_id
+
     def _csr_check(self, csr: str) -> str:
         """check csr"""
         self.logger.debug("CAhandler._csr_check()")
+
+        # an organization_id from the config is only valid for the organization_name
+        # from the config - park it while the eab-profile is applied so that it can
+        # neither override a profile id nor get attached to a profile name
+        organization_id = self.organization_id
+        organization_name = self.organization_name
+        self.organization_id = None
 
         # check for eab profiling and header_info
         error = eab_profile_header_info_check(
             self.logger, self, csr, self.profile_mapping_field
         )
+        self.organization_id = self._organization_id_after_eab_profile(
+            organization_id, organization_name
+        )
+
         if not error and not self._cert_type_is_safe():
             self.logger.error(
                 "Invalid %s: %r", self.profile_mapping_field, self.cert_type

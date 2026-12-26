@@ -697,7 +697,9 @@ class TestACMEHandler(unittest.TestCase):
         self.cahandler.organization_name = "organization_name"
         self.cahandler.organization_id = "organization_id"
         self.assertEqual(("code", "content"), self.cahandler._order_send("csr", "cn"))
-        self.assertTrue(mock_orgid.called)
+        self.assertFalse(mock_orgid.called)
+        data_dic = mock_post.call_args[0][1]
+        self.assertEqual("organization_id", data_dic["organization"]["id"])
 
     @patch(
         "acme2certifier.cahandlers.digicert_ca_handler.CAhandler._organiation_id_get"
@@ -1278,6 +1280,142 @@ class TestACMEHandler(unittest.TestCase):
                 ("Invalid cert_type", None, None, None), self.cahandler.enroll("csr")
             )
         self.assertFalse(mock_send.called)
+
+    @patch(
+        "acme2certifier.cahandlers.digicert_ca_handler.eab_profile_header_info_check"
+    )
+    def test_071_csr_check_configured_organization_survives_unrelated_profile(
+        self, mock_ehichk
+    ):
+        """Configured organization survives a profile that leaves it alone."""
+        mock_ehichk.return_value = False
+        self.cahandler.organization_name = "organization_name"
+        self.cahandler.organization_id = "organization_id"
+        self.assertFalse(self.cahandler._csr_check("csr"))
+        self.assertEqual("organization_name", self.cahandler.organization_name)
+        self.assertEqual("organization_id", self.cahandler.organization_id)
+
+    @patch(
+        "acme2certifier.cahandlers.digicert_ca_handler.eab_profile_header_info_check"
+    )
+    def test_072_csr_check_profile_organization_id_wins(self, mock_ehichk):
+        """A profile organization_id wins over the configured id."""
+
+        def _profile_apply(_logger, cahandler, _csr, _field):
+            cahandler.organization_id = "profile_id"
+            return False
+
+        mock_ehichk.side_effect = _profile_apply
+        self.cahandler.organization_name = "organization_name"
+        self.cahandler.organization_id = "organization_id"
+        self.assertFalse(self.cahandler._csr_check("csr"))
+        self.assertEqual("organization_name", self.cahandler.organization_name)
+        self.assertEqual("profile_id", self.cahandler.organization_id)
+
+    @patch(
+        "acme2certifier.cahandlers.digicert_ca_handler.eab_profile_header_info_check"
+    )
+    def test_073_csr_check_profile_organization_name_discards_configured_id(
+        self, mock_ehichk
+    ):
+        """A profile organization_name discards the configured id."""
+
+        def _profile_apply(_logger, cahandler, _csr, _field):
+            cahandler.organization_name = "profile_name"
+            return False
+
+        mock_ehichk.side_effect = _profile_apply
+        self.cahandler.organization_name = "organization_name"
+        self.cahandler.organization_id = "organization_id"
+        self.assertFalse(self.cahandler._csr_check("csr"))
+        self.assertEqual("profile_name", self.cahandler.organization_name)
+        self.assertIsNone(self.cahandler.organization_id)
+
+    @patch(
+        "acme2certifier.cahandlers.digicert_ca_handler.eab_profile_header_info_check"
+    )
+    def test_074_csr_check_profile_sets_name_and_same_id(self, mock_ehichk):
+        """A profile may set organization_name and the same id again."""
+
+        def _profile_apply(_logger, cahandler, _csr, _field):
+            cahandler.organization_name = "profile_name"
+            cahandler.organization_id = "organization_id"
+            return False
+
+        mock_ehichk.side_effect = _profile_apply
+        self.cahandler.organization_name = "organization_name"
+        self.cahandler.organization_id = "organization_id"
+        self.assertFalse(self.cahandler._csr_check("csr"))
+        self.assertEqual("profile_name", self.cahandler.organization_name)
+        self.assertEqual("organization_id", self.cahandler.organization_id)
+
+    @patch("acme2certifier.cahandlers.digicert_ca_handler.CAhandler._api_get")
+    @patch("acme2certifier.cahandlers.digicert_ca_handler.CAhandler._api_post")
+    @patch("acme2certifier.cahandlers.digicert_ca_handler.csr_san_get")
+    @patch("acme2certifier.cahandlers.digicert_ca_handler.csr_cn_lookup")
+    @patch(
+        "acme2certifier.cahandlers.digicert_ca_handler.eab_profile_header_info_check"
+    )
+    def test_075_enroll_order_carries_profile_organization_id(
+        self, mock_ehichk, mock_cnget, mock_sanget, mock_post, mock_get
+    ):
+        """enroll() posts the organization_id from the EAB profile."""
+
+        def _profile_apply(_logger, cahandler, _csr, _field):
+            cahandler.organization_id = "222"
+            return False
+
+        mock_ehichk.side_effect = _profile_apply
+        mock_cnget.return_value = "cn"
+        mock_sanget.return_value = ["DNS:cn"]
+        mock_post.return_value = (500, "content")
+        mock_get.return_value = (
+            200,
+            {"organizations": [{"name": "organization_name", "id": 111}]},
+        )
+        self.cahandler.eab_profiling = True
+        self.cahandler.api_url = "api_url"
+        self.cahandler.api_key = "api_key"
+        self.cahandler.organization_name = "organization_name"
+        with self.assertLogs("test_a2c", level="INFO"):
+            self.cahandler.enroll("csr")
+        self.assertFalse(mock_get.called)
+        data_dic = mock_post.call_args[0][1]
+        self.assertEqual("222", data_dic["organization"]["id"])
+
+    @patch("acme2certifier.cahandlers.digicert_ca_handler.CAhandler._api_get")
+    @patch("acme2certifier.cahandlers.digicert_ca_handler.CAhandler._api_post")
+    @patch("acme2certifier.cahandlers.digicert_ca_handler.csr_san_get")
+    @patch("acme2certifier.cahandlers.digicert_ca_handler.csr_cn_lookup")
+    @patch(
+        "acme2certifier.cahandlers.digicert_ca_handler.eab_profile_header_info_check"
+    )
+    def test_076_enroll_order_carries_integer_profile_organization_id(
+        self, mock_ehichk, mock_cnget, mock_sanget, mock_post, mock_get
+    ):
+        """An unquoted integer organization_id from the profile is kept."""
+
+        def _profile_apply(_logger, cahandler, _csr, _field):
+            cahandler.organization_id = 222
+            return False
+
+        mock_ehichk.side_effect = _profile_apply
+        mock_cnget.return_value = "cn"
+        mock_sanget.return_value = ["DNS:cn"]
+        mock_post.return_value = (500, "content")
+        mock_get.return_value = (
+            200,
+            {"organizations": [{"name": "organization_name", "id": 111}]},
+        )
+        self.cahandler.eab_profiling = True
+        self.cahandler.api_url = "api_url"
+        self.cahandler.api_key = "api_key"
+        self.cahandler.organization_name = "organization_name"
+        with self.assertLogs("test_a2c", level="INFO"):
+            self.cahandler.enroll("csr")
+        self.assertFalse(mock_get.called)
+        data_dic = mock_post.call_args[0][1]
+        self.assertEqual(222, data_dic["organization"]["id"])
 
 
 if __name__ == "__main__":
