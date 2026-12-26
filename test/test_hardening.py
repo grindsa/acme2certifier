@@ -40,6 +40,7 @@ from acme2certifier.acme_srv.helpers.security_gate import (
     SECURITY_DISABLE_ACK_ENV,
     challenge_validation_disable_decide,
     client_header_parameter_decide,
+    sectigo_sim_decide,
     shortname_without_challenge_validation_decide,
 )
 from acme2certifier.acme_srv.renewalinfo import Renewalinfo
@@ -329,6 +330,34 @@ class TestShortnameWithoutChallengeValidationDecide:
                 )
         assert not any(
             "allow_shortname_without_challenge_validation" in r.message
+            for r in caplog.records
+        )
+
+
+class TestSectigoSimDecide:
+    """sectigo_sim makes new authorizations valid, so it needs break-glass."""
+
+    def test_020_not_requested(self) -> None:
+        logger = logging.getLogger("test_hardening_sectigo_sim")
+        assert sectigo_sim_decide(logger, False) is False
+
+    def test_021_ignored_without_ack(self, caplog: pytest.LogCaptureFixture) -> None:
+        logger = logging.getLogger("test_hardening_sectigo_sim")
+        with patch.dict(os.environ, {SECURITY_DISABLE_ACK_ENV: ""}, clear=False):
+            with caplog.at_level(logging.WARNING):
+                assert sectigo_sim_decide(logger, True) is False
+        assert any(
+            "Ignoring" in r.message and "sectigo_sim" in r.message
+            for r in caplog.records
+        )
+
+    def test_022_allowed_with_ack(self, caplog: pytest.LogCaptureFixture) -> None:
+        logger = logging.getLogger("test_hardening_sectigo_sim")
+        with patch.dict(os.environ, {SECURITY_DISABLE_ACK_ENV: "1"}, clear=False):
+            with caplog.at_level(logging.CRITICAL):
+                assert sectigo_sim_decide(logger, True) is True
+        assert any(
+            "SECURITY DISABLE ACKNOWLEDGED" in r.message and "sectigo_sim" in r.message
             for r in caplog.records
         )
 

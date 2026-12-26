@@ -25,6 +25,7 @@ from acme2certifier.acme_srv.helper import (
 from acme2certifier.acme_srv.helpers.global_variables import DB_ERROR_MSG
 from acme2certifier.acme_srv.helpers.security_gate import (
     challenge_validation_disable_decide,
+    sectigo_sim_decide,
 )
 from acme2certifier.acme_srv.helpers.resource_ownership import (
     ResourceOwnershipLookupError,
@@ -1074,8 +1075,9 @@ class Challenge:
                 self.logger, config_dic, self.dbstore.type
             )
 
-            self.config.sectigo_sim = config_dic.getboolean(
-                "Challenge", "sectigo_sim", fallback=False
+            self.config.sectigo_sim = sectigo_sim_decide(
+                self.logger,
+                config_dic.getboolean("Challenge", "sectigo_sim", fallback=False),
             )
             self._load_dns_persist_configuration(config_dic)
             self.config.http_01_support = config_dic.getboolean(

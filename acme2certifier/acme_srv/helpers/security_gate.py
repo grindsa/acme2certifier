@@ -228,6 +228,35 @@ def challenge_validation_disable_decide(
     return False
 
 
+def sectigo_sim_decide(logger: logging.Logger, requested: bool) -> bool:
+    """Return True only when [Challenge] sectigo_sim is allowed to be active.
+
+    With the simulation on, each new authorization is written as ``valid`` and
+    comes with a pre-validated ``sectigo-email-01`` challenge: control of the
+    identifier is never checked. Needs ``ACME2CERTIFIER_I_KNOW_THE_RISK``.
+    """
+    logger.debug("sectigo_sim_decide()")
+    if not requested:
+        return False
+
+    if security_disable_acknowledged():
+        logger.critical(
+            "**** SECURITY DISABLE ACKNOWLEDGED via %s: [Challenge] sectigo_sim; "
+            "new authorizations are valid without challenge validation ****",
+            SECURITY_DISABLE_ACK_ENV,
+        )
+        logger.debug("sectigo_sim_decide() returning True")
+        return True
+
+    logger.warning(
+        "Ignoring [Challenge] sectigo_sim; challenge validation remains "
+        "enabled. Set %s=1 only for testing.",
+        SECURITY_DISABLE_ACK_ENV,
+    )
+    logger.debug("sectigo_sim_decide() returning False")
+    return False
+
+
 def client_header_parameter_decide(
     logger: logging.Logger,
     field: str,

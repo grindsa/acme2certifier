@@ -1039,6 +1039,7 @@ class TestOrderClass(unittest.TestCase):
             log_cm.output,
         )
 
+    @patch.dict("os.environ", {"ACME2CERTIFIER_I_KNOW_THE_RISK": "1"})
     def test_066_load_order_config_all_options(self):
         import configparser
 
@@ -1070,7 +1071,7 @@ class TestOrderClass(unittest.TestCase):
 
         config_dic = configparser.ConfigParser()
         config_dic.add_section("Challenge")
-        config_dic.set("Challenge", "sectigo_sim", "True")
+        config_dic.set("Challenge", "sectigo_sim", "False")
         config_dic.add_section("Order")
         config_dic.set("Order", "retry_after_timeout", "notint")
         config_dic.set("Order", "validity", "notint")
@@ -5146,6 +5147,33 @@ class TestOrderClass(unittest.TestCase):
         )
         self.assertIsNone(error)
         self.assertEqual("dry-run", updated_dic["profile"])
+
+    @patch.dict("os.environ", {"ACME2CERTIFIER_I_KNOW_THE_RISK": ""})
+    def test_292_load_order_config_sectigo_sim_ignored_without_ack(self):
+        """without break-glass sectigo_sim is off and authorizations stay pending."""
+        import configparser
+
+        config_dic = configparser.ConfigParser()
+        config_dic.add_section("Challenge")
+        config_dic.set("Challenge", "sectigo_sim", "True")
+        with self.assertLogs("test_a2c", level="WARNING") as log_cm:
+            self.order._load_order_config(config_dic)
+        self.assertFalse(self.order.config.sectigo_sim)
+        self.assertIn(
+            "WARNING:test_a2c:Ignoring [Challenge] sectigo_sim; challenge "
+            "validation remains enabled. Set ACME2CERTIFIER_I_KNOW_THE_RISK=1 "
+            "only for testing.",
+            log_cm.output,
+        )
+
+        self.order.repository.add_authorization.return_value = None
+        auth_dic = {}
+        payload = {"identifiers": [{"type": "dns", "value": "example.com"}]}
+        error = self.order._add_authorizations_to_db("oid", payload, auth_dic)
+        self.assertIsNone(error)
+        self.order.repository.update_authorization.assert_not_called()
+        record = self.order.repository.add_authorization.call_args.args[0]
+        self.assertEqual(record["status"], "pending")
 
 
 if __name__ == "__main__":

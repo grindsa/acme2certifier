@@ -4191,6 +4191,52 @@ class TestChallenge(unittest.TestCase):
             self.challenge.validator_registry.is_supported("dns-persist-01")
         )
 
+    def _load_configuration_sectigo_sim(self):
+        from configparser import ConfigParser
+
+        config_obj = ConfigParser()
+        config_obj.add_section("Challenge")
+        config_obj.set("Challenge", "sectigo_sim", "True")
+
+        with (
+            patch(
+                "acme2certifier.acme_srv.challenge.load_config", return_value=config_obj
+            ),
+            patch.object(self.challenge, "_load_dns_configuration"),
+            patch.object(self.challenge, "_load_proxy_configuration"),
+            patch.object(self.challenge, "_load_address_check_configuration"),
+            patch(
+                "acme2certifier.acme_srv.challenge.create_challenge_validator_registry",
+                return_value=Mock(),
+            ),
+            patch.object(self.challenge, "_initialize_business_logic_components"),
+            self.assertLogs("test_a2c", level="WARNING") as lcm,
+        ):
+            self.challenge._load_configuration()
+        return lcm.output
+
+    @patch.dict("os.environ", {"ACME2CERTIFIER_I_KNOW_THE_RISK": ""})
+    def test_196_load_configuration_sectigo_sim_ignored_without_ack(self):
+        log_output = self._load_configuration_sectigo_sim()
+        self.assertFalse(self.challenge.config.sectigo_sim)
+        self.assertIn(
+            "WARNING:test_a2c:Ignoring [Challenge] sectigo_sim; challenge "
+            "validation remains enabled. Set ACME2CERTIFIER_I_KNOW_THE_RISK=1 "
+            "only for testing.",
+            log_output,
+        )
+
+    @patch.dict("os.environ", {"ACME2CERTIFIER_I_KNOW_THE_RISK": "1"})
+    def test_197_load_configuration_sectigo_sim_with_ack(self):
+        log_output = self._load_configuration_sectigo_sim()
+        self.assertTrue(self.challenge.config.sectigo_sim)
+        self.assertIn(
+            "CRITICAL:test_a2c:**** SECURITY DISABLE ACKNOWLEDGED via "
+            "ACME2CERTIFIER_I_KNOW_THE_RISK: [Challenge] sectigo_sim; new "
+            "authorizations are valid without challenge validation ****",
+            log_output,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
