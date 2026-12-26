@@ -4064,6 +4064,49 @@ class TestACMEHandler(unittest.TestCase):
         self.assertEqual("DEACTIVATED", result["jwk"])
         self.assertEqual("contact1", result["contact"])
 
+    def test_188_account_update_if_jwk(self):
+        """key-change write succeeds once while the expected key is stored"""
+        data_dic = {
+            "alg": "ES256",
+            "jwk": '{"kty": "EC", "x": "aa"}',
+            "contact": "contact1",
+            "name": "name1",
+        }
+        self.dbstore.account_add(data_dic)
+        self.assertEqual(
+            1,
+            self.dbstore.account_update_if_jwk(
+                "name1",
+                '{"kty": "EC", "x": "bb"}',
+                '{"kty": "EC", "x": "aa"}',
+                "ES384",
+            ),
+        )
+        result = self.dbstore.account_lookup("name", "name1")
+        self.assertEqual('{"kty": "EC", "x": "bb"}', result["jwk"])
+        self.assertEqual("ES384", result["alg"])
+        self.assertEqual(
+            0,
+            self.dbstore.account_update_if_jwk(
+                "name1",
+                '{"kty": "EC", "x": "cc"}',
+                '{"kty": "EC", "x": "aa"}',
+                "ES256",
+            ),
+        )
+        result = self.dbstore.account_lookup("name", "name1")
+        self.assertEqual('{"kty": "EC", "x": "bb"}', result["jwk"])
+        self.assertEqual("ES384", result["alg"])
+        self.dbstore.account_update(
+            {"name": "name1", "status_id": 7, "jwk": "DEACTIVATED"}, active=False
+        )
+        self.assertEqual(
+            0,
+            self.dbstore.account_update_if_jwk(
+                "name1", '{"kty": "EC", "x": "dd"}', "DEACTIVATED", "ES256"
+            ),
+        )
+
 
 if __name__ == "__main__":
 

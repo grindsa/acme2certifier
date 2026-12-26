@@ -79,6 +79,7 @@ _DEFAULT_DB_SPAN_METHODS: FrozenSet[str] = frozenset(
     {
         "account_add",
         "account_update",
+        "account_update_if_jwk",
         "account_delete",
         "authorization_add",
         "authorization_update",

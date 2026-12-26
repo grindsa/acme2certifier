@@ -329,6 +329,23 @@ class AccountRepository:
             self.logger.critical("%s while updating account: %s", DB_ERROR_MSG, err)
             raise AccountDatabaseError(f"Failed to update account: {err}") from err
 
+    def update_account_key(
+        self,
+        account_name: str,
+        jwk: str,
+        jwk_old: str,
+        alg: Optional[str] = None,
+    ) -> bool:
+        """Store a new account key; False if jwk_old is no longer stored."""
+        try:
+            return (
+                self.dbstore.account_update_if_jwk(account_name, jwk, jwk_old, alg)
+                > 0
+            )
+        except Exception as err:
+            self.logger.critical("%s while updating account key: %s", DB_ERROR_MSG, err)
+            raise AccountDatabaseError(f"Failed to update account key: {err}") from err
+
     def delete_account(self, account_name: str) -> bool:
         """Delete an account from the database."""
         try:
@@ -879,27 +896,32 @@ class Account:
         code, message, detail = self._validate_key_change(
             account_name, protected, inner_protected, inner_payload
         )
+        jwk_old = None
+        if code == 200:
+            code, message, detail, jwk_old = self._old_key_compare(
+                account_name, inner_payload.get("oldkey")
+            )
         if code == 200:
             try:
-                data_dic = {
-                    "name": account_name,
-                    "jwk": json.dumps(inner_protected["jwk"]),
-                }
-                # Keep account.alg in sync with the new key (RSA↔EC↔ML-DSA).
+                # Bind the write to the key that oldKey was compared with.
                 alg = self._key_change_alg(inner_protected)
-                if alg:
-                    data_dic["alg"] = alg
-                result = self.repository.update_account(data_dic)
+                result = self.repository.update_account_key(
+                    account_name,
+                    json.dumps(inner_protected["jwk"]),
+                    jwk_old,
+                    alg,
+                )
                 if result:
                     return 200, None, None
                 else:
-                    self.logger.error(
-                        "Key rollover failed for account: %s", account_name
+                    self.logger.warning(
+                        "Key rollover failed: account key already replaced account=%s",
+                        account_name,
                     )
                     return (
-                        500,
-                        self.err_msg_dic["serverinternal"],
-                        "Key rollover failed",
+                        401,
+                        self.err_msg_dic["unauthorized"],
+                        "wrong public key",
                     )
             except Exception as err:
                 self.logger.critical(
@@ -985,7 +1007,7 @@ class Account:
         old_key = inner_payload.get("oldkey")
         if not isinstance(old_key, dict) or not old_key:
             return _reject(400, self.err_msg_dic["malformed"], "old key is missing")
-        code, message, detail = self._old_key_compare(account_name, old_key)
+        code, message, detail, _jwk_old = self._old_key_compare(account_name, old_key)
         if code != 200:
             return _reject(code, message, detail)
 
@@ -993,22 +1015,36 @@ class Account:
 
     def _old_key_compare(
         self, account_name: str, old_key: Dict[str, str]
-    ) -> Tuple[int, Optional[str], Optional[str]]:
-        """RFC 8555 7.3.5: inner oldKey must be the account's current key."""
+    ) -> Tuple[int, Optional[str], Optional[str], Optional[str]]:
+        """RFC 8555 7.3.5: inner oldKey must be the account's current key.
+
+        On success the last value is the stored jwk text from the same read,
+        so the following write can refuse a key that was replaced meanwhile.
+        """
         self.logger.debug("Account._old_key_compare(%s)", account_name)
         try:
-            pub_key = self.repository.load_jwk(account_name)
+            account_obj = self.repository.lookup_account("name", account_name)
         except Exception as err:
             self.logger.critical(
                 "%s while comparing account key: %s", DB_ERROR_MSG, err
             )
-            return 500, self.err_msg_dic["serverinternal"], DB_ERROR_MSG
+            return 500, self.err_msg_dic["serverinternal"], DB_ERROR_MSG, None
 
-        if isinstance(pub_key, dict) and pub_key:
+        jwk_old = None
+        pub_key = None
+        try:
+            jwk_old = account_obj["jwk"]
+            pub_key = json.loads(jwk_old)
+            pub_key["alg"] = account_obj["alg"]
+        except Exception:
+            jwk_old = None
+            pub_key = None
+
+        if isinstance(pub_key, dict) and pub_key and isinstance(old_key, dict):
             pub_key, old_key = self._keys_adjust(pub_key, old_key)
             if old_key == pub_key:
-                return 200, None, None
-        return 401, self.err_msg_dic["unauthorized"], "wrong public key"
+                return 200, None, None, jwk_old
+        return 401, self.err_msg_dic["unauthorized"], "wrong public key", None
 
     def _keys_adjust(
         self, pub_key: Dict[str, str], old_key: Dict[str, str]
