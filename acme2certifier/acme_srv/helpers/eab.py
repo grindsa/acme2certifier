@@ -45,6 +45,18 @@ def eab_profile_as_bool(value: Any, default: bool = False) -> bool:
     return default
 
 
+def eab_profile_attr_cast(cahandler: Any, key: str, value: Any) -> Any:
+    """Return a profile string as bool when the handler attribute holds a bool.
+
+    Boolean options are read with getboolean() and tested with a plain "if",
+    so a stored string "False" would switch the option on. A string that is
+    no boolean spelling is kept: header_info_field is False until configured.
+    """
+    if isinstance(value, str) and isinstance(getattr(cahandler, key, None), bool):
+        return eab_profile_as_bool(value, default=value)
+    return value
+
+
 def _handle_eab_profiling(
     logger: logging.Logger, cahandler, csr: str, handler_hifield: str
 ) -> Optional[str]:
@@ -480,6 +492,7 @@ def _eab_profile_list_apply_attr(logger, cahandler, csr, key, value):
         getattr(cahandler, "acme_keypath", None),
     ):
         return None
+    new_value = eab_profile_attr_cast(cahandler, key, new_value)
     logger.debug(
         "Helper.eab_profile_list_check(): setting attribute: %s to %s",
         key,
@@ -549,6 +562,7 @@ def eab_profile_string_check(logger, cahandler, key, value):
             ):
                 logger.debug("Helper.eab_profile_string_check() ended")
                 return
+            value = eab_profile_attr_cast(cahandler, key, value)
             logger.debug(
                 "Helper.eab_profile_string_check(): setting attribute: %s to %s",
                 key,

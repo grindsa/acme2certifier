@@ -1381,3 +1381,42 @@ def test_474_eab_profile_revocation_check_unsupported_value_logged(
         "WARNING:test_a2c:EAB profile: ignoring NoneType value of attribute: key: foo"
         in lcm.output
     )
+
+
+@pytest.mark.parametrize(
+    "current, value, expected",
+    [
+        (True, "False", False),
+        (True, "false", False),
+        (False, "True", True),
+        (False, "HTTP_USER_AGENT", "HTTP_USER_AGENT"),
+        ("foo", "False", "False"),
+    ],
+)
+def test_475_eab_profile_string_check_boolean_attribute(
+    logger: logging.Logger,
+    FakeDBStore: type[Any],
+    current: Any,
+    value: str,
+    expected: Any,
+) -> None:
+    """a boolean spelling becomes a bool only on a boolean handler attribute"""
+    cahandler = FakeDBStore()
+    cahandler.foo = current
+    eab_profile_string_check(logger, cahandler, "foo", value)
+    assert expected == cahandler.foo
+    assert type(expected) is type(cahandler.foo)
+
+
+def test_476_eab_profile_list_check_boolean_attribute(
+    logger: logging.Logger, FakeDBStore: type[Any]
+) -> None:
+    """a list entry spelling false switches a boolean attribute off"""
+    cahandler = FakeDBStore()
+    cahandler.foo = True
+    cahandler.profiles = {}
+    cahandler.header_info_field = False
+    assert not eab_profile_list_check(
+        logger, cahandler, Mock(spec=[]), "csr", "foo", ["False", "True"]
+    )
+    assert cahandler.foo is False

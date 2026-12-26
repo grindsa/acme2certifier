@@ -4668,6 +4668,18 @@ class TestACMEHandler(unittest.TestCase):
             self.assertFalse(cah._synchronize_profiles.called)
             self.assertTrue(mock_thread.return_value.start.called)
 
+    @patch("acme2certifier.cahandlers.acme_ca_handler.client_parameter_validate")
+    def test_223_eab_profile_list_check_boolean_attribute(self, mock_hiv):
+        """the handler's own list path stores a false spelling as a real boolean"""
+        mock_hiv.return_value = ("False", None)
+        self.cahandler.enrollment_config_log = True
+        self.assertFalse(
+            self.cahandler.eab_profile_list_check(
+                "eab_handler", "csr", "enrollment_config_log", ["False", "True"]
+            )
+        )
+        self.assertIs(False, self.cahandler.enrollment_config_log)
+
 
 if __name__ == "__main__":
     unittest.main()

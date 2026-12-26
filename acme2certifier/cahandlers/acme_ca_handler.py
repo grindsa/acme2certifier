@@ -39,6 +39,7 @@ from acme2certifier.acme_srv.helper import (
     config_profile_load,
     config_shortname_denylist_load,
     eab_profile_as_bool,
+    eab_profile_attr_cast,
     eab_profile_header_info_check,
     eab_profile_revocation_check,
     enrollment_config_log,
@@ -1241,6 +1242,7 @@ class CAhandler(object):
         ):
             return None
 
+        new_value = eab_profile_attr_cast(self, key, new_value)
         self.logger.debug(
             "CAhandler._eab_profile_list_set(): setting attribute: %s to %s",
             key,
