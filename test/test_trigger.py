@@ -2088,6 +2088,268 @@ class TestACMEHandler(unittest.TestCase):
             "cert_name", "order_name", "csr", "bundle", "raw", None
         )
 
+    @patch("importlib.import_module")
+    @patch("acme2certifier.acme_srv.certificate.Certificate.certlist_search")
+    @patch("acme2certifier.acme_srv.trigger.csr_pubkey_get")
+    @patch("acme2certifier.acme_srv.trigger.cert_pubkey_get")
+    def test_092_certname_lookup_keeps_order_handler_fields(
+        self, mock_cert_pub, mock_csr_pub, mock_search_list, mock_import
+    ):
+        """lookup keeps the stored order handler and profile for later resolve"""
+        mock_cert_pub.return_value = "foo"
+        mock_csr_pub.return_value = "foo"
+        mock_search_list.return_value = [
+            {
+                "csr": "csr",
+                "name": "cert_name",
+                "order__name": "order_name",
+                "order__profile": "premium",
+                "order__cahandler": "premium",
+            }
+        ]
+        mock_import.return_value = importlib.import_module(
+            "acme2certifier.share.skeletons.ca_handler.skeleton_ca_handler"
+        )
+        self.assertEqual(
+            [
+                {
+                    "cert_name": "cert_name",
+                    "order_name": "order_name",
+                    "csr": "csr",
+                    "order_profile": "premium",
+                    "order_cahandler": "premium",
+                }
+            ],
+            self.trigger._certname_lookup("cert_pem"),
+        )
+        mock_search_list.assert_called_once_with(
+            "order__status_id",
+            4,
+            ["name", "csr", "order__name", "order__profile", "order__cahandler"],
+        )
+
+    def test_093_order_cahandler_resolve_uses_stored_name(self):
+        """multi-handler resolve prefers the handler stored on the order"""
+        bound = Mock()
+        bound.name = "premium"
+        registry = Mock()
+        registry.multi_handler = True
+        registry.resolve.return_value = bound
+        self.trigger.cahandler_registry = registry
+        self.assertIs(
+            bound,
+            self.trigger._order_cahandler_resolve(
+                {
+                    "csr": "csr",
+                    "order_profile": "premium",
+                    "order_cahandler": "premium",
+                }
+            ),
+        )
+        registry.resolve.assert_called_once_with(
+            cahandler_name=None,
+            order_profile="premium",
+            csr="csr",
+            stored_name="premium",
+        )
+
+    def test_094_multi_handler_rejects_foreign_ca_delivery(self):
+        """a default-CA cert must not complete an order routed to another handler"""
+        premium = MagicMock()
+        premium.name = "premium"
+        premium.supports_trigger = True
+        premium.return_value.__enter__.return_value.trigger.return_value = (
+            "certificate not found",
+            None,
+            None,
+        )
+        registry = Mock()
+        registry.multi_handler = True
+        registry.resolve.return_value = premium
+        self.trigger.cahandler_registry = registry
+        with (
+            patch.object(self.trigger, "_payload_leaf_pem", return_value="pem"),
+            patch.object(
+                self.trigger,
+                "_certname_lookup",
+                return_value=[
+                    {
+                        "cert_name": "cert_name",
+                        "order_name": "order_name",
+                        "csr": "csr",
+                        "order_cahandler": "premium",
+                    }
+                ],
+            ),
+            patch.object(self.trigger, "_cert_store") as mock_store,
+        ):
+            self.assertEqual(
+                (400, "certificate not found", None),
+                self.trigger._payload_process("payload"),
+            )
+        mock_store.assert_not_called()
+        premium.return_value.__enter__.return_value.trigger.assert_called_once_with(
+            "payload"
+        )
+
+    def test_095_multi_handler_completes_non_default_same_ca(self):
+        """two handlers on one CA still complete the non-default order"""
+        premium = MagicMock()
+        premium.name = "premium"
+        premium.supports_trigger = True
+        premium.return_value.__enter__.return_value.trigger.return_value = (
+            None,
+            "bundle",
+            "raw",
+        )
+        registry = Mock()
+        registry.multi_handler = True
+        registry.resolve.return_value = premium
+        self.trigger.cahandler_registry = registry
+        match = {
+            "cert_name": "cert_name",
+            "order_name": "order_name",
+            "csr": "csr",
+            "order_cahandler": "premium",
+        }
+        with (
+            patch.object(self.trigger, "_payload_leaf_pem", return_value="pem"),
+            patch.object(self.trigger, "_certname_lookup", return_value=[match]),
+            patch.object(
+                self.trigger, "_payload_store_bundle", return_value=(200, "OK", None)
+            ) as mock_store,
+        ):
+            self.assertEqual((200, "OK", None), self.trigger._payload_process("payload"))
+        mock_store.assert_called_once_with(
+            "bundle",
+            "raw",
+            premium,
+            cert_name_list=[match],
+            csr="csr",
+            certificate_name="cert_name",
+        )
+
+    def test_096_multi_handler_drops_handler_that_rejects_cert(self):
+        """when two same-key orders wait, the handler that rejects the cert is dropped"""
+        basic = MagicMock()
+        basic.name = "basic"
+        basic.supports_trigger = True
+        basic.return_value.__enter__.return_value.trigger.return_value = (
+            None,
+            "bundle",
+            "raw",
+        )
+        premium = MagicMock()
+        premium.name = "premium"
+        premium.supports_trigger = True
+        premium.return_value.__enter__.return_value.trigger.return_value = (
+            "not this ca",
+            None,
+            None,
+        )
+        registry = Mock()
+        registry.multi_handler = True
+        registry.resolve.side_effect = [premium, basic]
+        self.trigger.cahandler_registry = registry
+        premium_match = {
+            "cert_name": "premium_cert",
+            "order_name": "premium_order",
+            "csr": "csr",
+            "order_cahandler": "premium",
+        }
+        basic_match = {
+            "cert_name": "basic_cert",
+            "order_name": "basic_order",
+            "csr": "csr",
+            "order_cahandler": "basic",
+        }
+        with (
+            patch.object(self.trigger, "_payload_leaf_pem", return_value="pem"),
+            patch.object(
+                self.trigger,
+                "_certname_lookup",
+                return_value=[premium_match, basic_match],
+            ),
+            patch.object(
+                self.trigger, "_payload_store_bundle", return_value=(200, "OK", None)
+            ) as mock_store,
+        ):
+            self.assertEqual((200, "OK", None), self.trigger._payload_process("payload"))
+        mock_store.assert_called_once_with(
+            "bundle",
+            "raw",
+            basic,
+            cert_name_list=[basic_match],
+            csr="csr",
+            certificate_name="basic_cert",
+        )
+
+    def test_097_multi_handler_payload_decode_failure(self):
+        """an undecodable multi-handler payload does not look up an order"""
+        registry = Mock()
+        registry.multi_handler = True
+        self.trigger.cahandler_registry = registry
+        with (
+            patch.object(self.trigger, "_payload_leaf_pem", return_value=None),
+            patch.object(self.trigger, "_certname_lookup") as mock_lookup,
+        ):
+            self.assertEqual(
+                (400, "payload malformed", None),
+                self.trigger._payload_process("payload"),
+            )
+        mock_lookup.assert_not_called()
+
+    def test_098_eab_cahandler_name_disabled(self):
+        """profiling off skips the EAB handler-name lookup"""
+        self.trigger.eab_profiling = False
+        self.trigger.eab_handler_class = Mock()
+        self.assertIsNone(self.trigger._eab_cahandler_name("csr"))
+
+    def test_099_eab_cahandler_name_get(self):
+        """kid cahandler name is returned from the EAB handler"""
+        handler = MagicMock()
+        handler.cahandler_name_get.return_value = "premium"
+        eab_cls = MagicMock()
+        eab_cls.return_value.__enter__.return_value = handler
+        self.trigger.eab_profiling = True
+        self.trigger.eab_handler_class = eab_cls
+        self.assertEqual("premium", self.trigger._eab_cahandler_name("csr"))
+        handler.cahandler_name_get.assert_called_once_with("csr")
+
+    def test_100_multi_handler_trigger_exception_is_rejected(self):
+        """a handler exception while checking a foreign cert does not 500"""
+        premium = MagicMock()
+        premium.name = "premium"
+        premium.supports_trigger = True
+        premium.return_value.__enter__.return_value.trigger.side_effect = IndexError(
+            "list index out of range"
+        )
+        registry = Mock()
+        registry.multi_handler = True
+        registry.resolve.return_value = premium
+        self.trigger.cahandler_registry = registry
+        with (
+            patch.object(self.trigger, "_payload_leaf_pem", return_value="pem"),
+            patch.object(
+                self.trigger,
+                "_certname_lookup",
+                return_value=[
+                    {
+                        "cert_name": "cert_name",
+                        "order_name": "order_name",
+                        "csr": "csr",
+                        "order_cahandler": "premium",
+                    }
+                ],
+            ),
+            patch.object(self.trigger, "_cert_store") as mock_store,
+        ):
+            self.assertEqual(
+                (400, "certificate lookup failed", None),
+                self.trigger._payload_process("payload"),
+            )
+        mock_store.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
