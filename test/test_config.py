@@ -2282,9 +2282,7 @@ def test_259_config_eab_profile_load_empty_raises(
     """An empty eab_profiling value is refused."""
     config_dic = configparser.ConfigParser(interpolation=None)
     config_dic.read_string(
-        "[EABhandler]\n"
-        "eab_handler_file: eab_handler_file\n"
-        "eab_profiling:\n"
+        "[EABhandler]\n" "eab_handler_file: eab_handler_file\n" "eab_profiling:\n"
     )
     with pytest.raises(ValueError, match="Not a boolean:"):
         config_eab_profile_load(logger, config_dic)

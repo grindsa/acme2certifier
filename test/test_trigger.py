@@ -1804,7 +1804,9 @@ class TestACMEHandler(unittest.TestCase):
                     }
                 ],
             ),
-            patch.object(self.trigger, "_cert_san_check", return_value=None) as mock_san,
+            patch.object(
+                self.trigger, "_cert_san_check", return_value=None
+            ) as mock_san,
             patch.object(
                 self.trigger, "_matched_certificates_store", return_value=True
             ) as mock_store,
@@ -2219,7 +2221,9 @@ class TestACMEHandler(unittest.TestCase):
                 self.trigger, "_payload_store_bundle", return_value=(200, "OK", None)
             ) as mock_store,
         ):
-            self.assertEqual((200, "OK", None), self.trigger._payload_process("payload"))
+            self.assertEqual(
+                (200, "OK", None), self.trigger._payload_process("payload")
+            )
         mock_store.assert_called_once_with(
             "bundle",
             "raw",
@@ -2274,7 +2278,9 @@ class TestACMEHandler(unittest.TestCase):
                 self.trigger, "_payload_store_bundle", return_value=(200, "OK", None)
             ) as mock_store,
         ):
-            self.assertEqual((200, "OK", None), self.trigger._payload_process("payload"))
+            self.assertEqual(
+                (200, "OK", None), self.trigger._payload_process("payload")
+            )
         mock_store.assert_called_once_with(
             "bundle",
             "raw",
@@ -2316,6 +2322,12 @@ class TestACMEHandler(unittest.TestCase):
         self.assertEqual("premium", self.trigger._eab_cahandler_name("csr"))
         handler.cahandler_name_get.assert_called_once_with("csr")
 
+        from acme2certifier.acme_srv.helpers.eab_profile import EabProfileLookupError
+
+        handler.cahandler_name_get.side_effect = EabProfileLookupError("kid missing")
+        with self.assertRaises(EabProfileLookupError):
+            self.trigger._eab_cahandler_name("csr")
+
     def test_100_multi_handler_trigger_exception_is_rejected(self):
         """a handler exception while checking a foreign cert does not 500"""
         premium = MagicMock()
@@ -2349,6 +2361,330 @@ class TestACMEHandler(unittest.TestCase):
                 self.trigger._payload_process("payload"),
             )
         mock_store.assert_not_called()
+
+    @patch("importlib.import_module")
+    @patch("acme2certifier.acme_srv.trigger.csr_pubkey_get")
+    @patch("acme2certifier.acme_srv.certificate.Certificate.certlist_search")
+    @patch("acme2certifier.acme_srv.trigger.cert_pubkey_get")
+    def test_101_certname_lookup_skips_pubkey_mismatch(
+        self, mock_cert_pub, mock_search_list, mock_csr_pub, mock_import
+    ):
+        """a processing csr with a different public key is not a match"""
+        mock_cert_pub.return_value = "foo"
+        mock_csr_pub.return_value = "bar"
+        mock_search_list.return_value = [
+            {"csr": "csr", "name": "cert_name", "order__name": "order_name"}
+        ]
+        mock_import.return_value = importlib.import_module(
+            "acme2certifier.share.skeletons.ca_handler.skeleton_ca_handler"
+        )
+        self.assertEqual([], self.trigger._certname_lookup("cert_pem"))
+
+    @patch("acme2certifier.acme_srv.trigger.cert_dates_get")
+    @patch("acme2certifier.acme_srv.trigger.Certificate")
+    def test_102_certificate_record_add_store_returns_no_id(
+        self, mock_certificate, mock_dates
+    ):
+        """a store that returns no id is a failed trigger certificate add"""
+        mock_dates.return_value = (10, 20)
+        certificate = mock_certificate.return_value.__enter__.return_value
+        certificate._store_certificate_in_database.return_value = None
+        with self.assertLogs("test_a2c", level="CRITICAL") as lcm:
+            self.assertFalse(
+                self.trigger._certificate_record_add("bundle", "cert_name", "raw")
+            )
+        self.assertTrue(
+            any(
+                "failed to add certificate during trigger processing: store returned no id"
+                in line
+                for line in lcm.output
+            )
+        )
+
+    def test_103_order_status_invalid_set_db_error(self):
+        """a db error while invalidating the order is logged and swallowed"""
+        self.trigger.dbstore = Mock()
+        self.trigger.dbstore.order_update.side_effect = Exception("db down")
+        with self.assertLogs("test_a2c", level="CRITICAL") as lcm:
+            self.trigger._order_status_invalid_set("order_name")
+        self.assertTrue(
+            any(
+                "failed to update order status during trigger processing" in line
+                for line in lcm.output
+            )
+        )
+
+    def test_104_eab_cahandler_name_generic_error(self):
+        """a non-lookup EAB error is logged and treated as no handler name"""
+        handler = MagicMock()
+        handler.cahandler_name_get.side_effect = RuntimeError("eab boom")
+        eab_cls = MagicMock()
+        eab_cls.return_value.__enter__.return_value = handler
+        self.trigger.eab_profiling = True
+        self.trigger.eab_handler_class = eab_cls
+        with self.assertLogs("test_a2c", level="WARNING") as lcm:
+            self.assertIsNone(self.trigger._eab_cahandler_name("csr"))
+        self.assertTrue(
+            any(
+                "Failed to look up cahandler_name via EAB handler" in line
+                for line in lcm.output
+            )
+        )
+
+    def test_105_order_cahandler_resolve_single_handler(self):
+        """without multi-handler the trigger keeps the default CA handler"""
+        default = Mock()
+        self.trigger.cahandler = default
+        self.trigger.cahandler_registry = None
+        self.assertIs(default, self.trigger._order_cahandler_resolve({"csr": "csr"}))
+
+    def test_106_order_cahandler_resolve_eab_lookup_failed(self):
+        """a failed EAB handler-name lookup leaves the order unresolved"""
+        from acme2certifier.acme_srv.helpers.eab_profile import EabProfileLookupError
+
+        registry = Mock()
+        registry.multi_handler = True
+        self.trigger.cahandler_registry = registry
+        with patch.object(
+            self.trigger,
+            "_eab_cahandler_name",
+            side_effect=EabProfileLookupError("kid missing"),
+        ):
+            with self.assertLogs("test_a2c", level="ERROR") as lcm:
+                self.assertIsNone(self.trigger._order_cahandler_resolve({"csr": "csr"}))
+        self.assertTrue(any("no handler resolved" in line for line in lcm.output))
+        registry.resolve.assert_not_called()
+
+    def test_107_order_cahandler_resolve_unresolved_name(self):
+        """an unresolved EAB handler name is not replaced by the default handler"""
+        registry = Mock()
+        registry.multi_handler = True
+        registry.resolve.return_value = None
+        self.trigger.cahandler_registry = registry
+        self.trigger.cahandler = Mock()
+        with patch.object(self.trigger, "_eab_cahandler_name", return_value="premium"):
+            self.assertIsNone(self.trigger._order_cahandler_resolve({"csr": "csr"}))
+
+    def test_108_order_cahandler_resolve_falls_back_to_default(self):
+        """without an EAB handler name an unresolved order uses the default handler"""
+        registry = Mock()
+        registry.multi_handler = True
+        registry.resolve.return_value = None
+        default = Mock()
+        self.trigger.cahandler_registry = registry
+        self.trigger.cahandler = default
+        with patch.object(self.trigger, "_eab_cahandler_name", return_value=None):
+            with self.assertLogs("test_a2c", level="ERROR") as lcm:
+                self.assertIs(
+                    default, self.trigger._order_cahandler_resolve({"csr": "csr"})
+                )
+        self.assertTrue(
+            any("no handler resolved; using default" in line for line in lcm.output)
+        )
+
+    def test_109_payload_leaf_pem_from_pem_and_der(self):
+        """a trigger payload may be PEM or DER; undecodable payloads fail"""
+        import datetime
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from cryptography.x509.oid import NameOID
+        from acme2certifier.acme_srv.helper import b64_encode
+
+        key = ec.generate_private_key(ec.SECP256R1())
+        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "leaf.example")])
+        cert = (
+            x509.CertificateBuilder()
+            .subject_name(name)
+            .issuer_name(name)
+            .public_key(key.public_key())
+            .serial_number(1)
+            .not_valid_before(
+                datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc)
+            )
+            .not_valid_after(
+                datetime.datetime(2027, 1, 1, tzinfo=datetime.timezone.utc)
+            )
+            .sign(key, hashes.SHA256())
+        )
+        pem = cert.public_bytes(serialization.Encoding.PEM)
+        der = cert.public_bytes(serialization.Encoding.DER)
+        pem_leaf = self.trigger._payload_leaf_pem(b64_encode(self.logger, pem))
+        self.assertIn("BEGIN CERTIFICATE", pem_leaf)
+        with (
+            patch(
+                "acme2certifier.acme_srv.trigger.b64_decode",
+                return_value=der.decode("latin-1"),
+            ),
+            patch(
+                "acme2certifier.acme_srv.trigger.convert_string_to_byte",
+                return_value=der,
+            ) as mock_to_bytes,
+            patch("acme2certifier.acme_srv.trigger.cert_der2pem", return_value=pem),
+        ):
+            der_leaf = self.trigger._payload_leaf_pem("ignored")
+        mock_to_bytes.assert_called()
+        self.assertEqual(pem_leaf, der_leaf)
+        with self.assertLogs("test_a2c", level="WARNING") as lcm:
+            self.assertIsNone(self.trigger._payload_leaf_pem("%%%"))
+        self.assertTrue(
+            any("Trigger payload leaf decode failed" in line for line in lcm.output)
+        )
+
+    def test_110_payload_store_bundle_with_cert_name_list(self):
+        """a multi-handler store passes the matched certificate list"""
+        with (
+            patch("acme2certifier.acme_srv.trigger.b64_decode", return_value=b"raw"),
+            patch("acme2certifier.acme_srv.trigger.cert_der2pem", return_value=b"pem"),
+            patch(
+                "acme2certifier.acme_srv.trigger.convert_byte_to_string",
+                return_value="pem",
+            ),
+            patch.object(
+                self.trigger, "_cert_bundle_rewrite", return_value=(None, "bundle")
+            ),
+            patch.object(
+                self.trigger, "_cert_store", return_value=(200, "OK", None)
+            ) as mock_store,
+        ):
+            match = [{"cert_name": "cert_name", "order_name": "order_name"}]
+            self.assertEqual(
+                (200, "OK", None),
+                self.trigger._payload_store_bundle(
+                    "bundle", "raw", self.trigger.cahandler, cert_name_list=match
+                ),
+            )
+        mock_store.assert_called_once_with("bundle", "raw", "pem", cert_name_list=match)
+
+    def test_111_multi_handler_no_matching_order(self):
+        """a decoded leaf that matches no processing order is rejected"""
+        registry = Mock()
+        registry.multi_handler = True
+        self.trigger.cahandler_registry = registry
+        with (
+            patch.object(self.trigger, "_payload_leaf_pem", return_value="pem"),
+            patch.object(self.trigger, "_certname_lookup", return_value=[]),
+        ):
+            self.assertEqual(
+                (400, "certificate_name lookup failed", None),
+                self.trigger._payload_process("payload"),
+            )
+
+    def test_112_multi_handler_unresolved_handler(self):
+        """a match whose handler cannot be resolved is skipped"""
+        registry = Mock()
+        registry.multi_handler = True
+        self.trigger.cahandler_registry = registry
+        with (
+            patch.object(self.trigger, "_payload_leaf_pem", return_value="pem"),
+            patch.object(
+                self.trigger,
+                "_certname_lookup",
+                return_value=[
+                    {
+                        "cert_name": "cert_name",
+                        "order_name": "order_name",
+                        "csr": "csr",
+                    }
+                ],
+            ),
+            patch.object(self.trigger, "_order_cahandler_resolve", return_value=None),
+        ):
+            self.assertEqual(
+                (400, "certificate_name lookup failed", None),
+                self.trigger._payload_process("payload"),
+            )
+
+    def test_113_multi_handler_skips_handler_without_trigger(self):
+        """a bound handler that does not support trigger is skipped"""
+        basic = MagicMock()
+        basic.name = "basic"
+        basic.supports_trigger = False
+        registry = Mock()
+        registry.multi_handler = True
+        self.trigger.cahandler_registry = registry
+        with (
+            patch.object(self.trigger, "_payload_leaf_pem", return_value="pem"),
+            patch.object(
+                self.trigger,
+                "_certname_lookup",
+                return_value=[
+                    {
+                        "cert_name": "cert_name",
+                        "order_name": "order_name",
+                        "csr": "csr",
+                    }
+                ],
+            ),
+            patch.object(self.trigger, "_order_cahandler_resolve", return_value=basic),
+            patch.object(self.trigger, "_cert_store") as mock_store,
+        ):
+            with self.assertLogs("test_a2c", level="WARNING") as lcm:
+                self.assertEqual(
+                    (400, "certificate_name lookup failed", None),
+                    self.trigger._payload_process("payload"),
+                )
+        mock_store.assert_not_called()
+        self.assertTrue(any("does not support trigger" in line for line in lcm.output))
+
+    def test_114_multi_handler_ambiguous_accepted_matches(self):
+        """two handlers that both accept the same leaf are an ambiguous match"""
+        basic = MagicMock()
+        basic.name = "basic"
+        basic.supports_trigger = True
+        basic.return_value.__enter__.return_value.trigger.return_value = (
+            None,
+            "bundle",
+            "raw",
+        )
+        premium = MagicMock()
+        premium.name = "premium"
+        premium.supports_trigger = True
+        premium.return_value.__enter__.return_value.trigger.return_value = (
+            None,
+            "bundle",
+            "raw",
+        )
+        registry = Mock()
+        registry.multi_handler = True
+        self.trigger.cahandler_registry = registry
+        with (
+            patch.object(self.trigger, "_payload_leaf_pem", return_value="pem"),
+            patch.object(
+                self.trigger,
+                "_certname_lookup",
+                return_value=[
+                    {
+                        "cert_name": "basic_cert",
+                        "order_name": "basic_order",
+                        "csr": "csr",
+                    },
+                    {
+                        "cert_name": "premium_cert",
+                        "order_name": "premium_order",
+                        "csr": "csr",
+                    },
+                ],
+            ),
+            patch.object(
+                self.trigger,
+                "_order_cahandler_resolve",
+                side_effect=[basic, premium],
+            ),
+            patch.object(self.trigger, "_cert_store") as mock_store,
+        ):
+            with self.assertLogs("test_a2c", level="WARNING") as lcm:
+                self.assertEqual(
+                    (409, "ambiguous certificate match", None),
+                    self.trigger._payload_process("payload"),
+                )
+        mock_store.assert_not_called()
+        self.assertTrue(
+            any(
+                "ambiguous pubkey match for 2 processing orders" in line
+                for line in lcm.output
+            )
+        )
 
 
 if __name__ == "__main__":

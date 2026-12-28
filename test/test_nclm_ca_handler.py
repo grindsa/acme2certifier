@@ -1770,13 +1770,18 @@ class TestACMEHandler(unittest.TestCase):
         )
         mock_eab.assert_called_once()
 
+    @patch(
+        "acme2certifier.cahandlers.nclm_ca_handler.cert_raw_equal",
+        return_value=True,
+    )
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.request_operation")
     @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._api_post")
     @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._cert_id_lookup")
     @patch("acme2certifier.cahandlers.nclm_ca_handler.eab_profile_revocation_check")
     @patch("acme2certifier.cahandlers.nclm_ca_handler.eab_profile_header_info_check")
     @patch("acme2certifier.cahandlers.nclm_ca_handler.load_config")
     def test_116_proxy_follows_eab_profile(
-        self, mock_cfg, mock_enr, mock_rev, mock_idl, mock_post
+        self, mock_cfg, mock_enr, mock_rev, mock_idl, mock_post, mock_req, _mock_equal
     ):
         """an api_host set by the eab profile gets the proxy of that host"""
         parser = configparser.ConfigParser()
@@ -1789,6 +1794,7 @@ class TestACMEHandler(unittest.TestCase):
         mock_enr.side_effect = _profile_apply
         mock_rev.side_effect = _profile_apply
         mock_idl.return_value = "cert_id"
+        mock_req.return_value = (200, {"der": "held"})
         mock_post.return_value = {"urls": {"foo": "foo"}}
         self.cahandler.eab_profiling = True
         self.cahandler._profile_relogin = lambda _before: None

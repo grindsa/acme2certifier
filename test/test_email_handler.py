@@ -1521,8 +1521,34 @@ class TestEmailHandler(unittest.TestCase):
     def test_075_email_body_get_keeps_none_header_mock(self):
         """legacy unit-test mocks that use a None header still return the payload"""
         payload = b"Subject: Test\r\n\r\nBody"
+        self.assertEqual(payload, EmailHandler._email_body_get([(None, payload)], b"1"))
+
+    def test_076_email_size_get_reads_tuple_chunks(self):
+        """RFC822.SIZE is taken from tuple FETCH chunks as well as bare bytes."""
+        mail = MagicMock()
+        mail.fetch.return_value = (
+            "OK",
+            [(b"1 (RFC822.SIZE 42)", b"")],
+        )
+        self.assertEqual(42, self.email_handler._email_size_get(mail, b"1"))
+
+    def test_077_email_body_allowed_rejects_non_bytes(self):
+        """A fetched body that is not bytes is skipped before MIME parsing."""
+        with self.assertLogs("test_a2c", level="WARNING") as lcm:
+            self.assertFalse(self.email_handler._email_body_allowed("not-bytes"))
+        self.assertIn(
+            "WARNING:test_a2c:EmailHandler.receive(): skipping email: body is not bytes",
+            lcm.output,
+        )
+
+    def test_078_email_body_get_accepts_str_and_int_ids(self):
+        """The requested id may arrive as str or int, and FETCH headers as str."""
+        body = b"Subject: Mine\r\n\r\nbody"
         self.assertEqual(
-            payload, EmailHandler._email_body_get([(None, payload)], b"1")
+            body, EmailHandler._email_body_get([("3 (BODY[] {4})", body)], "3")
+        )
+        self.assertEqual(
+            body, EmailHandler._email_body_get([(b"3 (BODY[] {4})", body)], 3)
         )
 
 

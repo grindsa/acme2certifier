@@ -697,6 +697,125 @@ class TestMsWcceRpc(unittest.TestCase):
         port = self._kdc(b"\x00\x00\x00\x05", b"re", b"ply", interval=0.1)
         self.assertEqual(b"reply", self._kdc_exchange(port))
 
+    def test_036_kdc_recv_after_deadline(self):
+        """recv() after the enrollment deadline raises immediately"""
+        from impacket.krb5 import kerberosv5
+
+        sock = kerberosv5.socket.socket()
+        self.addCleanup(sock.close)
+        sock._deadline = 0
+        with self.assertRaises(socket.timeout) as err:
+            sock.recv(1)
+        self.assertIn("KDC did not answer in time", str(err.exception))
+
+    def test_037_transport_socket_and_shutdown(self):
+        """the transport socket is shut down, or closed when shutdown fails"""
+        from acme2certifier.cahandlers.ms_icpr.rpc import (
+            _shutdown_transport,
+            _transport_socket,
+        )
+
+        broken = Mock()
+        broken.get_socket.side_effect = Exception("no socket")
+        self.assertIsNone(_transport_socket(broken))
+
+        empty = Mock()
+        empty.get_socket.return_value = None
+        self.assertIsNone(_transport_socket(empty))
+        empty.get_socket.return_value = 0
+        self.assertIsNone(_transport_socket(empty))
+
+        sock = Mock()
+        transport = Mock()
+        transport.get_socket.return_value = sock
+        self.assertIs(sock, _transport_socket(transport))
+        _shutdown_transport(empty)
+        _shutdown_transport(transport)
+        sock.shutdown.assert_called_once_with(socket.SHUT_RDWR)
+
+        sock.shutdown.side_effect = OSError("already down")
+        _shutdown_transport(transport)
+        sock.close.assert_called_once_with()
+
+        sock.close.side_effect = OSError("already closed")
+        _shutdown_transport(transport)
+
+    def test_038_limit_reply_timeout_shuts_transport(self):
+        """the reply timer unblocks a waiting recv by shutting the socket down"""
+        from acme2certifier.cahandlers.ms_icpr.rpc import _limit_reply
+
+        sock = Mock()
+        mock_transport = Mock()
+        mock_transport.send = Mock(return_value="sent")
+        mock_transport.recv = Mock(return_value=b"x")
+        mock_transport.get_socket.return_value = sock
+        mock_transport.getRemoteHost.return_value = "10.0.0.1"
+        captured = {}
+
+        def _timer(_timeout, callback):
+            captured["callback"] = callback
+            timer = Mock()
+            return timer
+
+        with patch(
+            "acme2certifier.cahandlers.ms_icpr.rpc.threading.Timer",
+            side_effect=_timer,
+        ):
+            _limit_reply(mock_transport, 5)
+            mock_transport.send(b"request")
+        captured["callback"]()
+        sock.shutdown.assert_called_once_with(socket.SHUT_RDWR)
+
+    @patch("acme2certifier.cahandlers.ms_icpr.rpc.time")
+    def test_039_limit_reply_recv_error_after_deadline(self, mock_time):
+        """a recv() error after the deadline is reported as a timeout"""
+        from acme2certifier.cahandlers.ms_icpr.rpc import _limit_reply
+        from impacket.dcerpc.v5 import rpcrt
+
+        mock_time.monotonic.side_effect = [100, 100, 106]
+        mock_transport = Mock()
+        mock_transport.send = Mock(return_value="sent")
+        mock_transport.recv = Mock(side_effect=OSError("reset"))
+        mock_transport.getRemoteHost.return_value = "10.0.0.1"
+        _limit_reply(mock_transport, 5)
+        mock_transport.send(b"request")
+        with self.assertLogs("acme2certifier.cahandlers.ms_icpr.rpc", level="ERROR"):
+            with self.assertRaises(rpcrt.DCERPCException) as err:
+                mock_transport.recv()
+        self.assertIn("Reply is not complete after 5 seconds", str(err.exception))
+
+    @patch(
+        "acme2certifier.cahandlers.ms_icpr.rpc.epm.hept_map", return_value="endpoint"
+    )
+    @patch("acme2certifier.cahandlers.ms_icpr.rpc.transport.DCERPCTransportFactory")
+    def test_040_get_dynamic_endpoint_disconnect_failure(
+        self, mock_factory, _mock_hept
+    ):
+        """a disconnect error after mapping still returns the endpoint"""
+        from acme2certifier.cahandlers.ms_icpr.rpc import get_dynamic_endpoint
+
+        mock_transport = Mock()
+        mock_dce = Mock()
+        mock_dce.disconnect.side_effect = Exception("gone")
+        mock_transport.get_dce_rpc.return_value = mock_dce
+        mock_factory.return_value = mock_transport
+        self.assertEqual("endpoint", get_dynamic_endpoint(self.interface, "10.0.0.1"))
+
+    @patch("acme2certifier.cahandlers.ms_icpr.rpc.time")
+    def test_041_limit_reply_recv_error_before_deadline(self, mock_time):
+        """a recv() error before the deadline is passed through"""
+        from acme2certifier.cahandlers.ms_icpr.rpc import _limit_reply
+
+        mock_time.monotonic.return_value = 100
+        mock_transport = Mock()
+        mock_transport.send = Mock(return_value="sent")
+        mock_transport.recv = Mock(side_effect=OSError("reset"))
+        mock_transport.getRemoteHost.return_value = "10.0.0.1"
+        _limit_reply(mock_transport, 5)
+        mock_transport.send(b"request")
+        with self.assertRaises(OSError):
+            mock_transport.recv()
+
 
 class TestMsWcceRequest(unittest.TestCase):
     """tests for ms_icpr.request"""

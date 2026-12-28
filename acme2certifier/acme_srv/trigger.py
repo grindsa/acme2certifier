@@ -439,7 +439,9 @@ class Trigger(object):
             )
         return None
 
-    def _order_cahandler_resolve(self, cert: Dict[str, str]) -> Optional[BoundCAHandler]:
+    def _order_cahandler_resolve(
+        self, cert: Dict[str, str]
+    ) -> Optional[BoundCAHandler]:
         """Resolve the handler stored for a processing order, as poll/revoke do."""
         if not self._multi_handler_active():
             return self.cahandler

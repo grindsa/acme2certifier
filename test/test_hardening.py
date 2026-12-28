@@ -2077,9 +2077,7 @@ class TestCsrBinding:
             }
             assert certificate._validate_csr_against_order("cert1", csr) is False
 
-    def test_077_eab_subject_profile_allows_extra_attribute(
-        self, certificate
-    ) -> None:
+    def test_077_eab_subject_profile_allows_extra_attribute(self, certificate) -> None:
         """An EAB subject whitelist skips the strict subject-attribute reject."""
         certificate.eab_profiling = True
         handler = MagicMock()
@@ -2466,13 +2464,15 @@ class TestEabProfileDenylist:
         assert eab_profile_path_resolve("partner.json", str(base)) == str(
             base / "partner.json"
         )
-        assert eab_profile_path_resolve("keys/partner.json", str(base)) == os.path.abspath(
-            "keys/partner.json"
-        )
+        assert eab_profile_path_resolve(
+            "keys/partner.json", str(base)
+        ) == os.path.abspath("keys/partner.json")
         abs_path = str(base / "abs.json")
         assert eab_profile_path_resolve(abs_path, str(base)) == abs_path
 
-    def test_051_string_check_acme_keyfile_relative(self, tmp_path, monkeypatch) -> None:
+    def test_051_string_check_acme_keyfile_relative(
+        self, tmp_path, monkeypatch
+    ) -> None:
         """eab_profile_string_check stores the acme_keyfile path that was checked."""
         from acme2certifier.acme_srv.helpers.eab import eab_profile_string_check
 
@@ -2521,6 +2521,25 @@ class TestEabProfileDenylist:
             )
         assert result is None
         assert cahandler.acme_keyfile == str(base / "partner.json")
+
+    def test_053_path_resolve_falls_back_when_realpath_fails(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        """A realpath/commonpath failure joins the relative path to base."""
+        from acme2certifier.acme_srv.helpers.security_gate import (
+            eab_profile_path_resolve,
+        )
+
+        base = tmp_path / "keys"
+        base.mkdir()
+        monkeypatch.chdir(tmp_path)
+        with patch(
+            "acme2certifier.acme_srv.helpers.security_gate.os.path.commonpath",
+            side_effect=ValueError("mixed"),
+        ):
+            assert eab_profile_path_resolve("partner.json", str(base)) == str(
+                base / "partner.json"
+            )
 
 
 # BasicConstraints with cA omitted (FALSE) but pathLenConstraint 0 - invalid per
@@ -3905,14 +3924,18 @@ class TestRevokedCertificateReuse:
         cert_list = certificate.repository.search_certificates(
             "csr", "csr", ("error", "cert_raw", "issue_uts", "expire_uts")
         )
-        assert cert_list == [
-            {
-                "error": "revoked",
-                "cert_raw": "Y2VydF9yYXc=",
-                "issue_uts": 1,
-                "expire_uts": 9999999999,
-            }
-        ] * 2
+        assert (
+            cert_list
+            == [
+                {
+                    "error": "revoked",
+                    "cert_raw": "Y2VydF9yYXc=",
+                    "issue_uts": 1,
+                    "expire_uts": 9999999999,
+                }
+            ]
+            * 2
+        )
 
     def test_003_revocation_stored_after_ca_revoke(self, certificate) -> None:
         ca_handler = MagicMock()

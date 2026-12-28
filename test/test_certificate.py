@@ -5592,9 +5592,7 @@ class TestCertificate(unittest.TestCase):
     def test_333_csr_subject_unbound_skipped_for_eab_subject_profile(self):
         """An EAB subject profile skips the extra subject-attribute reject."""
         with (
-            patch.object(
-                self.cert, "_eab_subject_profile_active", return_value=True
-            ),
+            patch.object(self.cert, "_eab_subject_profile_active", return_value=True),
             patch(
                 "acme2certifier.acme_srv.certificate.csr_unbound_subject_get",
                 return_value=["2.5.4.10"],
@@ -5903,6 +5901,38 @@ class TestCertificate(unittest.TestCase):
             self.cert.run_success_hook(
                 "cert_name", "order", "csr", "cert", "raw", "poll"
             )
+        )
+
+    def test_352_eab_subject_profile_generic_lookup_failure_keeps_strict(self):
+        """A non-lookup exception from the EAB subject profile keeps the strict reject."""
+        self.cert.eab_profiling = True
+        self.cert.eab_handler_class = MagicMock()
+        with patch.object(
+            self.cert,
+            "_eab_cahandler_profile",
+            side_effect=RuntimeError("handler exploded"),
+        ):
+            with self.assertLogs("test_a2c", level="WARNING") as lcm:
+                self.assertFalse(self.cert._eab_subject_profile_active("csr", "cert1"))
+        self.assertTrue(
+            any(
+                "EAB subject profile lookup failed; keeping strict subject binding:"
+                in line
+                for line in lcm.output
+            )
+        )
+
+    def test_353_run_success_hook_success(self):
+        """run_success_hook returns no error when the hook succeeds."""
+        self.cert.hooks = MagicMock()
+        self.cert.hooks.success_hook.return_value = None
+        self.assertIsNone(
+            self.cert.run_success_hook(
+                "cert_name", "order", "csr", "cert", "raw", "poll"
+            )
+        )
+        self.cert.hooks.success_hook.assert_called_once_with(
+            "cert_name", "order", "csr", "cert", "raw", "poll"
         )
 
 

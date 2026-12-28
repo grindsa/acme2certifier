@@ -1471,9 +1471,7 @@ class CAhandler(object):
         self.logger.debug("CAhandler._revoke_or_fallback()")
 
         cert_der = b64_url_decode(self.logger, cert)
-        cert_obj = x509.load_der_x509_certificate(
-            cert_der, backend=default_backend()
-        )
+        cert_obj = x509.load_der_x509_certificate(cert_der, backend=default_backend())
         try:
             acmeclient.revoke(cert_obj, 1)
         except (TypeError, AttributeError) as err:

@@ -188,9 +188,7 @@ def _eab_profiling_flag(config_dic: Any, section: str) -> bool:
     return _parse_eab_profiling_boolean(config_dic[section]["eab_profiling"])
 
 
-def _eab_profiling_load(
-    logger: logging.Logger, config_dic: Any, section: str
-) -> bool:
+def _eab_profiling_load(logger: logging.Logger, config_dic: Any, section: str) -> bool:
     """Load ``eab_profiling`` from ``section`` or raise on a malformed value."""
     try:
         return _eab_profiling_flag(config_dic, section)

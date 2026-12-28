@@ -2058,6 +2058,20 @@ class TestRenewalinfo(unittest.TestCase):
         self.renewalinfo._update_certificate_table_with_serial_and_aki.assert_called()
         self.mock_repository.add_housekeeping_param.assert_not_called()
 
+    def test_108_load_eab_profile_failure_disables_overlay(self):
+        """A failed EAB profile load leaves renewalinfo without kid overlays."""
+        with patch(
+            "acme2certifier.acme_srv.renewalinfo.config_eab_profile_load",
+            side_effect=RuntimeError("eab boom"),
+        ):
+            self.renewalinfo._load_eab_profile({})
+        self.assertFalse(self.renewalinfo.eab_profiling)
+        self.assertIsNone(self.renewalinfo.eab_handler)
+        self.mock_logger.error.assert_any_call(
+            "Failed to load EAB profile for renewalinfo: %s",
+            unittest.mock.ANY,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

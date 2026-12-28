@@ -1146,9 +1146,7 @@ class Certificate(object):
         try:
             unbound_list = csr_unbound_subject_get(self.logger, csr)
         except Exception as err_:
-            self.logger.warning(
-                "Error while reading CSR subject attributes: %s", err_
-            )
+            self.logger.warning("Error while reading CSR subject attributes: %s", err_)
             return True
 
         result = bool(unbound_list)
