@@ -218,6 +218,9 @@ class TestRenewalinfo(unittest.TestCase):
             self.assertEqual(result["code"], 200)
             self.assertIn("data", result)
             self.renewalinfo._update_certificate_table_with_serial_and_aki.assert_called()
+            self.mock_repository.add_housekeeping_param.assert_called_once_with(
+                {"name": "cert_aki_serial_update", "value": True}
+            )
 
     def test_016_get_returns_404(self):
         self.mock_repository.get_housekeeping_param.return_value = True
@@ -660,7 +663,7 @@ class TestRenewalinfo(unittest.TestCase):
                 "acme2certifier.acme_srv.renewalinfo.cert_aki_get", return_value="aki1"
             ),
         ):
-            renewalinfo._update_certificate_table_with_serial_and_aki()
+            self.assertTrue(renewalinfo._update_certificate_table_with_serial_and_aki())
         # Only one add_certificate should be called
         renewalinfo.repository.add_certificate.assert_called_once_with(
             {
@@ -686,7 +689,7 @@ class TestRenewalinfo(unittest.TestCase):
         renewalinfo.repository = MagicMock()
         renewalinfo.dbstore = MagicMock()
         renewalinfo.dbstore.certificates_search.side_effect = Exception("dbfail")
-        renewalinfo._update_certificate_table_with_serial_and_aki()
+        self.assertFalse(renewalinfo._update_certificate_table_with_serial_and_aki())
         # Should log the critical error
         mock_logger.critical.assert_called_with(
             "Database error: failed to retrieve certificate list for renewal info update: %s",
@@ -2039,6 +2042,21 @@ class TestRenewalinfo(unittest.TestCase):
             mock_cahandler_instance.lookup_renewalinfo.assert_called_with(
                 "https://acme.example.com", certid
             )
+
+    def test_107_get_housekeeping_not_updated_on_failed_update(self):
+        """get() leaves the serial/aki marker unset if the update could not run"""
+        self.mock_repository.get_housekeeping_param.return_value = None
+        self.renewalinfo._update_certificate_table_with_serial_and_aki = MagicMock(
+            return_value=False
+        )
+        self.renewalinfo._get_renewalinfo_data = MagicMock(return_value={})
+        with patch(
+            "acme2certifier.acme_srv.renewalinfo.string_sanitize", return_value="foo"
+        ):
+            result = self.renewalinfo.get("/acme/renewal-info/foo")
+        self.assertEqual(result["code"], 404)
+        self.renewalinfo._update_certificate_table_with_serial_and_aki.assert_called()
+        self.mock_repository.add_housekeeping_param.assert_not_called()
 
 
 if __name__ == "__main__":

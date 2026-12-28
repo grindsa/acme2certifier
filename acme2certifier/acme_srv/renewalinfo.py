@@ -372,8 +372,10 @@ class Renewalinfo(object):
         )
         return cert_dic
 
-    def _update_certificate_table_with_serial_and_aki(self):
+    def _update_certificate_table_with_serial_and_aki(self) -> bool:
+        """backfill serial and aki - returns False if the table could not be read"""
         self.logger.debug("Renewalinfo._update_certificate_table_with_serial_and_aki()")
+        result = True
         try:
             certificate_list = self.dbstore.certificates_search(
                 "serial",
@@ -387,6 +389,7 @@ class Renewalinfo(object):
                 err_,
             )
             certificate_list = []
+            result = False
         update_cnt = 0
         for cert in certificate_list:
             if (
@@ -410,6 +413,7 @@ class Renewalinfo(object):
             "Renewalinfo._update_certificate_table_with_serial_and_aki(%s) - done",
             update_cnt,
         )
+        return result
 
     def _lookup_certificate_by_certid(self, certid_hex: str) -> Dict[str, str]:
         self.logger.debug("Renewalinfo._lookup_certificate_by_certid()")
@@ -940,11 +944,12 @@ class Renewalinfo(object):
         else:
             # ensure serial and aki fields are populated in certificate table
             if not self.repository.get_housekeeping_param("cert_aki_serial_update"):
-                self._update_certificate_table_with_serial_and_aki()
-                self.logger.debug("Renewalinfo.get() - update housekeeping")
-                self.repository.add_housekeeping_param(
-                    {"name": "cert_aki_serial_update", "value": True}
-                )
+                # set the marker only if the certificate table could be read
+                if self._update_certificate_table_with_serial_and_aki():
+                    self.logger.debug("Renewalinfo.get() - update housekeeping")
+                    self.repository.add_housekeeping_param(
+                        {"name": "cert_aki_serial_update", "value": True}
+                    )
 
             try:
                 renewalinfo_dic = self._get_renewalinfo_data(renewalinfo_string)
