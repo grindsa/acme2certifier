@@ -18,6 +18,9 @@ from acme2certifier.acme_srv.helper import (
     b64_decode,
     b64_url_recode,
     b64_wrap,
+    cert_pubkey_get,
+    csr_pubkey_get,
+    pembundle_to_list,
     convert_byte_to_string,
     convert_string_to_byte,
     config_proxy_load,
@@ -114,6 +117,31 @@ class CAhandler(object):
 
         self.logger.debug("CAhandler._cert_bundle_create()")
         return (error, cert_bundle, cert_raw)
+
+    def _issued_cert_get(self, csr: str, cert_raw: str) -> Tuple[str, str]:
+        """select the issued certificate from a reply holding several certificates"""
+        self.logger.debug("CAhandler._issued_cert_get()")
+
+        error = None
+        cert_list = pembundle_to_list(self.logger, cert_raw or "")
+        if len(cert_list) > 1:
+            # a PKCS#7 does not define certificate order; match the CSR key
+            cert_raw = None
+            try:
+                csr_pubkey = csr_pubkey_get(self.logger, csr)
+                for cert in cert_list:
+                    if cert_pubkey_get(self.logger, cert) == csr_pubkey:
+                        cert_raw = cert
+                        break
+            except Exception as err_:
+                self.logger.error(
+                    "Error while looking up the issued certificate: %s", err_
+                )
+            if not cert_raw:
+                error = "no certificate matching the csr found in enrollment response"
+
+        self.logger.debug("CAhandler._issued_cert_get() ended with err: %s", error)
+        return (error, cert_raw)
 
     def _config_host_load(self, config_dic: Any):
         """load est server address"""
@@ -325,6 +353,7 @@ class CAhandler(object):
         cert_bundle = None
         error = None
         cert_raw = None
+        csr_orig = csr
 
         # recode csr
         csr = b64_wrap(b64_url_recode(self.logger, csr)) + "\n"
@@ -335,6 +364,9 @@ class CAhandler(object):
         if not error:
             if ca_pem:
                 error, cert_raw = self._simpleenroll(csr)
+                if not error:
+                    # a reply with chain certificates is reduced to the issued one
+                    error, cert_raw = self._issued_cert_get(csr_orig, cert_raw)
                 # build certificate bundle
                 error, cert_bundle, cert_raw = self._cert_bundle_create(
                     error, ca_pem, cert_raw

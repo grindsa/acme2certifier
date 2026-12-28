@@ -832,6 +832,126 @@ class TestACMEHandler(unittest.TestCase):
         mock_handler_check.return_value = "mock_handler_check"
         self.assertEqual("mock_handler_check", self.cahandler.handler_check())
 
+    @patch("acme2certifier.cahandlers.est_ca_handler.cert_pubkey_get")
+    @patch("acme2certifier.cahandlers.est_ca_handler.csr_pubkey_get")
+    def test_063__issued_cert_get(self, mock_csr_pub, mock_cert_pub):
+        """test _issued_cert_get() reply with a single certificate"""
+        cert = "-----BEGIN CERTIFICATE-----\ncert\n-----END CERTIFICATE-----\n"
+        self.assertEqual((None, cert), self.cahandler._issued_cert_get("csr", cert))
+        self.assertFalse(mock_csr_pub.called)
+        self.assertFalse(mock_cert_pub.called)
+
+    @patch("acme2certifier.cahandlers.est_ca_handler.cert_pubkey_get")
+    @patch("acme2certifier.cahandlers.est_ca_handler.csr_pubkey_get")
+    def test_064__issued_cert_get(self, mock_csr_pub, mock_cert_pub):
+        """test _issued_cert_get() reply with chain - issuer first"""
+        ca_cert = "-----BEGIN CERTIFICATE-----\nca\n-----END CERTIFICATE-----\n"
+        cert = "-----BEGIN CERTIFICATE-----\ncert\n-----END CERTIFICATE-----\n"
+        mock_csr_pub.return_value = "pubkey"
+        mock_cert_pub.side_effect = ["ca_pubkey", "pubkey"]
+        self.assertEqual(
+            (None, cert), self.cahandler._issued_cert_get("csr", ca_cert + cert)
+        )
+
+    @patch("acme2certifier.cahandlers.est_ca_handler.cert_pubkey_get")
+    @patch("acme2certifier.cahandlers.est_ca_handler.csr_pubkey_get")
+    def test_065__issued_cert_get(self, mock_csr_pub, mock_cert_pub):
+        """test _issued_cert_get() reply with chain - no certificate for the csr"""
+        ca_cert = "-----BEGIN CERTIFICATE-----\nca\n-----END CERTIFICATE-----\n"
+        cert = "-----BEGIN CERTIFICATE-----\ncert\n-----END CERTIFICATE-----\n"
+        mock_csr_pub.return_value = "pubkey"
+        mock_cert_pub.side_effect = ["ca_pubkey", "other_pubkey"]
+        self.assertEqual(
+            ("no certificate matching the csr found in enrollment response", None),
+            self.cahandler._issued_cert_get("csr", cert + ca_cert),
+        )
+
+    @patch("acme2certifier.cahandlers.est_ca_handler.cert_pubkey_get")
+    @patch("acme2certifier.cahandlers.est_ca_handler.csr_pubkey_get")
+    def test_066__issued_cert_get(self, mock_csr_pub, mock_cert_pub):
+        """test _issued_cert_get() reply with chain - public key lookup fails"""
+        ca_cert = "-----BEGIN CERTIFICATE-----\nca\n-----END CERTIFICATE-----\n"
+        cert = "-----BEGIN CERTIFICATE-----\ncert\n-----END CERTIFICATE-----\n"
+        mock_csr_pub.side_effect = Exception("exc_csr_pubkey")
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            self.assertEqual(
+                ("no certificate matching the csr found in enrollment response", None),
+                self.cahandler._issued_cert_get("csr", cert + ca_cert),
+            )
+        self.assertIn(
+            "ERROR:test_a2c:Error while looking up the issued certificate: exc_csr_pubkey",
+            lcm.output,
+        )
+        self.assertFalse(mock_cert_pub.called)
+
+    @patch("acme2certifier.cahandlers.est_ca_handler.CAhandler._simpleenroll")
+    @patch("acme2certifier.cahandlers.est_ca_handler.CAhandler._cacerts_get")
+    def test_067_enroll(self, mock_ca, mock_enroll):
+        """test certificate enrollment reply contains the issuer certificate"""
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from cryptography.x509.oid import NameOID
+        import datetime
+
+        def _name_create(common_name):
+            return x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, common_name)])
+
+        def _cert_create(subject, issuer, pubkey, signing_key):
+            now = datetime.datetime.now(datetime.timezone.utc)
+            cert = (
+                x509.CertificateBuilder()
+                .subject_name(_name_create(subject))
+                .issuer_name(_name_create(issuer))
+                .public_key(pubkey)
+                .serial_number(x509.random_serial_number())
+                .not_valid_before(now)
+                .not_valid_after(now + datetime.timedelta(days=1))
+                .sign(signing_key, hashes.SHA256())
+            )
+            return cert.public_bytes(serialization.Encoding.PEM).decode()
+
+        ca_key = ec.generate_private_key(ec.SECP256R1())
+        key = ec.generate_private_key(ec.SECP256R1())
+        csr = (
+            x509.CertificateSigningRequestBuilder()
+            .subject_name(_name_create("foo"))
+            .sign(key, hashes.SHA256())
+        )
+        csr = (
+            base64.urlsafe_b64encode(csr.public_bytes(serialization.Encoding.DER))
+            .decode()
+            .rstrip("=")
+        )
+        ca_pem = _cert_create("ca", "ca", ca_key.public_key(), ca_key)
+        cert_pem = _cert_create("foo", "ca", key.public_key(), ca_key)
+        cert_raw = "".join(cert_pem.splitlines()[1:-1])
+
+        self.cahandler.est_host = "foo"
+        self.cahandler.est_user = "est_usr"
+        mock_ca.return_value = (None, ca_pem)
+        for reply in (cert_pem + ca_pem, ca_pem + cert_pem):
+            mock_enroll.return_value = (None, reply)
+            self.assertEqual(
+                (None, cert_pem + ca_pem, cert_raw, None), self.cahandler.enroll(csr)
+            )
+        # none of the certificates in the reply belongs to the csr
+        mock_enroll.return_value = (None, ca_pem + ca_pem)
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            self.assertEqual(
+                (
+                    "no certificate matching the csr found in enrollment response",
+                    None,
+                    None,
+                    None,
+                ),
+                self.cahandler.enroll(csr),
+            )
+        self.assertIn(
+            "ERROR:test_a2c:Simpleenroll error: no certificate matching the csr found in enrollment response",
+            lcm.output,
+        )
+
 
 if __name__ == "__main__":
 
