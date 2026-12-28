@@ -286,7 +286,16 @@ class CAhandler(object):
         """verify certificate chain"""
         self.logger.debug("CAhandler._certificate_extensions_load()")
 
-        file_dic = dict(load_config(self.logger, cfg_file=self.openssl_conf))
+        # openssl ignores blanks around a section name ("[ extensions ]");
+        # configparser keeps them
+        file_dic = {}
+        for section, options in load_config(
+            self.logger, cfg_file=self.openssl_conf
+        ).items():
+            section_name = str(section).strip()
+            if section_name == "DEFAULT":
+                continue
+            file_dic.setdefault(section_name, {}).update(options)
 
         cert_extention_dic = {}
         if "extensions" in file_dic:
@@ -314,6 +323,12 @@ class CAhandler(object):
 
                 # combine the remaining items and put them in as values
                 cert_extention_dic[extension]["value"] = ",".join(parameters)
+        else:
+            # fail closed: an unreadable file or a missing section must not
+            # produce a certificate without the extensions of the profile
+            raise ValueError(
+                f"section [extensions] not found in openssl_conf {self.openssl_conf}"
+            )
 
         self.logger.debug("CAhandler._certificate_extensions_load() ended")
         return cert_extention_dic

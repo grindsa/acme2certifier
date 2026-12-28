@@ -3351,6 +3351,102 @@ class TestACMEHandler(unittest.TestCase):
             )
         )
 
+    @patch("acme2certifier.cahandlers.openssl_ca_handler.load_config")
+    def test_205_certificate_extensions_load_section_blanks(self, mock_load_cfg):
+        """extension list load - blanks around the section name are ignored"""
+        mock_load_cfg.return_value = {" extensions ": {"foo": "critical, bar"}}
+        result = {"foo": {"critical": True, "value": "bar"}}
+        self.assertEqual(result, self.cahandler._certificate_extensions_load())
+
+    def test_206_certificate_extensions_load_section_blanks_file(self):
+        """extension list load - "[ extensions ]" header parsed from a real file"""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            self.cahandler.openssl_conf = os.path.join(tmp_dir, "openssl.cnf")
+            with open(self.cahandler.openssl_conf, "w", encoding="utf8") as fso:
+                fso.write("[ extensions ]\nextendedKeyUsage = critical, clientAuth\n")
+            result = {"extendedKeyUsage": {"critical": True, "value": "clientAuth"}}
+            self.assertEqual(result, self.cahandler._certificate_extensions_load())
+
+    @patch("acme2certifier.cahandlers.openssl_ca_handler.load_config")
+    def test_207_certificate_extensions_load_section_missing(self, mock_load_cfg):
+        """extension list load - a missing extensions section raises"""
+        self.cahandler.openssl_conf = "openssl_conf"
+        mock_load_cfg.return_value = {"v3_req": {"foo": "critical, bar"}}
+        with self.assertRaises(ValueError) as err:
+            self.cahandler._certificate_extensions_load()
+        self.assertEqual(
+            "section [extensions] not found in openssl_conf openssl_conf",
+            str(err.exception),
+        )
+
+    @patch("acme2certifier.cahandlers.openssl_ca_handler.load_config")
+    def test_208_certificate_extensions_load_config_empty(self, mock_load_cfg):
+        """extension list load - empty parser (file not readable) raises"""
+        self.cahandler.openssl_conf = "openssl_conf"
+        mock_load_cfg.return_value = configparser.ConfigParser()
+        with self.assertRaises(ValueError):
+            self.cahandler._certificate_extensions_load()
+
+    @patch("acme2certifier.cahandlers.openssl_ca_handler.load_config")
+    def test_209_certificate_extensions_load_section_empty(self, mock_load_cfg):
+        """extension list load - extensions section without options is accepted"""
+        mock_load_cfg.return_value = {"extensions": {}}
+        self.assertEqual({}, self.cahandler._certificate_extensions_load())
+
+    @patch("builtins.open", mock_open(read_data="cacert"), create=True)
+    @patch("acme2certifier.cahandlers.openssl_ca_handler.x509.NameAttribute")
+    @patch("acme2certifier.cahandlers.openssl_ca_handler.x509.Name")
+    @patch("base64.b64encode")
+    @patch("acme2certifier.cahandlers.openssl_ca_handler.convert_byte_to_string")
+    @patch(
+        "acme2certifier.cahandlers.openssl_ca_handler.CAhandler._pemcertchain_generate"
+    )
+    @patch("acme2certifier.cahandlers.openssl_ca_handler.CAhandler._certificate_store")
+    @patch("acme2certifier.cahandlers.openssl_ca_handler.CAhandler._cert_signing_prep")
+    @patch("acme2certifier.cahandlers.openssl_ca_handler.x509.load_pem_x509_csr")
+    @patch("acme2certifier.cahandlers.openssl_ca_handler.convert_string_to_byte")
+    @patch("acme2certifier.cahandlers.openssl_ca_handler.CAhandler._ca_load")
+    @patch("acme2certifier.cahandlers.openssl_ca_handler.build_pem_file")
+    @patch("acme2certifier.cahandlers.openssl_ca_handler.b64_url_recode")
+    @patch("acme2certifier.cahandlers.openssl_ca_handler.load_config")
+    @patch("acme2certifier.cahandlers.openssl_ca_handler.CAhandler._csr_check")
+    @patch("acme2certifier.cahandlers.openssl_ca_handler.CAhandler._config_check")
+    def test_210_enroll_openssl_conf_without_extensions(
+        self,
+        mock_cfgchk,
+        mock_csrchk,
+        mock_load_cfg,
+        mock_recode,
+        mock_bpf,
+        mock_caload,
+        mock_c2b,
+        mock_csrload,
+        mock_csp,
+        mock_store,
+        mock_pem,
+        mock_b2s,
+        mock_b64e,
+        mock_name,
+        mock_nameattr,
+    ):
+        """enroll - nothing is signed or stored without an extensions section"""
+        mock_cfgchk.return_value = False
+        mock_csrchk.return_value = (True, False)
+        mock_caload.return_value = ("key", "cert")
+        mock_load_cfg.return_value = configparser.ConfigParser()
+        self.cahandler.openssl_conf = "openssl_conf"
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            self.assertEqual(
+                ("Unknown exception", None, None, None), self.cahandler.enroll("csr")
+            )
+        self.assertIn(
+            "ERROR:test_a2c:Certificate enrollment failed due to exception: "
+            "section [extensions] not found in openssl_conf openssl_conf",
+            lcm.output,
+        )
+        self.assertFalse(mock_csp.return_value.sign.called)
+        self.assertFalse(mock_store.called)
+
 
 if __name__ == "__main__":
 
