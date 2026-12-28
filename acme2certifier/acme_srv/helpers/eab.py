@@ -15,6 +15,7 @@ from .config import (
 )
 from .security_gate import (
     client_header_parameter_decide,
+    eab_profile_path_resolve,
     eab_profile_path_under_base,
     eab_profile_warn_if_denied,
 )
@@ -498,13 +499,11 @@ def _eab_profile_list_apply_attr(
     )
     if not new_value:
         return error
-    if key == "acme_keyfile" and not eab_profile_path_under_base(
-        logger,
-        key,
-        new_value,
-        getattr(cahandler, "acme_keypath", None),
-    ):
-        return None
+    if key == "acme_keyfile":
+        acme_keypath = getattr(cahandler, "acme_keypath", None)
+        if not eab_profile_path_under_base(logger, key, new_value, acme_keypath):
+            return None
+        new_value = eab_profile_path_resolve(new_value, acme_keypath)
     new_value = eab_profile_attr_cast(cahandler, key, new_value)
     logger.debug(
         "Helper.eab_profile_list_check(): setting attribute: %s to %s",
@@ -571,14 +570,12 @@ def eab_profile_string_check(logger, cahandler, key, value):
 
     if hasattr(cahandler, key):
         if not eab_profile_warn_if_denied(logger, key):
-            if key == "acme_keyfile" and not eab_profile_path_under_base(
-                logger,
-                key,
-                value,
-                getattr(cahandler, "acme_keypath", None),
-            ):
-                logger.debug("Helper.eab_profile_string_check() ended")
-                return
+            if key == "acme_keyfile":
+                acme_keypath = getattr(cahandler, "acme_keypath", None)
+                if not eab_profile_path_under_base(logger, key, value, acme_keypath):
+                    logger.debug("Helper.eab_profile_string_check() ended")
+                    return
+                value = eab_profile_path_resolve(value, acme_keypath)
             value = eab_profile_attr_cast(cahandler, key, value)
             logger.debug(
                 "Helper.eab_profile_string_check(): setting attribute: %s to %s",

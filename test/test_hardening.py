@@ -2278,6 +2278,74 @@ class TestEabProfileDenylist:
         assert result is None
         assert cahandler.acme_keyfile == "default.json"
 
+    def test_050_path_resolve(self, tmp_path, monkeypatch) -> None:
+        """Relative values keep a cwd path under base, otherwise join to base."""
+        from acme2certifier.acme_srv.helpers.security_gate import (
+            eab_profile_path_resolve,
+        )
+
+        base = tmp_path / "keys"
+        base.mkdir()
+        monkeypatch.chdir(tmp_path)
+        assert eab_profile_path_resolve("partner.json", str(base)) == str(
+            base / "partner.json"
+        )
+        assert eab_profile_path_resolve("keys/partner.json", str(base)) == os.path.abspath(
+            "keys/partner.json"
+        )
+        abs_path = str(base / "abs.json")
+        assert eab_profile_path_resolve(abs_path, str(base)) == abs_path
+
+    def test_051_string_check_acme_keyfile_relative(self, tmp_path, monkeypatch) -> None:
+        """eab_profile_string_check stores the acme_keyfile path that was checked."""
+        from acme2certifier.acme_srv.helpers.eab import eab_profile_string_check
+
+        base = tmp_path / "keys"
+        base.mkdir()
+        monkeypatch.chdir(tmp_path)
+
+        class _Handler:
+            acme_keyfile = "default.json"
+            acme_keypath = str(base)
+
+        cahandler = _Handler()
+        logger = logging.getLogger("test_a2c")
+        eab_profile_string_check(logger, cahandler, "acme_keyfile", "partner.json")
+        assert cahandler.acme_keyfile == str(base / "partner.json")
+        eab_profile_string_check(logger, cahandler, "acme_keyfile", "keys/partner.json")
+        assert cahandler.acme_keyfile == os.path.abspath("keys/partner.json")
+        eab_profile_string_check(logger, cahandler, "acme_keyfile", "outside/hq.json")
+        assert cahandler.acme_keyfile == str(base / "outside" / "hq.json")
+
+    def test_052_list_check_acme_keyfile_relative(self, tmp_path, monkeypatch) -> None:
+        """eab_profile_list_check stores a relative acme_keyfile under acme_keypath."""
+        from acme2certifier.acme_srv.helpers.eab import eab_profile_list_check
+
+        base = tmp_path / "keys"
+        base.mkdir()
+        monkeypatch.chdir(tmp_path)
+
+        class _Handler:
+            acme_keyfile = "default.json"
+            acme_keypath = str(base)
+
+        cahandler = _Handler()
+        logger = logging.getLogger("test_a2c")
+        with patch(
+            "acme2certifier.acme_srv.helpers.eab.client_parameter_validate",
+            return_value=("partner.json", None),
+        ):
+            result = eab_profile_list_check(
+                logger,
+                cahandler,
+                MagicMock(),
+                "csr",
+                "acme_keyfile",
+                ["partner.json"],
+            )
+        assert result is None
+        assert cahandler.acme_keyfile == str(base / "partner.json")
+
 
 # BasicConstraints with cA omitted (FALSE) but pathLenConstraint 0 - invalid per
 # RFC 5280, rejected by cryptography, but sent by e.g. FortiGate in tls-alpn-01
