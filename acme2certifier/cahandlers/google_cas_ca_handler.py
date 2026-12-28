@@ -585,7 +585,7 @@ class CAhandler:
         return error
 
     def poll(
-        self, _cert_name: str, poll_identifier: str, _csr: str
+        self, _cert_name: str, poll_identifier: str, csr: str
     ) -> Tuple[Optional[str], Optional[str], Optional[str], str, bool]:
         """poll / re-fetch certificate by Private CAS resource name"""
         self.logger.debug("CAhandler.poll()")
@@ -598,6 +598,14 @@ class CAhandler:
         if not poll_identifier:
             error = "Missing poll_identifier (certificate resource name)."
         else:
+            error = eab_profile_header_info_check(
+                self.logger, self, csr, self.profile_mapping_field
+            )
+            if self.eab_profiling:
+                # the endpoint may have been replaced by the kid profile
+                self._config_proxy_load(load_config(self.logger, "CAhandler"))
+
+        if not error:
             try:
                 certificate = self._get_certificate(poll_identifier)
                 cert_bundle, cert_raw, poll_identifier = self._bundle_from_certificate(

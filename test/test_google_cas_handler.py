@@ -943,6 +943,64 @@ class TestGoogleCASHandler(unittest.TestCase):
                 self.cahandler.proxy,
             )
 
+    @patch("acme2certifier.cahandlers.google_cas_ca_handler.CAhandler._api_call")
+    def test_050_poll_eab_profile(self, mock_api):
+        """poll fetches with the credentials of the eab profile"""
+        self._ready()
+        eab_handler = MagicMock()
+        eab = eab_handler.return_value.__enter__.return_value
+        eab.eab_profile_get.return_value = {"access_token": "profile-token"}
+        self.cahandler.eab_profiling = True
+        self.cahandler.eab_handler = eab_handler
+        name = "projects/demo/locations/europe-west1/caPools/demo-pool/certificates/c1"
+        leaf = "-----BEGIN CERTIFICATE-----\nLEAF\n-----END CERTIFICATE-----"
+        mock_api.return_value = {
+            "name": name,
+            "pemCertificate": leaf,
+            "pemCertificateChain": [],
+        }
+        with (
+            patch(
+                "acme2certifier.cahandlers.google_cas_ca_handler.cert_pem2der",
+                return_value=b"der",
+            ),
+            patch(
+                "acme2certifier.cahandlers.google_cas_ca_handler.b64_encode",
+                return_value="raw",
+            ),
+        ):
+            error, _bundle, cert_raw, poll_id, rejected = self.cahandler.poll(
+                "n", name, "csr"
+            )
+        self.assertIsNone(error)
+        self.assertEqual(cert_raw, "raw")
+        self.assertEqual(poll_id, name)
+        self.assertFalse(rejected)
+        eab.eab_profile_get.assert_called_once_with("csr")
+        self.assertEqual(self.cahandler.access_token, "profile-token")
+        self.assertTrue(mock_api.called)
+
+    @patch("acme2certifier.cahandlers.google_cas_ca_handler.CAhandler._get_certificate")
+    @patch(
+        "acme2certifier.cahandlers.google_cas_ca_handler.eab_profile_header_info_check",
+        return_value="profile error",
+    )
+    def test_051_poll_eab_profile_error(self, mock_prof, mock_get):
+        """poll hands back an eab profile error and leaves the CA alone"""
+        self._ready()
+        error, bundle, cert_raw, poll_id, rejected = self.cahandler.poll(
+            "n", "projects/x", "csr"
+        )
+        self.assertEqual(error, "profile error")
+        self.assertIsNone(bundle)
+        self.assertIsNone(cert_raw)
+        self.assertEqual(poll_id, "projects/x")
+        self.assertFalse(rejected)
+        mock_prof.assert_called_once_with(
+            self.logger, self.cahandler, "csr", "certificate_template"
+        )
+        self.assertFalse(mock_get.called)
+
 
 class TestGoogleCASHandlerMockServer(unittest.TestCase):
     """smoke tests against the in-repo Private CAS REST mock"""
