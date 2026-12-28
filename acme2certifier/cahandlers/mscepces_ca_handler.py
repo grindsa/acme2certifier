@@ -39,7 +39,10 @@ from acme2certifier.acme_srv.helper import (
     pkcs7_to_pem,
 )
 from acme2certifier.acme_srv.helpers.global_variables import CONFIGURATION_ERROR_DETAIL
-from acme2certifier.acme_srv.helpers.kerberos_auth import KerberosAuthMixin
+from acme2certifier.acme_srv.helpers.kerberos_auth import (
+    KRB5_CONFIG_SCOPE,
+    KerberosAuthMixin,
+)
 
 # KerberosAuthMixin resolves these from this module so tests can patch them.
 _KERBEROS_RUNTIME = (os, tempfile, importlib, subprocess)
@@ -1092,17 +1095,11 @@ class CAhandler(KerberosAuthMixin):
     def _kerberos_runtime_environment(self):
         """Scope KRB5_CONFIG for SPNEGO/TGS."""
         self.logger.debug("CAhandler._kerberos_runtime_environment()")
-        previous = os.environ.get("KRB5_CONFIG")
         krb5_config = self._kerberos_config_path_resolve()
-        if krb5_config:
-            os.environ["KRB5_CONFIG"] = krb5_config
         try:
-            yield
+            with KRB5_CONFIG_SCOPE.use(krb5_config):
+                yield
         finally:
-            if previous is None:
-                os.environ.pop("KRB5_CONFIG", None)
-            else:
-                os.environ["KRB5_CONFIG"] = previous
             self.logger.debug("CAhandler._kerberos_runtime_environment() ended")
 
     def _kerberos_gssapi_creds_from_cache(

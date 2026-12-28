@@ -2085,6 +2085,25 @@ class TestMscepcesCaHandler(unittest.TestCase):
             (None, None), self.cahandler._kerberos_gssapi_creds_from_cache()
         )
 
+    @patch(
+        "acme2certifier.cahandlers.mscepces_ca_handler.CAhandler._kerberos_config_path_resolve"
+    )
+    def test_106_kerberos_runtime_environment_overlapping_enrollments(
+        self, mock_resolve
+    ):
+        """KRB5_CONFIG is gone again after two enrollments that end in start order"""
+        mock_resolve.return_value = "/tmp/krb5.conf"
+        clean_env = {k: v for k, v in os.environ.items() if k != "KRB5_CONFIG"}
+        with patch.dict(os.environ, clean_env, clear=True):
+            first = self.cahandler._kerberos_runtime_environment()
+            second = self.cahandler._kerberos_runtime_environment()
+            first.__enter__()
+            second.__enter__()
+            first.__exit__(None, None, None)
+            self.assertEqual("/tmp/krb5.conf", os.environ.get("KRB5_CONFIG"))
+            second.__exit__(None, None, None)
+            self.assertIsNone(os.environ.get("KRB5_CONFIG"))
+
     def _set_enroll_ready(self):
         """Set minimal fields for enroll/poll gssapi/username paths."""
         self.cahandler.ces_url = "https://ces.example.com/CES"

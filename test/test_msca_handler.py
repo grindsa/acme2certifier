@@ -2589,6 +2589,28 @@ class TestACMEHandler(unittest.TestCase):
             self.cahandler.proxy,
         )
 
+    @patch(
+        "acme2certifier.cahandlers.mscertsrv_ca_handler.os.path.isfile",
+        return_value=True,
+    )
+    @patch.dict("os.environ", {}, clear=True)
+    def test_163_kerberos_runtime_environment_overlapping_enrollments(
+        self, _mock_isfile
+    ):
+        """KRB5_CONFIG is gone again after two enrollments that end in start order"""
+        from acme2certifier.cahandlers.mscertsrv_ca_handler import CAhandler
+
+        other = CAhandler(False, self.logger)
+        self.cahandler.krb5_config = other.krb5_config = "/etc/custom/krb5.conf"
+        first = self.cahandler._kerberos_runtime_environment()
+        second = other._kerberos_runtime_environment()
+        first.__enter__()
+        second.__enter__()
+        first.__exit__(None, None, None)
+        self.assertEqual("/etc/custom/krb5.conf", os.environ.get("KRB5_CONFIG"))
+        second.__exit__(None, None, None)
+        self.assertNotIn("KRB5_CONFIG", os.environ)
+
 
 if __name__ == "__main__":
 
