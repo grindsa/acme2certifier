@@ -2303,7 +2303,7 @@ class TestACMEHandler(unittest.TestCase):
         """test _revoke_or_fallback with fallbnack to OpenSSL crypto load"""
         mock_comparable.return_value = "comparable_cert"
         acmeclient = Mock()
-        acmeclient.revoke = Mock(side_effect=[Exception("mock_revoke"), "foo"])
+        acmeclient.revoke = Mock(side_effect=[TypeError("mock_revoke"), "foo"])
         self.assertFalse(self.cahandler._revoke_or_fallback(acmeclient, "cert"))
         self.assertTrue(mock_b64.called)
         self.assertTrue(mock_cry_load.called)
@@ -5003,6 +5003,46 @@ class TestACMEHandler(unittest.TestCase):
             "/var/www/acme2certifier/volume/acme/other.json",
             self.cahandler.acme_keyfile,
         )
+
+    @patch("acme2certifier.cahandlers.acme_ca_handler.b64_url_decode")
+    @patch("OpenSSL.crypto.load_certificate")
+    @patch("cryptography.x509.load_der_x509_certificate")
+    def test_241_revoke_or_fallback_client_error_not_retried(
+        self, mock_cry_load, mock_ossl_load, mock_b64
+    ):
+        """an upstream revoke failure is not retried with the pre-4.0 object"""
+        from acme import errors
+
+        acmeclient = Mock()
+        acmeclient.revoke.side_effect = errors.ClientError("refused")
+        with self.assertRaises(errors.ClientError):
+            self.cahandler._revoke_or_fallback(acmeclient, "cert")
+        self.assertEqual(1, acmeclient.revoke.call_count)
+        self.assertTrue(mock_cry_load.called)
+        self.assertFalse(mock_ossl_load.called)
+
+    @patch("acme2certifier.cahandlers.acme_ca_handler.b64_url_decode")
+    @patch("OpenSSL.crypto.load_certificate")
+    @patch("cryptography.x509.load_der_x509_certificate")
+    def test_242_revoke_or_fallback_missing_comparable_reraises(
+        self, mock_cry_load, mock_ossl_load, mock_b64
+    ):
+        """TypeError is re-raised when josepy has no ComparableX509"""
+        acmeclient = Mock()
+        acmeclient.revoke.side_effect = TypeError("wrong cert type")
+        had_comparable = hasattr(josepy, "ComparableX509")
+        comparable = getattr(josepy, "ComparableX509", None)
+        if had_comparable:
+            delattr(josepy, "ComparableX509")
+        try:
+            with self.assertRaises(TypeError):
+                self.cahandler._revoke_or_fallback(acmeclient, "cert")
+        finally:
+            if had_comparable:
+                josepy.ComparableX509 = comparable
+        self.assertEqual(1, acmeclient.revoke.call_count)
+        self.assertTrue(mock_cry_load.called)
+        self.assertFalse(mock_ossl_load.called)
 
 
 if __name__ == "__main__":

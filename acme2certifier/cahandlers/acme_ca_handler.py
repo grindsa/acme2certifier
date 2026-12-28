@@ -1469,20 +1469,25 @@ class CAhandler(object):
         """revoke certificate or fallback to pre-4.0 method"""
         self.logger.debug("CAhandler._revoke_or_fallback()")
 
+        cert_der = b64_url_decode(self.logger, cert)
+        cert_obj = x509.load_der_x509_certificate(
+            cert_der, backend=default_backend()
+        )
         try:
-            cert_obj = x509.load_der_x509_certificate(
-                b64_url_decode(self.logger, cert), backend=default_backend()
-            )
             acmeclient.revoke(cert_obj, 1)
-        except Exception as err:
+        except TypeError as err:
+            # acme < 4 expects josepy.ComparableX509; a CA refusal is not TypeError
+            comparable = getattr(josepy, "ComparableX509", None)
+            if comparable is None:
+                raise
             self.logger.error(
                 "Revocation error: %s. Fallback to pre-4.0 method",
                 err,
             )
-            cert_obj = josepy.ComparableX509(
+            cert_obj = comparable(
                 crypto.load_certificate(
                     crypto.FILETYPE_ASN1,
-                    b64_url_decode(self.logger, cert),
+                    cert_der,
                 )
             )
             acmeclient.revoke(cert_obj, 1)
