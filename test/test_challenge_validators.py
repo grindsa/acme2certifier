@@ -1629,7 +1629,7 @@ class TestTlsAlpnChallengeValidator(unittest.TestCase):
         self.assertFalse(result.invalid)
         self.assertEqual(
             result.error_message,
-            '{"status": 400, "type": "urn:ietf:params:acme:error:incorrectResponse", "detail": "Unable to retrieve server certificate for example.com"}',
+            '{"status": 403, "type": "urn:ietf:params:acme:error:incorrectResponse", "detail": "TLS-ALPN-01 validation failed"}',
         )
 
     @patch("acme2certifier.acme_srv.helper.fqdn_resolve")
@@ -1670,7 +1670,7 @@ class TestTlsAlpnChallengeValidator(unittest.TestCase):
             self.assertTrue(result.invalid)
             self.assertEqual(
                 result.error_message,
-                '{"status": 403, "type": "urn:ietf:params:acme:error:incorrectResponse", "detail": "Certificate extension validation failed"}',
+                '{"status": 403, "type": "urn:ietf:params:acme:error:incorrectResponse", "detail": "TLS-ALPN-01 validation failed"}',
             )
 
     @patch("acme2certifier.acme_srv.helper.fqdn_resolve")
@@ -1700,7 +1700,11 @@ class TestTlsAlpnChallengeValidator(unittest.TestCase):
         result = self.validator.perform_validation(context)
         self.assertFalse(result.success)
         self.assertTrue(result.invalid)
-        self.assertIn("Negotiated ALPN", result.error_message)
+        self.assertEqual(
+            result.error_message,
+            '{"status": 403, "type": "urn:ietf:params:acme:error:incorrectResponse", "detail": "TLS-ALPN-01 validation failed"}',
+        )
+        self.assertEqual(result.details["selected_alpn"], "http/1.1")
 
     @patch("acme2certifier.acme_srv.helper.cert_san_get")
     @patch("acme2certifier.acme_srv.helper.fqdn_in_san_check")
@@ -1893,6 +1897,43 @@ class TestTlsAlpnChallengeValidator(unittest.TestCase):
             },
         )
         mock_fqdn_resolve.assert_not_called()
+
+    @patch("acme2certifier.acme_srv.helper.servercert_get")
+    @patch("acme2certifier.acme_srv.helper.fqdn_resolve")
+    def test_069_tls_alpn_error_hides_handshake_outcome(
+        self, mock_fqdn_resolve, mock_servercert_get
+    ):
+        """Failed TLS-ALPN-01 handshakes share one client-facing error."""
+        mock_fqdn_resolve.return_value = (["93.184.216.34"], False, None)
+        context = ChallengeContext(
+            challenge_name="chal-oracle",
+            token="tok",
+            jwk_thumbprint="thumb",
+            authorization_type="dns",
+            authorization_value="example.com",
+        )
+        errors = set()
+        with patch.object(
+            self.validator, "_validate_certificate_extensions", return_value=False
+        ):
+            for fetch_result in (
+                (None, None),
+                ("mock_cert", None),
+                ("mock_cert", "h2"),
+                ("mock_cert", "http/1.1"),
+                ("mock_cert", "acme-tls/1"),
+            ):
+                mock_servercert_get.return_value = fetch_result
+                result = self.validator.perform_validation(context)
+                self.assertFalse(result.success)
+                errors.add(result.error_message)
+
+        self.assertEqual(
+            {
+                '{"status": 403, "type": "urn:ietf:params:acme:error:incorrectResponse", "detail": "TLS-ALPN-01 validation failed"}'
+            },
+            errors,
+        )
 
 
 class TestEmailReplyChallengeValidator(unittest.TestCase):

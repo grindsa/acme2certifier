@@ -19,6 +19,17 @@ ACME_ERROR_INCORRECT_RESPONSE = "urn:ietf:params:acme:error:incorrectResponse"
 class TlsAlpnChallengeValidator(ChallengeValidator):
     """Validator for TLS-ALPN-01 challenges."""
 
+    # Every failed TLS-ALPN-01 handshake shares one client-facing error so the
+    # challenge response does not expose port reachability or negotiated ALPN
+    # protocols of peers (server logs retain the full specifics).
+    _VALIDATION_ERROR = json.dumps(
+        {
+            "status": 403,
+            "type": ACME_ERROR_INCORRECT_RESPONSE,
+            "detail": "TLS-ALPN-01 validation failed",
+        }
+    )
+
     def get_challenge_type(self) -> str:
         return "tls-alpn-01"
 
@@ -81,13 +92,7 @@ class TlsAlpnChallengeValidator(ChallengeValidator):
             return ValidationResult(
                 success=False,
                 invalid=False,
-                error_message=json.dumps(
-                    {
-                        "status": 400,
-                        "type": ACME_ERROR_INCORRECT_RESPONSE,
-                        "detail": detail,
-                    }
-                ),
+                error_message=self._VALIDATION_ERROR,
             )
 
         if selected_alpn != ACME_TLS_ALPN_PROTOCOL:
@@ -104,13 +109,7 @@ class TlsAlpnChallengeValidator(ChallengeValidator):
             return ValidationResult(
                 success=False,
                 invalid=True,
-                error_message=json.dumps(
-                    {
-                        "status": 403,
-                        "type": ACME_ERROR_INCORRECT_RESPONSE,
-                        "detail": detail,
-                    }
-                ),
+                error_message=self._VALIDATION_ERROR,
                 details={"selected_alpn": selected_alpn, "sni": sni},
             )
 
@@ -136,17 +135,7 @@ class TlsAlpnChallengeValidator(ChallengeValidator):
         return ValidationResult(
             success=success,
             invalid=not success,
-            error_message=(
-                None
-                if success
-                else json.dumps(
-                    {
-                        "status": 403,
-                        "type": ACME_ERROR_INCORRECT_RESPONSE,
-                        "detail": "Certificate extension validation failed",
-                    }
-                )
-            ),
+            error_message=None if success else self._VALIDATION_ERROR,
             details={
                 "expected_digest": sha256_digest,
                 "sni": sni,
