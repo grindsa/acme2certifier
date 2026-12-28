@@ -53,6 +53,8 @@ As of today, the `acme_ca_handler` supports the following operations:
 - Certificate enrollment
 - Certificate revocation
 
+The local ACME server still validates the client's `revokeCert` reason. Toward the upstream ACME CA, `acme_ca_handler` always sends reason `1` (`keyCompromise`), independent of the reason the client submitted. That keeps revocation working against upstreams that refuse other RFC 5280 codes (`badRevocationReason`).
+
 ## Supported CAs
 
 - [Let's Encrypt](https://letsencrypt.org/)
