@@ -13,6 +13,7 @@ from acme2certifier.acme_srv.helper import (
     cert_pubkey_get,
     csr_pubkey_get,
     cert_der2pem,
+    cert_pem2der,
     b64_decode,
     load_config,
     ca_handler_load,
@@ -142,6 +143,7 @@ class Trigger(object):
         self.debug = debug
         self.server_name = srv_name
         self.cahandler = None
+        self.cahandler_registry = None
         self.logger = logger
         self.config_dic = config_dic
         self.dbstore = DBstore(debug, self.logger)
@@ -173,7 +175,15 @@ class Trigger(object):
         ) as certificate:
             # search certificates in status "processing"
             cert_list = certificate.certlist_search(
-                "order__status_id", 4, ["name", "csr", "order__name"]
+                "order__status_id",
+                4,
+                [
+                    "name",
+                    "csr",
+                    "order__name",
+                    "order__profile",
+                    "order__cahandler",
+                ],
             )
 
             for cert in cert_list:
@@ -192,13 +202,16 @@ class Trigger(object):
                         )
                         continue
                     if csr_pubkey == cert_pubkey:
-                        result_list.append(
-                            {
-                                "cert_name": cert["name"],
-                                "order_name": cert["order__name"],
-                                "csr": cert["csr"],
-                            }
-                        )
+                        match = {
+                            "cert_name": cert["name"],
+                            "order_name": cert["order__name"],
+                            "csr": cert["csr"],
+                        }
+                        if "order__profile" in cert:
+                            match["order_profile"] = cert.get("order__profile")
+                        if "order__cahandler" in cert:
+                            match["order_cahandler"] = cert.get("order__cahandler")
+                        result_list.append(match)
         self.logger.debug("Trigger._certname_lookup() ended with: %s", result_list)
 
         return result_list
@@ -213,9 +226,9 @@ class Trigger(object):
                 "Order", "tnauthlist_support", fallback=False
             )
 
-        registry = CAHandlerRegistry(self.logger).load(config_dic)
+        self.cahandler_registry = CAHandlerRegistry(self.logger).load(config_dic)
         self.cahandler = resolve_default_ca_handler(
-            self.logger, registry, config_dic, ca_handler_load
+            self.logger, self.cahandler_registry, config_dic, ca_handler_load
         )
 
         self.hmac_keys, self.auth_disabled = trigger_hmac_keys_load(
@@ -346,7 +359,11 @@ class Trigger(object):
         return san_error
 
     def _cert_store(
-        self, cert_bundle: str, cert_raw: str, cert_pem: str
+        self,
+        cert_bundle: str,
+        cert_raw: str,
+        cert_pem: str,
+        cert_name_list: Optional[List[Dict[str, str]]] = None,
     ) -> Tuple[int, str, str]:
         """store certificate"""
         self.logger.debug("Trigger._cert_store()")
@@ -361,7 +378,8 @@ class Trigger(object):
             self.logger.warning("submitted certificate failed ca_cert chain verify")
             return (400, "certificate verification failed", None)
 
-        cert_name_list = self._certname_lookup(cert_pem)
+        if cert_name_list is None:
+            cert_name_list = self._certname_lookup(cert_pem)
         if len(cert_name_list) > 1:
             self.logger.warning(
                 "ambiguous pubkey match for %s processing orders",
@@ -388,6 +406,79 @@ class Trigger(object):
         if not stored:
             return (500, "certificate store failed", None)
         return (200, "OK", None)
+
+    def _multi_handler_active(self) -> bool:
+        """True when more than one named CA handler is configured."""
+        registry = self.cahandler_registry
+        return bool(registry and registry.multi_handler)
+
+    def _eab_cahandler_name(self, csr: Optional[str]) -> Optional[str]:
+        """Return the CA handler name configured via EAB, if there is one."""
+        if not (self.eab_profiling and self.eab_handler_class is not None and csr):
+            return None
+        try:
+            with self.eab_handler_class(self.logger) as eab_handler:
+                if hasattr(eab_handler, "cahandler_name_get"):
+                    return eab_handler.cahandler_name_get(csr)
+        except EabProfileLookupError:
+            raise
+        except Exception as err:
+            self.logger.warning(
+                "Failed to look up cahandler_name via EAB handler: %s", err
+            )
+        return None
+
+    def _order_cahandler_resolve(self, cert: Dict[str, str]) -> Optional[BoundCAHandler]:
+        """Resolve the handler stored for a processing order, as poll/revoke do."""
+        if not self._multi_handler_active():
+            return self.cahandler
+        try:
+            cahandler_name = self._eab_cahandler_name(cert.get("csr"))
+        except EabProfileLookupError as err:
+            self.logger.error(
+                "Trigger._order_cahandler_resolve: no handler resolved: %s", err
+            )
+            return None
+        bound = self.cahandler_registry.resolve(
+            cahandler_name=cahandler_name,
+            order_profile=cert.get("order_profile") or None,
+            csr=cert.get("csr"),
+            stored_name=cert.get("order_cahandler") or None,
+        )
+        if bound is not None:
+            return bound
+        if cahandler_name:
+            return None
+        self.logger.error(
+            "Trigger._order_cahandler_resolve: no handler resolved; using default"
+        )
+        return self.cahandler
+
+    def _payload_leaf_pem(self, payload: str) -> Optional[str]:
+        """Decode a trigger payload to a PEM leaf without a CA lookup."""
+        try:
+            cert = b64_decode(self.logger, payload)
+            text = cert if isinstance(cert, str) else convert_byte_to_string(cert)
+            if "BEGIN CERTIFICATE" in text:
+                der = cert_pem2der(text)
+            else:
+                der = convert_string_to_byte(text)
+            return convert_byte_to_string(cert_der2pem(der))
+        except Exception as err:
+            self.logger.warning("Trigger payload leaf decode failed: %s", err)
+            return None
+
+    def _handler_trigger(
+        self, factory: Any, payload: str
+    ) -> Tuple[Optional[str], Optional[str], Optional[str]]:
+        """Run trigger() on the handler bound to the matched order."""
+        try:
+            with factory(self.debug, self.logger) as ca_handler:
+                return ca_handler.trigger(payload)
+        except Exception as err:
+            # a handler that does not own this certificate must not 500 the delivery
+            self.logger.warning("Trigger handler.trigger() failed: %s", err)
+            return ("certificate lookup failed", None, None)
 
     def _eab_cahandler_profile(
         self, csr: Optional[str], certificate_name: Optional[str] = None
@@ -421,13 +512,20 @@ class Trigger(object):
         return None, None
 
     def _cert_bundle_rewrite(
-        self, cert_bundle: str, cert_pem: str
+        self,
+        cert_bundle: str,
+        cert_pem: str,
+        factory: Optional[BoundCAHandler] = None,
+        csr: Optional[str] = None,
+        certificate_name: Optional[str] = None,
     ) -> Tuple[Optional[str], Optional[str]]:
         """Apply BoundCAHandler skip/append, with a kid-profile overlay when set."""
-        if not isinstance(self.cahandler, BoundCAHandler):
+        if factory is None:
+            factory = self.cahandler
+        if not isinstance(factory, BoundCAHandler):
             return None, cert_bundle
-        factory = self.cahandler
-        csr, certificate_name = self._eab_processing_csr(cert_pem)
+        if csr is None:
+            csr, certificate_name = self._eab_processing_csr(cert_pem)
         if csr:
             try:
                 profile = self._eab_cahandler_profile(csr, certificate_name)
@@ -439,34 +537,109 @@ class Trigger(object):
                 return overlay_error, None
         return factory.cert_chain_rewrite(self.logger, cert_bundle)
 
+    def _payload_store_bundle(
+        self,
+        cert_bundle: str,
+        cert_raw: str,
+        factory: Any,
+        cert_name_list: Optional[List[Dict[str, str]]] = None,
+        csr: Optional[str] = None,
+        certificate_name: Optional[str] = None,
+    ) -> Tuple[int, str, Optional[str]]:
+        """Convert, rewrite and store a trigger bundle from one handler."""
+        cert_pem = convert_byte_to_string(
+            cert_der2pem(b64_decode(self.logger, cert_raw))
+        )
+        rewrite_error, cert_bundle = self._cert_bundle_rewrite(
+            cert_bundle,
+            cert_pem,
+            factory=factory if isinstance(factory, BoundCAHandler) else None,
+            csr=csr,
+            certificate_name=certificate_name,
+        )
+        if rewrite_error:
+            return (400, rewrite_error, None)
+        if cert_name_list is None:
+            return self._cert_store(cert_bundle, cert_raw, cert_pem)
+        return self._cert_store(
+            cert_bundle, cert_raw, cert_pem, cert_name_list=cert_name_list
+        )
+
+    def _payload_process_multi(self, payload: str) -> Tuple[int, str, Optional[str]]:
+        """Bind a multi-handler delivery to the matching order's CA handler."""
+        cert_pem = self._payload_leaf_pem(payload)
+        if not cert_pem:
+            return (400, "payload malformed", None)
+
+        matches = self._certname_lookup(cert_pem)
+        if not matches:
+            return (400, "certificate_name lookup failed", None)
+
+        accepted: List[Tuple[Dict[str, str], Any, str, str]] = []
+        last_error = None
+        for match in matches:
+            factory = self._order_cahandler_resolve(match)
+            if factory is None:
+                last_error = "certificate_name lookup failed"
+                continue
+            if not handler_supports_trigger(factory):
+                self.logger.warning(
+                    "Trigger._payload_process(): handler %s does not support trigger",
+                    getattr(factory, "name", factory),
+                )
+                last_error = "certificate_name lookup failed"
+                continue
+            error, cert_bundle, cert_raw = self._handler_trigger(factory, payload)
+            if cert_bundle and cert_raw:
+                accepted.append((match, factory, cert_bundle, cert_raw))
+            else:
+                last_error = error
+
+        if not accepted:
+            return (400, last_error or "certificate_name lookup failed", None)
+        if len(accepted) > 1:
+            self.logger.warning(
+                "ambiguous pubkey match for %s processing orders",
+                len(accepted),
+            )
+            return (409, "ambiguous certificate match", None)
+
+        match, factory, cert_bundle, cert_raw = accepted[0]
+        return self._payload_store_bundle(
+            cert_bundle,
+            cert_raw,
+            factory,
+            cert_name_list=[match],
+            csr=match.get("csr"),
+            certificate_name=match.get("cert_name"),
+        )
+
     def _payload_process(self, payload: str) -> Tuple[int, str, str]:
         """process payload"""
         self.logger.debug("Trigger._payload_process()")
+        if not payload:
+            code, message, detail = (400, "payload malformed", None)
+            self.logger.debug(
+                "Trigger._payload_process() ended with: %s %s", code, message
+            )
+            return (code, message, detail)
+
+        if self._multi_handler_active():
+            code, message, detail = self._payload_process_multi(payload)
+            self.logger.debug(
+                "Trigger._payload_process() ended with: %s %s", code, message
+            )
+            return (code, message, detail)
+
         with self.cahandler(self.debug, self.logger) as ca_handler:
-            if payload:
-                error, cert_bundle, cert_raw = ca_handler.trigger(payload)
-                if cert_bundle and cert_raw:
-                    cert_pem = convert_byte_to_string(
-                        cert_der2pem(b64_decode(self.logger, cert_raw))
-                    )
-                    rewrite_error, cert_bundle = self._cert_bundle_rewrite(
-                        cert_bundle, cert_pem
-                    )
-                    if rewrite_error:
-                        code = 400
-                        message = rewrite_error
-                        detail = None
-                    else:
-                        code, message, detail = self._cert_store(
-                            cert_bundle, cert_raw, cert_pem
-                        )
-                else:
-                    code = 400
-                    message = error
-                    detail = None
+            error, cert_bundle, cert_raw = ca_handler.trigger(payload)
+            if cert_bundle and cert_raw:
+                code, message, detail = self._payload_store_bundle(
+                    cert_bundle, cert_raw, self.cahandler
+                )
             else:
                 code = 400
-                message = "payload malformed"
+                message = error
                 detail = None
 
         self.logger.debug("Trigger._payload_process() ended with: %s %s", code, message)
