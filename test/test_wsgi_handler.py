@@ -4092,6 +4092,34 @@ class TestACMEHandler(unittest.TestCase):
             ),
         )
 
+    def test_189_db_update_serial_added(self):
+        """test db_update resets cert_aki_serial_update when adding serial"""
+        self.dbstore._db_open()
+        self.dbstore.cursor.execute("ALTER TABLE certificate RENAME TO cert_tmp")
+        self.dbstore.cursor.execute(
+            "CREATE TABLE certificate AS "
+            "SELECT id, name, cert, cert_raw, csr, order_id FROM cert_tmp"
+        )
+        self.dbstore.cursor.execute("DROP TABLE cert_tmp")
+        self.dbstore._db_close()
+        # premature marker, as a renewal-info request on the old schema leaves it
+        self.dbstore.hkparameter_add({"name": "cert_aki_serial_update", "value": True})
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            self.dbstore.db_update()
+        self.assertIn("INFO:test_a2c:alter certificate table - add serial", lcm.output)
+        self.assertIn(
+            "INFO:test_a2c:reset cert_aki_serial_update in housekeeping table",
+            lcm.output,
+        )
+        self.assertTrue(self.dbstore._identifier_check("certificate", "serial"))
+        self.assertFalse(self.dbstore.hkparameter_get("cert_aki_serial_update"))
+
+    def test_190_db_update_serial_existing(self):
+        """test db_update keeps cert_aki_serial_update if serial exists"""
+        self.dbstore.hkparameter_add({"name": "cert_aki_serial_update", "value": True})
+        self.dbstore.db_update()
+        self.assertTrue(self.dbstore.hkparameter_get("cert_aki_serial_update"))
+
 
 if __name__ == "__main__":
 

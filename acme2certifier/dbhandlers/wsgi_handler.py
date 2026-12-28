@@ -585,9 +585,10 @@ class DBstore(object):
                 CREATE TABLE "cahandler" ("id" integer NOT NULL PRIMARY KEY AUTOINCREMENT, "name" varchar(15) NOT NULL UNIQUE, "value1" text, "value2" text, "created_at" TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL)
             """)
 
-    def _db_update_certificate(self):
-        """alter certificate table"""
+    def _db_update_certificate(self) -> bool:
+        """alter certificate table - returns True if the serial column got added"""
         self.logger.debug("DBStore._db_update_certificate()")
+        serial_added = False
 
         # add poll_identifier if not existing
         self.cursor.execute("""PRAGMA table_info(certificate)""")
@@ -630,6 +631,8 @@ class DBstore(object):
         if "serial" not in certificate_column_list:
             self.logger.info("alter certificate table - add serial")
             self.cursor.execute("""ALTER TABLE certificate ADD COLUMN serial text""")
+            serial_added = True
+        return serial_added
 
     def _db_update_challenge(self):
         """alter challenge table"""
@@ -1803,7 +1806,7 @@ class DBstore(object):
             self.cursor.execute("BEGIN IMMEDIATE")
 
             # update certificate table
-            self._db_update_certificate()
+            serial_added = self._db_update_certificate()
 
             # update status table
             self._db_update_status()
@@ -1822,6 +1825,15 @@ class DBstore(object):
 
             # create housekeeping table
             self._db_update_housekeeping()
+
+            if serial_added:
+                # without the serial column the serial/aki backfill cannot have run
+                # remove a marker left by a renewal-info request on the old schema
+                self.logger.info("reset cert_aki_serial_update in housekeeping table")
+                self.cursor.execute(
+                    """DELETE FROM housekeeping WHERE name = ?""",
+                    ["cert_aki_serial_update"],
+                )
 
             # create ca_handler table
             self._db_update_cahandler()
