@@ -20,14 +20,15 @@ runs:
       sudo apt update
       sudo apt install -y docker-compose-plugin
       mkdir -p mailserver/docker-data/certs
-      DMS_GITHUB_URL="https://raw.githubusercontent.com/docker-mailserver/docker-mailserver/master"
-      curl ${DMS_GITHUB_URL}/compose.yaml -o mailserver/docker-compose.yaml
-      curl ${DMS_GITHUB_URL}/mailserver.env -o mailserver/mailserver.env
+      DMS_GITHUB_URL="https://raw.githubusercontent.com/docker-mailserver/docker-mailserver/v18.1.2"
+      curl -fsSL ${DMS_GITHUB_URL}/compose.yaml -o mailserver/docker-compose.yaml
+      curl -fsSL ${DMS_GITHUB_URL}/mailserver.env -o mailserver/mailserver.env
     shell: bash
 
   - name: "Modify downloaded files to reflect test-setup"
     run: |
       echo -e "networks:\n  default:\n    external:\n      name: ${NAME_SPACE}" >> mailserver/docker-compose.yaml
+      sudo sed -i "s|ghcr.io/docker-mailserver/docker-mailserver:latest|ghcr.io/docker-mailserver/docker-mailserver:18.1.2|g" mailserver/docker-compose.yaml
       sudo sed -i "s/hostname: mail.example.com/hostname: mailserver.${NAME_SPACE}/g" mailserver/docker-compose.yaml
       sudo sed -i "s/- .\/docker-data\/dms\/config\/:\/tmp\/docker-mailserver/- .\/docker-data\/dms\/config\/:\/tmp\/docker-mailserver\n      - .\/docker-data\/certs:\/etc\/certs/g" mailserver/docker-compose.yaml
       sudo sed -i "s/ENABLE_OPENDKIM=1/ENABLE_OPENDKIM=0/g" mailserver/mailserver.env
