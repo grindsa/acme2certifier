@@ -1062,9 +1062,18 @@ class CAhandler(object):
         organization = self._organization_lookup(domains)
         self._domains_allowed_check(domains, organization)
         poll_identifier = self._certificate_request(csr_pem, domains, organization)
-        if self.auto_approve:
-            self._enroll_auto_approve(poll_identifier)
-        return self._enroll_issued_get(poll_identifier)
+        try:
+            if self.auto_approve:
+                self._enroll_auto_approve(poll_identifier)
+            return self._enroll_issued_get(poll_identifier)
+        except Exception as err_:
+            # HARICA already holds the transaction and can still issue it.
+            self.logger.error(
+                "HARICA transaction %s submitted but not completed: %s",
+                poll_identifier,
+                err_,
+            )
+            return None, None, None, poll_identifier
 
     def enroll(
         self, csr: str

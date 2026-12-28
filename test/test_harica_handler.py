@@ -1815,6 +1815,176 @@ class TestHaricaCAhandler(unittest.TestCase):
                 self.cahandler.proxy,
             )
 
+    @patch(
+        "acme2certifier.cahandlers.harica_ca_handler.CAhandler._config_check",
+        return_value=None,
+    )
+    @patch(
+        "acme2certifier.cahandlers.harica_ca_handler.CAhandler._csr_check",
+        return_value=None,
+    )
+    @patch(
+        "acme2certifier.cahandlers.harica_ca_handler.CAhandler._domains_collect",
+        return_value=["example.com"],
+    )
+    @patch(
+        "acme2certifier.cahandlers.harica_ca_handler.CAhandler._csr_pem_get",
+        return_value="pem",
+    )
+    @patch("acme2certifier.cahandlers.harica_ca_handler.CAhandler._login")
+    @patch(
+        "acme2certifier.cahandlers.harica_ca_handler.CAhandler._organization_lookup",
+        return_value={"id": "org-1"},
+    )
+    @patch(
+        "acme2certifier.cahandlers.harica_ca_handler.CAhandler._domains_allowed_check"
+    )
+    @patch(
+        "acme2certifier.cahandlers.harica_ca_handler.CAhandler._certificate_request",
+        return_value="txn-aa",
+    )
+    @patch(
+        "acme2certifier.cahandlers.harica_ca_handler.CAhandler._approve_transaction",
+        side_effect=ValueError("UpdateReviews failed (504): timeout"),
+    )
+    @patch("acme2certifier.cahandlers.harica_ca_handler.CAhandler._certificate_fetch")
+    def test_105_enroll_auto_approve_error_keeps_poll(
+        self,
+        mock_fetch,
+        mock_approve,
+        mock_req,
+        mock_allow,
+        mock_org,
+        mock_login,
+        mock_pem,
+        mock_domains,
+        mock_csr,
+        mock_cfg,
+    ):
+        """Auto-approve error after submission keeps the order pending with its id."""
+        self.cahandler.auto_approve = True
+        self.cahandler.approver_email = "a@b.c"
+        self.cahandler.approver_password = "apw"
+        with self.assertLogs("test_a2c", level="ERROR") as lcm:
+            error, bundle, raw, poll = self.cahandler.enroll("csr")
+        self.assertIsNone(error)
+        self.assertIsNone(bundle)
+        self.assertIsNone(raw)
+        self.assertEqual(poll, "txn-aa")
+        self.assertTrue(mock_approve.called)
+        self.assertFalse(mock_fetch.called)
+        self.assertIn(
+            "ERROR:test_a2c:HARICA transaction txn-aa submitted but not completed: UpdateReviews failed (504): timeout",
+            lcm.output,
+        )
+
+    @patch(
+        "acme2certifier.cahandlers.harica_ca_handler.CAhandler._config_check",
+        return_value=None,
+    )
+    @patch(
+        "acme2certifier.cahandlers.harica_ca_handler.CAhandler._csr_check",
+        return_value=None,
+    )
+    @patch(
+        "acme2certifier.cahandlers.harica_ca_handler.CAhandler._domains_collect",
+        return_value=["example.com"],
+    )
+    @patch(
+        "acme2certifier.cahandlers.harica_ca_handler.CAhandler._csr_pem_get",
+        return_value="pem",
+    )
+    @patch("acme2certifier.cahandlers.harica_ca_handler.CAhandler._login")
+    @patch(
+        "acme2certifier.cahandlers.harica_ca_handler.CAhandler._organization_lookup",
+        return_value={"id": "org-1"},
+    )
+    @patch(
+        "acme2certifier.cahandlers.harica_ca_handler.CAhandler._domains_allowed_check"
+    )
+    @patch(
+        "acme2certifier.cahandlers.harica_ca_handler.CAhandler._certificate_request",
+        return_value="txn-bb",
+    )
+    @patch(
+        "acme2certifier.cahandlers.harica_ca_handler.CAhandler._certificate_fetch",
+        side_effect=ValueError(
+            "GetCertificate failed (400): The transaction has not been marked completed."
+        ),
+    )
+    def test_106_enroll_fetch_error_keeps_poll(
+        self,
+        mock_fetch,
+        mock_req,
+        mock_allow,
+        mock_org,
+        mock_login,
+        mock_pem,
+        mock_domains,
+        mock_csr,
+        mock_cfg,
+    ):
+        """Error from the first GetCertificate keeps the order pending with its id."""
+        with self.assertLogs("test_a2c", level="ERROR") as lcm:
+            error, bundle, raw, poll = self.cahandler.enroll("csr")
+        self.assertIsNone(error)
+        self.assertIsNone(bundle)
+        self.assertIsNone(raw)
+        self.assertEqual(poll, "txn-bb")
+        mock_fetch.assert_called_once_with("txn-bb")
+        self.assertIn("HARICA transaction txn-bb submitted", lcm.output[0])
+
+    @patch(
+        "acme2certifier.cahandlers.harica_ca_handler.CAhandler._config_check",
+        return_value=None,
+    )
+    @patch(
+        "acme2certifier.cahandlers.harica_ca_handler.CAhandler._csr_check",
+        return_value=None,
+    )
+    @patch(
+        "acme2certifier.cahandlers.harica_ca_handler.CAhandler._domains_collect",
+        return_value=["example.com"],
+    )
+    @patch(
+        "acme2certifier.cahandlers.harica_ca_handler.CAhandler._csr_pem_get",
+        return_value="pem",
+    )
+    @patch("acme2certifier.cahandlers.harica_ca_handler.CAhandler._login")
+    @patch(
+        "acme2certifier.cahandlers.harica_ca_handler.CAhandler._organization_lookup",
+        return_value={"id": "org-1"},
+    )
+    @patch(
+        "acme2certifier.cahandlers.harica_ca_handler.CAhandler._domains_allowed_check"
+    )
+    @patch(
+        "acme2certifier.cahandlers.harica_ca_handler.CAhandler._certificate_request",
+        side_effect=ValueError("Certificate request failed (500): None"),
+    )
+    @patch("acme2certifier.cahandlers.harica_ca_handler.CAhandler._certificate_fetch")
+    def test_107_enroll_request_error_no_poll(
+        self,
+        mock_fetch,
+        mock_req,
+        mock_allow,
+        mock_org,
+        mock_login,
+        mock_pem,
+        mock_domains,
+        mock_csr,
+        mock_cfg,
+    ):
+        """A failed submission is an enrollment error and leaves no id to poll."""
+        with self.assertLogs("test_a2c", level="ERROR") as lcm:
+            error, bundle, raw, poll = self.cahandler.enroll("csr")
+        self.assertEqual(error, "Certificate request failed (500): None")
+        self.assertIsNone(bundle)
+        self.assertIsNone(raw)
+        self.assertIsNone(poll)
+        self.assertFalse(mock_fetch.called)
+        self.assertIn("Certificate enrollment failed", lcm.output[0])
+
 
 if __name__ == "__main__":
     unittest.main()
