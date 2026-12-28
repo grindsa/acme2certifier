@@ -15,6 +15,10 @@ from .validation import dkeys_lower
 # Cached once per process: whether jwcrypto can load kty=AKP (RFC 9964).
 _AKP_SUPPORTED: Optional[bool] = None
 
+# MAC-based JWS algorithms. RFC 8555 section 6.2 forbids them for ACME requests;
+# only the external account binding (section 7.3.4) is signed with one of them.
+JWS_MAC_ALGORITHMS = ("HS256", "HS384", "HS512")
+
 
 def akp_jwk_supported(logger) -> bool:
     """Return True if jwcrypto accepts JWK key type AKP on this stack."""
@@ -181,10 +185,18 @@ def _jwk_from_pubkey(
 
 
 def _verify_jws_with_key(
-    logger: logging.Logger, message: str, jwkey: Any
+    logger: logging.Logger, message: str, jwkey: Any, allow_mac: bool = False
 ) -> Tuple[bool, Optional[str]]:
-    """Verify *message* with *jwkey*. Returns ``(ok, error)``."""
+    """Verify *message* with *jwkey*. Returns ``(ok, error)``.
+
+    Account and CLI keys are public keys. MAC algorithms stay allowed only
+    when *allow_mac* is set, which is the EAB path.
+    """
     jwstoken = jws.JWS()
+    if not allow_mac:
+        jwstoken.allowed_algs = [
+            alg for alg in jwstoken.allowed_algs if alg not in JWS_MAC_ALGORITHMS
+        ]
     try:
         jwstoken.deserialize(message)
         jwstoken.verify(jwkey)
@@ -224,7 +236,7 @@ def signature_check(
         logger.debug(SIGNATURE_CHECK_ENDED_LOG, result, error)
         return (result, error)
 
-    result, error = _verify_jws_with_key(logger, message, jwkey)
+    result, error = _verify_jws_with_key(logger, message, jwkey, allow_mac=json_)
     logger.debug(SIGNATURE_CHECK_ENDED_LOG, result, error)
     return (result, error)
 
