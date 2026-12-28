@@ -1484,6 +1484,60 @@ rJSbam5r3YoSelm94VwVyaSkfd+LT4YMAP7GDDvtT6Y=
         self.assertEqual(("stop", None, None, None), self.cahandler.enroll("csr"))
         self.assertEqual("tenant", self.cahandler.auth.username)
 
+    @patch("acme2certifier.cahandlers.asa_ca_handler.CAhandler._api_post")
+    @patch("acme2certifier.cahandlers.asa_ca_handler.csr_pubkey_get")
+    @patch("acme2certifier.cahandlers.asa_ca_handler.CAhandler._issuer_chain_get")
+    @patch("acme2certifier.cahandlers.asa_ca_handler.CAhandler._profile_verify")
+    @patch("acme2certifier.cahandlers.asa_ca_handler.CAhandler._issuer_verify")
+    def test_082_enroll_issuer_chain_failed(
+        self, mock_iv, mock_pv, mock_icg, mock_cpg, mock_post
+    ):
+        """enroll() stops before the API POST when no issuer chain could be fetched"""
+        mock_iv.return_value = None
+        mock_pv.return_value = None
+        mock_icg.return_value = None
+        mock_post.return_value = (200, "cert")
+        self.assertEqual(
+            ("Issuer chain lookup failed", None, None, None),
+            self.cahandler.enroll("csr"),
+        )
+        self.assertTrue(mock_icg.called)
+        self.assertFalse(mock_cpg.called)
+        self.assertFalse(mock_post.called)
+
+    @patch("acme2certifier.cahandlers.asa_ca_handler.CAhandler._api_post")
+    @patch("acme2certifier.cahandlers.asa_ca_handler.convert_byte_to_string")
+    @patch("acme2certifier.cahandlers.asa_ca_handler.cert_der2pem")
+    @patch("acme2certifier.cahandlers.asa_ca_handler.b64_decode")
+    @patch("acme2certifier.cahandlers.asa_ca_handler.CAhandler._validity_dates_get")
+    @patch("acme2certifier.cahandlers.asa_ca_handler.CAhandler._csr_cn_get")
+    @patch("acme2certifier.cahandlers.asa_ca_handler.csr_pubkey_get")
+    @patch("acme2certifier.cahandlers.asa_ca_handler.CAhandler._issuer_chain_get")
+    @patch("acme2certifier.cahandlers.asa_ca_handler.CAhandler._profile_verify")
+    @patch("acme2certifier.cahandlers.asa_ca_handler.CAhandler._issuer_verify")
+    def test_083_enroll_issuer_chain_empty(
+        self,
+        mock_iv,
+        mock_pv,
+        mock_icg,
+        mock_cpg,
+        mockccg,
+        mock_vdg,
+        mock_b64,
+        mock_d2p,
+        mock_b2s,
+        mock_post,
+    ):
+        """enroll() treats an empty issuer chain as a successful lookup"""
+        mock_iv.return_value = None
+        mock_pv.return_value = None
+        mock_icg.return_value = ""
+        mock_vdg.return_value = ("date1", "date2")
+        mock_post.return_value = (200, "cert")
+        mock_b2s.return_value = "bcert"
+        self.assertEqual((None, "bcert", "cert", None), self.cahandler.enroll("csr"))
+        self.assertTrue(mock_post.called)
+
 
 if __name__ == "__main__":
 
