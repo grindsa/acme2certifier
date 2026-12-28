@@ -269,7 +269,11 @@ class CAhandler(object):
                 retries=self.request_retries,
                 retry_backoff=self.request_retry_backoff,
             )
-            if "urls" in cert_dic and "certificate" in cert_dic["urls"]:
+            if (
+                isinstance(cert_dic, dict)
+                and "urls" in cert_dic
+                and "certificate" in cert_dic["urls"]
+            ):
                 cert_id = cert_dic["urls"]["certificate"].replace(
                     "/v2/certificates/", ""
                 )
@@ -310,7 +314,7 @@ class CAhandler(object):
                 retries=self.request_retries,
                 retry_backoff=self.request_retry_backoff,
             )
-            if "der" in cert_dic:
+            if isinstance(cert_dic, dict) and "der" in cert_dic:
                 if count == 1:
                     # get cert_raw
                     cert_raw = cert_dic["der"]
@@ -324,6 +328,10 @@ class CAhandler(object):
                     csr=False,
                 )
                 cert_id, issuer_loop = self._issuer_certid_get(cert_dic)
+            else:
+                self.logger.error(
+                    "Certificate download failed for certificate id: %s", cert_id
+                )
 
         # we need this for backwards compability
         if cert_bundle == "":
@@ -988,17 +996,36 @@ class CAhandler(object):
         return self.error
 
     def poll(
-        self, _cert_name: str, poll_identifier: str, _csr: str
+        self, _cert_name: str, poll_identifier: str, csr: str
     ) -> Tuple[str, str, str, str, bool]:
         """poll status of pending CSR and download certificates"""
         self.logger.debug("CAhandler.poll()")
 
-        error = "Method not implemented."
+        error = None
         cert_bundle = None
         cert_raw = None
         rejected = False
 
-        self.logger.debug("CAhandler.poll() ended")
+        if not self.error:
+            # same csr recoding and profile check as in enroll()
+            error = self._csr_check(b64_url_recode(self.logger, csr))
+
+            if not error:
+                # enroll() handed out the nclm certificate id as poll_identifier
+                # when the certificate was issued but its download failed
+                error, cert_bundle, cert_raw = self._cert_bundle_build(poll_identifier)
+                if not cert_bundle and not error:
+                    error = "Certificate download failed"
+            else:
+                self.logger.error(
+                    "EAB profile lookup failed with error: %s",
+                    error,
+                )
+        else:
+            error = self.error
+            self.logger.error(self.error)
+
+        self.logger.debug("CAhandler.poll() ended with error: %s", error)
         return (error, cert_bundle, cert_raw, poll_identifier, rejected)
 
     def revoke(

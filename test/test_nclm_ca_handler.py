@@ -597,12 +597,18 @@ class TestACMEHandler(unittest.TestCase):
         )
         self.assertEqual("versionNumber", self.cahandler.nclm_version)
 
-    def test_039_poll(self):
-        """CAhandler.poll()"""
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._cert_bundle_build")
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._csr_check")
+    def test_039_poll(self, mock_csr, mock_build):
+        """CAhandler.poll() download certificate enroll() could not fetch"""
+        mock_csr.return_value = None
+        mock_build.return_value = (None, "bundle", "raw")
         self.assertEqual(
-            ("Method not implemented.", None, None, "poll_identifier", False),
+            (None, "bundle", "raw", "poll_identifier", False),
             self.cahandler.poll("cert_name", "poll_identifier", "csr"),
         )
+        mock_csr.assert_called_with("csr=")
+        mock_build.assert_called_with("poll_identifier")
 
     def test_040_trigger(self):
         """CAhandler.trigger()"""
@@ -1794,6 +1800,112 @@ class TestACMEHandler(unittest.TestCase):
                 {"http": "http://labproxy:3128", "https": "http://labproxy:3128"},
                 self.cahandler.proxy,
             )
+
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._cert_bundle_build")
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._csr_check")
+    def test_117_poll(self, mock_csr, mock_build):
+        """CAhandler.poll() certificate download still fails"""
+        mock_csr.return_value = None
+        mock_build.return_value = (None, None, None)
+        self.assertEqual(
+            ("Certificate download failed", None, None, "poll_identifier", False),
+            self.cahandler.poll("cert_name", "poll_identifier", "csr"),
+        )
+        self.assertTrue(mock_build.called)
+
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._cert_bundle_build")
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._csr_check")
+    def test_118_poll(self, mock_csr, mock_build):
+        """CAhandler.poll() profile check failed"""
+        mock_csr.return_value = "csr_error"
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            self.assertEqual(
+                ("csr_error", None, None, "poll_identifier", False),
+                self.cahandler.poll("cert_name", "poll_identifier", "csr"),
+            )
+        self.assertIn(
+            "ERROR:test_a2c:EAB profile lookup failed with error: csr_error",
+            lcm.output,
+        )
+        self.assertFalse(mock_build.called)
+
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._cert_bundle_build")
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._csr_check")
+    def test_119_poll(self, mock_csr, mock_build):
+        """CAhandler.poll() configuration error"""
+        self.cahandler.error = "config_error"
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            self.assertEqual(
+                ("config_error", None, None, "poll_identifier", False),
+                self.cahandler.poll("cert_name", "poll_identifier", "csr"),
+            )
+        self.assertIn("ERROR:test_a2c:config_error", lcm.output)
+        self.assertFalse(mock_csr.called)
+        self.assertFalse(mock_build.called)
+
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._issuer_certid_get")
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.build_pem_file")
+    @patch("requests.get")
+    def test_120__cert_bundle_build(self, mock_req, mock_pem, mock_certid):
+        """test _cert_bundle_build() certificate download failed"""
+        self.cahandler.request_retries = 0
+        for text, content in (
+            ('{"message": "not found"}', {"message": "not found"}),
+            ("", None),
+            ("<html></html>", Exception("unexpected header")),
+        ):
+            mockresponse = Mock()
+            mockresponse.status_code = 404
+            mockresponse.text = text
+            mockresponse.json = Mock(
+                return_value=content if isinstance(content, dict) else None,
+                side_effect=content if isinstance(content, Exception) else None,
+            )
+            mock_req.return_value = mockresponse
+            with self.assertLogs("test_a2c", level="INFO") as lcm:
+                self.assertEqual(
+                    (None, None, None), self.cahandler._cert_bundle_build("cert_id")
+                )
+            self.assertIn(
+                "ERROR:test_a2c:Certificate download failed for certificate id: cert_id",
+                lcm.output,
+            )
+        self.assertFalse(mock_pem.called)
+        self.assertFalse(mock_certid.called)
+
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._cert_id_get")
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._csr_post")
+    @patch("requests.get")
+    def test_121__cert_enroll(self, mock_req, mock_post, mock_idget):
+        """test _cert_enroll() failed download is left to poll()"""
+        self.cahandler.request_retries = 0
+        mock_post.return_value = "job_id"
+        mock_idget.return_value = "cert_id"
+        mockresponse = Mock()
+        mockresponse.status_code = 404
+        mockresponse.text = ""
+        mock_req.return_value = mockresponse
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            self.assertEqual(
+                (None, None, None, "cert_id"),
+                self.cahandler._cert_enroll("csr", "policylink_id"),
+            )
+        self.assertIn(
+            "ERROR:test_a2c:Certificate download failed for certificate id: cert_id",
+            lcm.output,
+        )
+
+    @patch("requests.get")
+    def test_122__issuer_certid_get(self, mock_req):
+        """test _issuer_certid_get() issuer lookup without content"""
+        cert_dic = {"urls": {"issuer": "issuer"}}
+        self.cahandler.api_host = "api_host"
+        self.cahandler.request_retries = 0
+        mockresponse = Mock()
+        mockresponse.status_code = 404
+        mockresponse.text = ""
+        mock_req.return_value = mockresponse
+        self.assertEqual((None, False), self.cahandler._issuer_certid_get(cert_dic))
 
 
 if __name__ == "__main__":
