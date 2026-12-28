@@ -541,6 +541,33 @@ class TestACMEHandler(unittest.TestCase):
             "acme.auth.failure", attributes={"acme.auth_kind": "jws"}
         )
 
+    @patch("acme2certifier.acme_srv.signature.Signature._jwk_loader")
+    def test_044_check_mac_key_rejected(self, mock_jwk):
+        """a MAC key verifies the external account binding and nothing else"""
+        import json
+        from jwcrypto import jwk, jws
+
+        key = jwk.JWK.generate(kty="oct", size=256)
+        mac_key = key.export(as_dict=True)
+        protected = {"alg": "HS256", "jwk": mac_key, "url": "url", "nonce": "nonce"}
+        jwstoken = jws.JWS("{}")
+        jwstoken.add_signature(key, None, json.dumps(protected), None)
+        content = jwstoken.serialize()
+        mock_jwk.return_value = mac_key
+
+        result, error, _detail = self.signature.check(None, content, True, protected)
+        self.assertFalse(result)
+        self.assertIn("Algorithm not allowed", error)
+        result, error, _detail = self.signature.check("acct", content)
+        self.assertFalse(result)
+        self.assertIn("Algorithm not allowed", error)
+        result, error, _detail = self.signature.cli_check("acct", content)
+        self.assertFalse(result)
+        self.assertIn("Algorithm not allowed", error)
+        self.assertEqual(
+            (True, None), self.signature.eab_check(content, json.dumps(mac_key))
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

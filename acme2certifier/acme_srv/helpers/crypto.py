@@ -15,6 +15,10 @@ from .validation import dkeys_lower
 # Cached once per process: whether jwcrypto can load kty=AKP (RFC 9964).
 _AKP_SUPPORTED: Optional[bool] = None
 
+# MAC-based JWS algorithms. RFC 8555 section 6.2 forbids them for ACME requests;
+# only the external account binding (section 7.3.4) is signed with one of them.
+JWS_MAC_ALGORITHMS = ("HS256", "HS384", "HS512")
+
 
 def akp_jwk_supported(logger) -> bool:
     """Return True if jwcrypto accepts JWK key type AKP on this stack."""
@@ -177,6 +181,10 @@ def signature_check(
         # verify signature
         if jwkey:
             jwstoken = jws.JWS()
+            if not json_:
+                jwstoken.allowed_algs = [
+                    alg for alg in jwstoken.allowed_algs if alg not in JWS_MAC_ALGORITHMS
+                ]
             try:
                 jwstoken.deserialize(message)
                 jwstoken.verify(jwkey)
