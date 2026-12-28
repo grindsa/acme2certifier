@@ -2547,6 +2547,8 @@ class Certificate(object):
                             cert["cert_raw"],
                             issue_uts,
                             expire_uts,
+                            # hand the CA reference back, revocation depends on it
+                            cert.get("poll_identifier"),
                         )
             else:
                 self.logger.debug(
@@ -2564,7 +2566,15 @@ class Certificate(object):
         cert_list = self.certlist_search(
             "issue_uts",
             0,
-            vlist=["id", "name", "cert", "cert_raw", "issue_uts", "expire_uts"],
+            vlist=[
+                "id",
+                "name",
+                "cert",
+                "cert_raw",
+                "issue_uts",
+                "expire_uts",
+                "poll_identifier",
+            ],
         )
         if cert_list:
             for cert in cert_list:
@@ -3136,15 +3146,22 @@ class Certificate(object):
         certificate: str,
         certificate_raw: str,
         order_name: str,
+        poll_identifier: Optional[str] = None,
     ) -> Optional[int]:
         """Handle successful certificate polling result"""
         try:
             # Get issuing and expiration date
             issue_uts, expire_uts = cert_dates_get(self.logger, certificate_raw)
 
-            # Update certificate record in database
+            # Update certificate record in database and keep the identifier the
+            # CA handler reported, the same way a direct enrollment stores it
             result = self._store_certificate_in_database(
-                certificate_name, certificate, certificate_raw, issue_uts, expire_uts
+                certificate_name,
+                certificate,
+                certificate_raw,
+                issue_uts,
+                expire_uts,
+                poll_identifier,
             )
             if not result:
                 # leave order and poll_identifier untouched so the next poll retries
@@ -3265,7 +3282,11 @@ class Certificate(object):
                     result = None
                 else:
                     result = self._handle_successful_certificate_poll(
-                        certificate_name, certificate, certificate_raw, order_name
+                        certificate_name,
+                        certificate,
+                        certificate_raw,
+                        order_name,
+                        poll_identifier,
                     )
             else:
                 self._handle_failed_certificate_poll(

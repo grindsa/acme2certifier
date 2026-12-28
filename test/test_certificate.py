@@ -4170,7 +4170,7 @@ class TestCertificate(unittest.TestCase):
             result = self.cert.poll_certificate_status("cert", "poll", "csr", "order")
         self.assertEqual(1, result)
         mock_rewrite.assert_called_once_with(None, "bundle", "raw", factory, "csr")
-        mock_ok.assert_called_once_with("cert", "rewritten", "raw", "order")
+        mock_ok.assert_called_once_with("cert", "rewritten", "raw", "order", "poll")
 
     def test_259_poll_certificate_status_rewrite_failure(self):
         """poll rewrite failure is handled as a failed poll"""
@@ -5753,6 +5753,60 @@ class TestCertificate(unittest.TestCase):
             result = self.cert._process_certificate_revocation("account", payload)
             self.assertEqual(result, (200, None, None))
             mock_store.assert_called_once_with("cert")
+
+    def test_342_update_certificate_dates_keeps_poll_identifier(self):
+        """refreshing the dates leaves the identifier needed for revocation in place"""
+        cert = {
+            "name": "cert",
+            "cert": "cert",
+            "cert_raw": "raw",
+            "issue_uts": 0,
+            "expire_uts": 0,
+            "poll_identifier": "poll_identifier",
+        }
+        with (
+            patch(
+                "acme2certifier.acme_srv.certificate.cert_dates_get",
+                return_value=(1, 2),
+            ),
+            patch.object(
+                self.cert, "_store_certificate_in_database", return_value=1
+            ) as mock_store,
+        ):
+            self.cert._update_certificate_dates(cert)
+        mock_store.assert_called_once_with(
+            "cert", "cert", "raw", 1, 2, "poll_identifier"
+        )
+
+    def test_343_dates_update_reads_poll_identifier(self):
+        """dates_update() asks the database for the poll_identifier it writes back"""
+        with (
+            patch.object(self.cert, "certlist_search", return_value=[]) as mock_search,
+            patch.object(self.cert, "_update_certificate_dates") as mock_update,
+        ):
+            self.cert.dates_update()
+        self.assertIn("poll_identifier", mock_search.call_args.kwargs["vlist"])
+        mock_update.assert_not_called()
+
+    def test_344_handle_successful_certificate_poll_stores_poll_identifier(self):
+        """a polled certificate is stored with the identifier CAhandler.poll() gave"""
+        with (
+            patch(
+                "acme2certifier.acme_srv.certificate.cert_dates_get",
+                return_value=(1, 2),
+            ),
+            patch.object(
+                self.cert, "_store_certificate_in_database", return_value=123
+            ) as mock_store,
+            patch.object(self.cert.repository, "order_update"),
+        ):
+            result = self.cert._handle_successful_certificate_poll(
+                "cert_name", "cert", "raw", "order", "poll_identifier"
+            )
+        self.assertEqual(123, result)
+        mock_store.assert_called_once_with(
+            "cert_name", "cert", "raw", 1, 2, "poll_identifier"
+        )
 
 
 if __name__ == "__main__":
