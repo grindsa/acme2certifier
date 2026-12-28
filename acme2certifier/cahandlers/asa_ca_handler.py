@@ -461,18 +461,20 @@ class CAhandler(object):
 
                 # get issuer chain
                 issuer_chain = self._issuer_chain_get()
-
-                data_dic = self._enrollment_dic_create(csr)
-                if data_dic:
-                    cert_raw = self._cert_get(data_dic)
-
-                if cert_raw:
-                    cert = convert_byte_to_string(
-                        cert_der2pem(b64_decode(self.logger, cert_raw))
-                    )
-                    cert_bundle = cert + issuer_chain
+                if issuer_chain is None:
+                    error = "Issuer chain lookup failed"
                 else:
-                    error = "Enrollment failed"
+                    data_dic = self._enrollment_dic_create(csr)
+                    if data_dic:
+                        cert_raw = self._cert_get(data_dic)
+
+                    if cert_raw:
+                        cert = convert_byte_to_string(
+                            cert_der2pem(b64_decode(self.logger, cert_raw))
+                        )
+                        cert_bundle = cert + issuer_chain
+                    else:
+                        error = "Enrollment failed"
 
         self.logger.debug("Certificate.enroll() ended with: %s", error)
         return (error, cert_bundle, cert_raw, poll_indentifier)
