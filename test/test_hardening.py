@@ -3839,3 +3839,128 @@ class TestEabProfilingMalformedFailsClosed:
         order_obj = self._order(self._config(section, value))
         with pytest.raises(ValueError, match="Not a boolean"):
             order_obj._load_configuration()
+
+
+class TestRevokedCertificateReuse:
+    """A revoked certificate is never delivered via cert_reusage_timeframe."""
+
+    @pytest.fixture
+    def certificate(self, tmp_path):
+        logging.basicConfig(level=logging.CRITICAL)
+        logger = logging.getLogger("test_hardening_cert_reuse")
+        from acme2certifier.acme_srv.certificate import Certificate
+        from acme2certifier.acme_srv.certificate_repository import (
+            DatabaseCertificateRepository,
+        )
+        from acme2certifier.dbhandlers.wsgi_handler import DBstore
+
+        dbstore = DBstore(False, logger, str(tmp_path / "acme_test.db"))
+        dbstore.account_add(
+            {"alg": "alg", "jwk": '{"key": "val"}', "contact": "contact", "name": "acc"}
+        )
+        for order_name, cert_name in (("order1", "cert1"), ("order2", "cert2")):
+            dbstore.order_add(
+                {
+                    "name": order_name,
+                    "identifiers": "identifiers",
+                    "account": "acc",
+                    "status": 1,
+                    "expires": "25",
+                }
+            )
+            dbstore.certificate_add(
+                {"name": cert_name, "csr": "csr", "order": order_name}
+            )
+            dbstore.certificate_add(
+                {
+                    "name": cert_name,
+                    "cert": "cert",
+                    "cert_raw": "Y2VydF9yYXc=",
+                    "issue_uts": 1,
+                    "expire_uts": 9999999999,
+                }
+            )
+
+        cert = Certificate(debug=True, srv_name="http://srv", logger=logger)
+        cert.repository = DatabaseCertificateRepository(dbstore, logger)
+        cert.config.cert_reusage_timeframe = 86400
+        yield cert
+
+    def test_001_certificate_reused_before_revocation(self, certificate) -> None:
+        _, cert, cert_raw, message = certificate._check_certificate_reusability(
+            "csr", "acc"
+        )
+        assert cert == "cert"
+        assert cert_raw == "Y2VydF9yYXc="
+        assert "reused certificate from id" in message
+
+    def test_002_revoked_certificate_not_reused(self, certificate) -> None:
+        certificate._store_certificate_revocation("Y2VydF9yYXc")
+        assert certificate._check_certificate_reusability("csr", "acc") == (
+            None,
+            None,
+            None,
+            None,
+        )
+        cert_list = certificate.repository.search_certificates(
+            "csr", "csr", ("error", "cert_raw", "issue_uts", "expire_uts")
+        )
+        assert cert_list == [
+            {
+                "error": "revoked",
+                "cert_raw": "Y2VydF9yYXc=",
+                "issue_uts": 1,
+                "expire_uts": 9999999999,
+            }
+        ] * 2
+
+    def test_003_revocation_stored_after_ca_revoke(self, certificate) -> None:
+        ca_handler = MagicMock()
+        ca_handler.revoke.return_value = (200, None, None)
+        handler_factory = MagicMock()
+        handler_factory.return_value.__enter__.return_value = ca_handler
+        with (
+            patch.object(
+                certificate,
+                "_validate_revocation_request",
+                return_value=(200, "unspecified"),
+            ),
+            patch.object(
+                certificate, "_resolve_cahandler", return_value=handler_factory
+            ),
+        ):
+            assert certificate._process_certificate_revocation(
+                "acc", {"certificate": "Y2VydF9yYXc"}
+            ) == (200, None, None)
+        _, cert, cert_raw, _ = certificate._check_certificate_reusability("csr", "acc")
+        assert cert is None
+        assert cert_raw is None
+
+    def test_004_failed_revocation_keeps_certificate_reusable(
+        self, certificate
+    ) -> None:
+        ca_handler = MagicMock()
+        ca_handler.revoke.return_value = (
+            500,
+            "urn:ietf:params:acme:error:serverInternal",
+            "revocation failed",
+        )
+        handler_factory = MagicMock()
+        handler_factory.return_value.__enter__.return_value = ca_handler
+        with (
+            patch.object(
+                certificate,
+                "_validate_revocation_request",
+                return_value=(200, "unspecified"),
+            ),
+            patch.object(
+                certificate, "_resolve_cahandler", return_value=handler_factory
+            ),
+        ):
+            code, _, _ = certificate._process_certificate_revocation(
+                "acc", {"certificate": "Y2VydF9yYXc"}
+            )
+        assert code == 500
+        _, cert, cert_raw, _ = certificate._check_certificate_reusability("csr", "acc")
+        assert cert == "cert"
+        assert cert_raw == "Y2VydF9yYXc="
