@@ -375,7 +375,17 @@ class CAhandler(object):
                 self.logger.info(
                     "Allowed_domainlist is empty, using domains from Entrust API"
                 )
-                self.allowed_domainlist = domain_list
+                if domain_list:
+                    self.allowed_domainlist = domain_list
+                else:
+                    # no usable list from the api - refuse, do not allow every name
+                    error = (
+                        "No approved domains found for organization "
+                        f"{self.organization_name} in Entrust API"
+                    )
+                    self.logger.error(
+                        "organizations check ended with error: %s", error
+                    )
 
         self.logger.debug("CAhandler._organizations_check() ended with %s", error)
         return error

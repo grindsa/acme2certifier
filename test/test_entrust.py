@@ -1806,6 +1806,80 @@ class TestACMEHandler(unittest.TestCase):
         self.cahandler._enroll("csr")
         self.assertEqual("PRIVATE_SSL", mock_req.call_args[0][1]["certType"])
 
+    @patch("acme2certifier.cahandlers.entrust_ca_handler.CAhandler._domains_get")
+    @patch("acme2certifier.cahandlers.entrust_ca_handler.CAhandler._organizations_get")
+    def test_105_org_domain_cfg_check(self, mock_org, mock_domain):
+        """test _org_domain_cfg_check() - error if the api has no approved domain"""
+        mock_org.return_value = {"foo": 1, "bar": 2}
+        mock_domain.return_value = []
+        self.cahandler.organization_name = "foo"
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            self.assertEqual(
+                "No approved domains found for organization foo in Entrust API",
+                self.cahandler._org_domain_cfg_check(),
+            )
+        self.assertIn(
+            "ERROR:test_a2c:organizations check ended with error: No approved domains found for organization foo in Entrust API",
+            lcm.output,
+        )
+        self.assertTrue(mock_org.called)
+        self.assertTrue(mock_domain.called)
+        self.assertFalse(self.cahandler.allowed_domainlist)
+
+    @patch("acme2certifier.cahandlers.entrust_ca_handler.CAhandler._domains_get")
+    @patch("acme2certifier.cahandlers.entrust_ca_handler.CAhandler._organizations_get")
+    def test_106_org_domain_cfg_check(self, mock_org, mock_domain):
+        """test _org_domain_cfg_check() - empty api list leaves configured list"""
+        mock_org.return_value = {"foo": 1, "bar": 2}
+        mock_domain.return_value = []
+        self.cahandler.organization_name = "foo"
+        self.cahandler.allowed_domainlist = ["foo3", "foo4"]
+        self.assertFalse(self.cahandler._org_domain_cfg_check())
+        self.assertTrue(mock_org.called)
+        self.assertTrue(mock_domain.called)
+        self.assertEqual(["foo3", "foo4"], self.cahandler.allowed_domainlist)
+
+    @patch("acme2certifier.cahandlers.entrust_ca_handler.CAhandler._enroll")
+    @patch("acme2certifier.cahandlers.entrust_ca_handler.CAhandler.credential_check")
+    @patch("acme2certifier.cahandlers.entrust_ca_handler.allowed_domainlist_check")
+    @patch("acme2certifier.cahandlers.entrust_ca_handler.CAhandler._api_get")
+    @patch("acme2certifier.cahandlers.entrust_ca_handler.CAhandler._organizations_get")
+    @patch("acme2certifier.cahandlers.entrust_ca_handler.CAhandler._config_check")
+    @patch("acme2certifier.cahandlers.entrust_ca_handler.eab_profile_header_info_check")
+    def test_107_enroll(
+        self,
+        mock_eab,
+        mock_config,
+        mock_org,
+        mock_api,
+        mock_domain,
+        mock_credential,
+        mock_enroll,
+    ):
+        """test enroll() - nothing is enrolled when the domain lookup is refused"""
+        mock_eab.return_value = False
+        mock_config.return_value = False
+        mock_org.return_value = {"foo": 1}
+        mock_api.return_value = (429, "too many requests")
+        self.cahandler.organization_name = "foo"
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            self.assertEqual(
+                (
+                    "No approved domains found for organization foo in Entrust API",
+                    None,
+                    None,
+                    None,
+                ),
+                self.cahandler.enroll("csr"),
+            )
+        self.assertIn(
+            "ERROR:test_a2c:Malformed response while getting the domain list from API",
+            lcm.output,
+        )
+        self.assertFalse(mock_domain.called)
+        self.assertFalse(mock_credential.called)
+        self.assertFalse(mock_enroll.called)
+
 
 if __name__ == "__main__":
 
