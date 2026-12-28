@@ -521,6 +521,50 @@ class TestAcmeSrvCoverageEdges(unittest.TestCase):
         self.assertEqual(415, problem["status"])
         self.assertEqual("urn:ietf:params:acme:error:malformed", problem["type"])
 
+    def test_026_kerberos_config_scope_overlap(self) -> None:
+        """KRB5_CONFIG stays set while any user is left and is restored by the last"""
+        from acme2certifier.acme_srv.helpers.kerberos_auth import KerberosConfigScope
+
+        scope = KerberosConfigScope()
+        clean_env = {k: v for k, v in os.environ.items() if k != "KRB5_CONFIG"}
+        with patch.dict(os.environ, clean_env, clear=True):
+            first = scope.use("/tmp/krb5.conf")
+            second = scope.use("/tmp/krb5.conf")
+            unset = scope.use(None)
+            first.__enter__()
+            second.__enter__()
+            unset.__enter__()
+            first.__exit__(None, None, None)
+            self.assertEqual("/tmp/krb5.conf", os.environ.get("KRB5_CONFIG"))
+            unset.__exit__(None, None, None)
+            self.assertEqual("/tmp/krb5.conf", os.environ.get("KRB5_CONFIG"))
+            second.__exit__(None, None, None)
+            self.assertNotIn("KRB5_CONFIG", os.environ)
+            os.environ["KRB5_CONFIG"] = "/existing"
+            with scope.use("/tmp/krb5.conf"):
+                self.assertEqual("/tmp/krb5.conf", os.environ["KRB5_CONFIG"])
+            self.assertEqual("/existing", os.environ["KRB5_CONFIG"])
+
+    def test_027_kerberos_kinit_env_ignores_scoped_krb5_config(self) -> None:
+        """kinit env keeps the original KRB5_CONFIG while another handler scopes one"""
+        from acme2certifier.acme_srv.helpers.kerberos_auth import (
+            KRB5_CONFIG_SCOPE,
+            KerberosAuthMixin,
+        )
+
+        handler = KerberosAuthMixin()
+        handler.logger = self.logger
+        handler.krb5_config = None
+        clean_env = {k: v for k, v in os.environ.items() if k != "KRB5_CONFIG"}
+        with patch.dict(os.environ, clean_env, clear=True):
+            with KRB5_CONFIG_SCOPE.use("/tmp/other.conf"):
+                self.assertNotIn("KRB5_CONFIG", handler._kerberos_kinit_env("/tmp/cc"))
+            os.environ["KRB5_CONFIG"] = "/existing"
+            with KRB5_CONFIG_SCOPE.use("/tmp/other.conf"):
+                env = handler._kerberos_kinit_env("/tmp/cc")
+            self.assertEqual("/existing", env["KRB5_CONFIG"])
+            self.assertEqual("/tmp/cc", env["KRB5CCNAME"])
+
 
 if __name__ == "__main__":
     unittest.main()

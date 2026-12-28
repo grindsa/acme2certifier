@@ -7,13 +7,65 @@ import os
 import subprocess
 import sys
 import tempfile
-from typing import Any, Dict, List, Optional
+import threading
+from contextlib import contextmanager
+from typing import Any, Dict, Iterator, List, Mapping, Optional
 
 from .utils import kerberos_kinit_command_resolve
 
 KRB5_CCACHE_FILE_PREFIX = "FILE:"
 KINIT_TIMEOUT_SECONDS = 30
 KRB5_CONFIG_MISSING_LOG = "Configured krb5_config does not exist: %s"
+
+
+class KerberosConfigScope:
+    """Count enrollments that currently need KRB5_CONFIG in this process.
+
+    KRB5_CONFIG lives in the process environment, so every thread sees the same
+    value. Only the first enrollment to enter remembers what was there before
+    and only the last one to leave puts it back.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._users = 0
+        self._previous: Optional[str] = None
+
+    @contextmanager
+    def use(self, value: Optional[str]) -> Iterator[None]:
+        """Keep KRB5_CONFIG=value during the block; no value leaves it untouched."""
+        if not value:
+            yield
+            return
+        with self._lock:
+            if not self._users:
+                self._previous = os.environ.get("KRB5_CONFIG")
+            self._users += 1
+            os.environ["KRB5_CONFIG"] = value
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._users -= 1
+                if not self._users:
+                    if self._previous is None:
+                        os.environ.pop("KRB5_CONFIG", None)
+                    else:
+                        os.environ["KRB5_CONFIG"] = self._previous
+
+    def environ_copy(self, environ: Mapping[str, str]) -> Dict[str, str]:
+        """Return environ as a dict with KRB5_CONFIG as it was before any use()."""
+        with self._lock:
+            result = dict(environ)
+            if self._users:
+                if self._previous is None:
+                    result.pop("KRB5_CONFIG", None)
+                else:
+                    result["KRB5_CONFIG"] = self._previous
+        return result
+
+
+KRB5_CONFIG_SCOPE = KerberosConfigScope()
 
 
 class KerberosAuthMixin:
@@ -228,7 +280,8 @@ class KerberosAuthMixin:
     def _kerberos_kinit_env(self, ccache_file: str) -> Optional[Dict[str, str]]:
         """Build kinit subprocess env. None if configured krb5_config is missing."""
         os_mod = self._kerberos_handler_attr("os", os)
-        kinit_env = dict(os_mod.environ)
+        # a plain dict(os.environ) could pick up another enrollment's temporary value
+        kinit_env = KRB5_CONFIG_SCOPE.environ_copy(os_mod.environ)
         kinit_env["KRB5CCNAME"] = ccache_file
         krb5_config = self._kerberos_config_path_resolve()
         if krb5_config:
