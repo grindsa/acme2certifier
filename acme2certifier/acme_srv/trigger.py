@@ -9,6 +9,7 @@ from acme2certifier.acme_srv.db_handler import DBstore
 from acme2certifier.acme_srv.helper import (
     convert_byte_to_string,
     convert_string_to_byte,
+    cert_dates_get,
     cert_pubkey_get,
     csr_pubkey_get,
     cert_der2pem,
@@ -235,9 +236,21 @@ class Trigger(object):
     ) -> bool:
         """Persist certificate bundle for a processing order."""
         try:
-            self.dbstore.certificate_add(
-                {"cert": cert_bundle, "name": cert_name, "cert_raw": cert_raw}
-            )
+            # same record as enroll and poll: dates, serial, aki and renewal_info
+            issue_uts, expire_uts = cert_dates_get(self.logger, cert_raw)
+            with Certificate(
+                self.debug, "foo", self.logger, config_dic=self.config_dic
+            ) as certificate:
+                # pylint: disable=w0212
+                cert_id = certificate._store_certificate_in_database(
+                    cert_name, cert_bundle, cert_raw, issue_uts, expire_uts
+                )
+            if not cert_id:
+                self.logger.critical(
+                    "%s: failed to add certificate during trigger processing: store returned no id",
+                    DB_ERROR_MSG,
+                )
+                return False
         except Exception as err_:
             self.logger.critical(
                 f"{DB_ERROR_MSG}: failed to add certificate during trigger processing: %s",
@@ -246,10 +259,45 @@ class Trigger(object):
             return False
         return True
 
+    def _certificate_issuance_log(
+        self, cert_name: str, cert_raw: str, order_name: Optional[str]
+    ) -> None:
+        """Log the issuance of a certificate stored by the trigger."""
+        with Certificate(
+            self.debug, "foo", self.logger, config_dic=self.config_dic
+        ) as certificate:
+            certificate.log_certificate_issuance(cert_name, cert_raw, order_name)
+
+    def _success_hook_error(
+        self,
+        cert_name: str,
+        order_name: str,
+        csr: Optional[str],
+        cert_bundle: str,
+        cert_raw: str,
+    ) -> Optional[Tuple[None, str, str]]:
+        """Run success_hook for a trigger-delivered certificate."""
+        with Certificate(
+            self.debug, "foo", self.logger, config_dic=self.config_dic
+        ) as certificate:
+            return certificate.run_success_hook(
+                cert_name, order_name, csr, cert_bundle, cert_raw, None
+            )
+
     def _order_status_valid_set(self, order_name: str) -> None:
         """Mark the matching order as valid after certificate store."""
         try:
             self.dbstore.order_update({"name": order_name, "status": "valid"})
+        except Exception as err_:
+            self.logger.critical(
+                f"{DB_ERROR_MSG}: failed to update order status during trigger processing: %s",
+                err_,
+            )
+
+    def _order_status_invalid_set(self, order_name: str) -> None:
+        """Invalidate the order after a failing success_hook."""
+        try:
+            self.dbstore.order_update({"name": order_name, "status": "invalid"})
         except Exception as err_:
             self.logger.critical(
                 f"{DB_ERROR_MSG}: failed to update order status during trigger processing: %s",
@@ -270,8 +318,32 @@ class Trigger(object):
                 continue
             order_name = cert.get("order_name")
             if order_name:
+                hook_error = self._success_hook_error(
+                    cert["cert_name"],
+                    order_name,
+                    cert.get("csr"),
+                    cert_bundle,
+                    cert_raw,
+                )
+                if hook_error:
+                    # certificate is stored; the order must not become valid
+                    self._order_status_invalid_set(order_name)
+                    continue
                 self._order_status_valid_set(order_name)
+            self._certificate_issuance_log(cert["cert_name"], cert_raw, order_name)
         return stored
+
+    def _cert_san_check(self, csr: Optional[str], cert_pem: str) -> Optional[str]:
+        """Check that the certificate carries the SANs of the csr of the order."""
+        self.logger.debug("Trigger._cert_san_check()")
+        with Certificate(
+            self.debug, "foo", self.logger, config_dic=self.config_dic
+        ) as certificate:
+            # reuse the comparison of enrollment and poll; cert_san_check_strict applies
+            # pylint: disable=W0212
+            san_error = certificate._check_issued_certificate_sans(csr, cert_pem)
+        self.logger.debug("Trigger._cert_san_check() ended with: %s", san_error)
+        return san_error
 
     def _cert_store(
         self, cert_bundle: str, cert_raw: str, cert_pem: str
@@ -300,6 +372,16 @@ class Trigger(object):
         if not cert_name_list:
             self.logger.debug("Trigger._cert_store() ended")
             return (400, "certificate_name lookup failed", None)
+
+        # the order was picked by public key alone, and a client reusing its key
+        # has other certificates with that key. A refused certificate leaves the
+        # order in processing, the one issued for it may still arrive
+        if self._cert_san_check(cert_name_list[0].get("csr"), cert_pem):
+            self.logger.warning(
+                "submitted certificate does not match the csr of order %s",
+                cert_name_list[0].get("order_name"),
+            )
+            return (400, "certificate san check failed", None)
 
         stored = self._matched_certificates_store(cert_name_list, cert_bundle, cert_raw)
         self.logger.debug("Trigger._cert_store() ended")

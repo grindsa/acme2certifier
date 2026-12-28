@@ -2,6 +2,7 @@
 """Authentication and certificate trust helpers for the /trigger endpoint."""
 
 import binascii
+import datetime
 import hashlib
 import hmac
 import json
@@ -33,6 +34,8 @@ _JSON_PUNCTUATION = "[]{}, \t"
 # Each step of the chain walk retries all bundle certificates as issuer, and
 # some handlers take the bundle from the sender: keep it short.
 _TRIGGER_MAX_BUNDLE_CERTS = 20
+# clock skew allowed on notBefore when the issuing CA runs slightly ahead of us
+_NOT_BEFORE_LEEWAY = datetime.timedelta(minutes=5)
 
 
 def trigger_signature_from_headers(headers: Optional[Dict[str, Any]]) -> Optional[str]:
@@ -349,6 +352,18 @@ def _is_trust_anchor(
     return any(_cert_der(trust) == issuer_der for trust in trust_certs)
 
 
+def _cert_validity_period_ok(cert: x509.Certificate, now: datetime.datetime) -> bool:
+    """True when ``now`` falls inside the notBefore/notAfter window of ``cert``."""
+    try:
+        not_before = cert.not_valid_before_utc
+        not_after = cert.not_valid_after_utc
+    except AttributeError:
+        # older cryptography (< 42) only has the naive properties, which are UTC
+        not_before = cert.not_valid_before.replace(tzinfo=datetime.timezone.utc)
+        not_after = cert.not_valid_after.replace(tzinfo=datetime.timezone.utc)
+    return not_before - _NOT_BEFORE_LEEWAY <= now <= not_after
+
+
 def _walk_cert_chain_to_trust(
     logger: logging.Logger,
     leaf: x509.Certificate,
@@ -357,6 +372,21 @@ def _walk_cert_chain_to_trust(
 ) -> bool:
     """Walk issuer links from leaf until a trust anchor is reached."""
     logger.debug("trigger_auth._walk_cert_chain_to_trust()")
+    now = datetime.datetime.now(datetime.timezone.utc)
+    if not _cert_validity_period_ok(leaf, now):
+        logger.warning(
+            "Trigger cert chain verify failed: certificate expired or not yet valid"
+        )
+        return False
+    # issuers outside their validity period must not link the chain to ca_cert
+    valid_pool = [cert for cert in pool if _cert_validity_period_ok(cert, now)]
+    if len(valid_pool) != len(pool):
+        logger.warning(
+            "Trigger cert chain verify: ignoring %s expired or not yet valid "
+            "certificate(s) from cert_bundle/ca_cert",
+            len(pool) - len(valid_pool),
+        )
+    pool = valid_pool
     current = leaf
     visited: set = set()
     for _ in range(len(pool) + 1):
