@@ -148,6 +148,64 @@ def config_profile_load(logger: logging.Logger, config_dic: Any):
     return profiles
 
 
+_EAB_PROFILING_TRUE = {"1", "yes", "true", "on"}
+_EAB_PROFILING_FALSE = {"0", "no", "false", "off"}
+
+
+def _ini_option_without_inline_comment(value: str) -> str:
+    """Drop an unquoted trailing INI comment from an option value."""
+    in_quote: Optional[str] = None
+    for idx, char in enumerate(value):
+        if in_quote:
+            if char == in_quote:
+                in_quote = None
+            continue
+        if char in {'"', "'"}:
+            in_quote = char
+            continue
+        if char in {"#", ";"} and (idx == 0 or value[idx - 1].isspace()):
+            return value[:idx].rstrip()
+    return value.strip()
+
+
+def _parse_eab_profiling_boolean(raw: Any) -> bool:
+    """Parse ``eab_profiling``, ignoring a trailing INI comment."""
+    token = _ini_option_without_inline_comment(str(raw)).lower()
+    if token in _EAB_PROFILING_TRUE:
+        return True
+    if token in _EAB_PROFILING_FALSE:
+        return False
+    raise ValueError(f"Not a boolean: {raw}")
+
+
+def _eab_profiling_flag(config_dic: Any, section: str) -> bool:
+    """Return the ``eab_profiling`` flag for ``section``, defaulting to False."""
+    getboolean = getattr(config_dic, "getboolean", None)
+    if not callable(getboolean):
+        raise AttributeError("getboolean")
+    if section not in config_dic or "eab_profiling" not in config_dic[section]:
+        return False
+    return _parse_eab_profiling_boolean(config_dic[section]["eab_profiling"])
+
+
+def _eab_profiling_load(
+    logger: logging.Logger, config_dic: Any, section: str
+) -> bool:
+    """Load ``eab_profiling`` from ``section`` or raise on a malformed value."""
+    try:
+        return _eab_profiling_flag(config_dic, section)
+    except ValueError as err:
+        logger.critical(
+            "%s: Failed to load eabprofile from configuration: %s",
+            CONFIGURATION_ERROR_DETAIL,
+            err,
+        )
+        raise
+    except Exception as err:
+        logger.error("Failed to load eabprofile from configuration: %s", err)
+        return False
+
+
 def config_eab_profile_load(logger: logging.Logger, config_dic: Any):
     """load parameters"""
     logger.debug("Helper.config_eab_profile_load()")
@@ -155,14 +213,8 @@ def config_eab_profile_load(logger: logging.Logger, config_dic: Any):
     eab_profiling = False
     eab_handler = None
 
-    try:
-        # load eab_profiling from eabhandler section
-        eab_profiling = config_dic.getboolean(
-            "EABhandler", "eab_profiling", fallback=False
-        )
-    except Exception as err:
-        logger.error("Failed to load eabprofile from configuration: %s", err)
-        eab_profiling = False
+    # load eab_profiling from eabhandler section
+    eab_profiling = _eab_profiling_load(logger, config_dic, "EABhandler")
 
     if (
         not eab_profiling
@@ -173,13 +225,7 @@ def config_eab_profile_load(logger: logging.Logger, config_dic: Any):
         logger.warning(
             "eab_profiling found in CAhandler section - this is deprecated, please use EABhandler section"
         )
-        try:
-            eab_profiling = config_dic.getboolean(
-                "CAhandler", "eab_profiling", fallback=False
-            )
-        except Exception as err:
-            logger.error("Failed to load eabprofile from configuration: %s", err)
-            eab_profiling = False
+        eab_profiling = _eab_profiling_load(logger, config_dic, "CAhandler")
 
     if eab_profiling:
         if "EABhandler" in config_dic and (
