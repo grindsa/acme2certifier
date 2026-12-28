@@ -3723,3 +3723,51 @@ class TestExpirySweepAfterMessageCheck:
             result = order.parse_order_content("content")
         assert result["code"] == 403
         assert [call[0] for call in calls.mock_calls] == ["check", "sweep", "parse"]
+
+
+class TestEabProfilingMalformedFailsClosed:
+    """A set but non-boolean eab_profiling must not switch kid profiles off."""
+
+    def _order(self, config_dic: configparser.ConfigParser):
+        models_mock = MagicMock()
+        with patch.dict(
+            "sys.modules", {"acme2certifier.acme_srv.db_handler": models_mock}
+        ):
+            from acme2certifier.acme_srv.order import Order
+
+            return Order(
+                debug=False,
+                server_name="http://srv",
+                logger=logging.getLogger("test_hardening_eab_profiling"),
+                config_dic=config_dic,
+            )
+
+    def _config(self, section: str, value: str) -> configparser.ConfigParser:
+        config_dic = configparser.ConfigParser(interpolation=None)
+        config_dic.read_string(
+            "[EABhandler]\n"
+            "eab_handler_module: acme2certifier.eabhandlers.kid_profile_handler\n"
+            "[CAhandler]\n"
+            "handler_module: acme2certifier.cahandlers.openssl_ca_handler\n"
+        )
+        config_dic[section]["eab_profiling"] = value
+        return config_dic
+
+    @pytest.mark.parametrize("section", ["EABhandler", "CAhandler"])
+    def test_001_true_inline_comment_keeps_profiling_on(self, section: str) -> None:
+        order_obj = self._order(self._config(section, "True  # per-tenant policy"))
+        order_obj._load_configuration()
+        assert order_obj.config.eab_profiling is True
+
+    @pytest.mark.parametrize("section", ["EABhandler", "CAhandler"])
+    def test_002_false_inline_comment_keeps_profiling_off(self, section: str) -> None:
+        order_obj = self._order(self._config(section, "False  # disabled for now"))
+        order_obj._load_configuration()
+        assert order_obj.config.eab_profiling is False
+
+    @pytest.mark.parametrize("section", ["EABhandler", "CAhandler"])
+    @pytest.mark.parametrize("value", ['"True"', "enabled", ""])
+    def test_003_non_boolean_refused(self, section: str, value: str) -> None:
+        order_obj = self._order(self._config(section, value))
+        with pytest.raises(ValueError, match="Not a boolean"):
+            order_obj._load_configuration()

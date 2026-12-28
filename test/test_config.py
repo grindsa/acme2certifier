@@ -625,14 +625,15 @@ def test_158_config_eab_profile_load(
     eabl.EABhandler = "bar"
     mock_eabload.return_value = eabl
     with capture_logs("test_a2c", level="INFO") as lcm:
-        assert (False, None) == config_eab_profile_load(logger, config_dic)
+        with pytest.raises(ValueError, match="Not a boolean: aa"):
+            config_eab_profile_load(logger, config_dic)
     assert not mock_eabload.called
     assert (
         "WARNING:test_a2c:eab_profiling found in CAhandler section - this is deprecated, please use EABhandler section"
         in lcm.output
     )
     assert (
-        "ERROR:test_a2c:Failed to load eabprofile from configuration: Not a boolean: aa"
+        "CRITICAL:test_a2c:Configuration error: Failed to load eabprofile from configuration: Not a boolean: aa"
         in lcm.output
     )
 
@@ -699,7 +700,8 @@ def test_162_config_eab_profile_load(
         "eab_profiling": "aa",
         "eab_handler_file": "eab_handler_file",
     }
-    assert (False, None) == config_eab_profile_load(logger, config_dic)
+    with pytest.raises(ValueError, match="Not a boolean: aa"):
+        config_eab_profile_load(logger, config_dic)
     assert not mock_eabload.called
 
 
@@ -2199,3 +2201,107 @@ def test_254_header_info_lookup_field_name(
         logger, "cert", "header_info_field", "foo2", "cert_raw"
     )
     mock_info.assert_called_with(logger, csr="cert", field_name="cert_raw")
+
+
+@patch("acme2certifier.acme_srv.helpers.config.eab_handler_load")
+def test_255_config_eab_profile_load_true_inline_comment(
+    mock_eabload: MagicMock, logger: logging.Logger
+) -> None:
+    """A trailing comment must not turn eab_profiling True into False."""
+    config_dic = configparser.ConfigParser(interpolation=None)
+    config_dic.read_string(
+        "[EABhandler]\n"
+        "eab_handler_file: eab_handler_file\n"
+        "eab_profiling: True  # per-tenant policy\n"
+    )
+    eabl = Mock()
+    eabl.EABhandler = "bar"
+    mock_eabload.return_value = eabl
+    assert (True, "bar") == config_eab_profile_load(logger, config_dic)
+    assert mock_eabload.called
+
+
+@patch("acme2certifier.acme_srv.helpers.config.eab_handler_load")
+def test_256_config_eab_profile_load_false_inline_comment(
+    mock_eabload: MagicMock, logger: logging.Logger
+) -> None:
+    """A trailing comment on False must keep eab_profiling off."""
+    config_dic = configparser.ConfigParser(interpolation=None)
+    config_dic.read_string(
+        "[EABhandler]\n"
+        "eab_handler_file: eab_handler_file\n"
+        "eab_profiling: False  # disabled for now\n"
+    )
+    assert (False, None) == config_eab_profile_load(logger, config_dic)
+    assert not mock_eabload.called
+
+
+@patch("acme2certifier.acme_srv.helpers.config.eab_handler_load")
+def test_257_config_eab_profile_load_quoted_true_raises(
+    mock_eabload: MagicMock, logger: logging.Logger
+) -> None:
+    """A quoted eab_profiling value is not a boolean."""
+    config_dic = configparser.ConfigParser(interpolation=None)
+    config_dic.read_string(
+        "[EABhandler]\n"
+        "eab_handler_file: eab_handler_file\n"
+        'eab_profiling: "True"\n'
+    )
+    with pytest.raises(ValueError, match='Not a boolean: "True"'):
+        config_eab_profile_load(logger, config_dic)
+    assert not mock_eabload.called
+
+
+@patch("acme2certifier.acme_srv.helpers.config.eab_handler_load")
+def test_258_config_eab_profile_load_cahandler_false_inline_comment(
+    mock_eabload: MagicMock,
+    logger: logging.Logger,
+    capture_logs: Callable[..., AbstractContextManager[Any]],
+) -> None:
+    """Deprecated CAhandler False with a trailing comment stays off."""
+    config_dic = configparser.ConfigParser(interpolation=None)
+    config_dic.read_string(
+        "[CAhandler]\n"
+        "eab_profiling: False  # disabled for now\n"
+        "[EABhandler]\n"
+        "eab_handler_file: eab_handler_file\n"
+    )
+    with capture_logs("test_a2c", level="INFO") as lcm:
+        assert (False, None) == config_eab_profile_load(logger, config_dic)
+    assert not mock_eabload.called
+    assert (
+        "WARNING:test_a2c:eab_profiling found in CAhandler section - this is deprecated, please use EABhandler section"
+        in lcm.output
+    )
+
+
+@patch("acme2certifier.acme_srv.helpers.config.eab_handler_load")
+def test_259_config_eab_profile_load_empty_raises(
+    mock_eabload: MagicMock, logger: logging.Logger
+) -> None:
+    """An empty eab_profiling value is refused."""
+    config_dic = configparser.ConfigParser(interpolation=None)
+    config_dic.read_string(
+        "[EABhandler]\n"
+        "eab_handler_file: eab_handler_file\n"
+        "eab_profiling:\n"
+    )
+    with pytest.raises(ValueError, match="Not a boolean:"):
+        config_eab_profile_load(logger, config_dic)
+    assert not mock_eabload.called
+
+
+@patch("acme2certifier.acme_srv.helpers.config.eab_handler_load")
+def test_260_config_eab_profile_load_enabled_raises(
+    mock_eabload: MagicMock, logger: logging.Logger
+) -> None:
+    """A non-boolean eab_profiling token is refused."""
+    config_dic = configparser.ConfigParser(interpolation=None)
+    config_dic.read_string(
+        "[EABhandler]\n"
+        "eab_handler_file: eab_handler_file\n"
+        "eab_profiling: enabled\n"
+    )
+    with pytest.raises(ValueError, match="Not a boolean: enabled"):
+        config_eab_profile_load(logger, config_dic)
+    assert not mock_eabload.called
