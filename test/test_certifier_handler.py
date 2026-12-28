@@ -2321,6 +2321,45 @@ class TestACMEHandler(unittest.TestCase):
             ),
         )
 
+    @patch("acme2certifier.cahandlers.certifier_ca_handler.CAhandler._pem_list_cert_get")
+    def test_133__pem_list_build(self, mock_get):
+        """_pem_list_build - CA certificate refers to itself as issuer"""
+        cert_dic = {"issuer": "issuer", "certificateBase64": "certificateBase640"}
+        mock_get.return_value = {
+            "issuer": "issuer",
+            "certificateBase64": "certificateBase640",
+        }
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            self.assertEqual(
+                ["certificateBase640"], self.cahandler._pem_list_build(cert_dic)
+            )
+        self.assertIn(
+            "WARNING:test_a2c:Circular issuer reference in CA response. "
+            "Stop building certificate chain.",
+            lcm.output,
+        )
+        self.assertEqual(1, mock_get.call_count)
+
+    @patch("acme2certifier.cahandlers.certifier_ca_handler.CAhandler._pem_list_cert_get")
+    def test_134__pem_list_build(self, mock_get):
+        """_pem_list_build - issuer links never end"""
+        cert_dic = {"issuer": "issuer", "certificateBase64": "certificateBase640"}
+        mock_get.side_effect = [
+            {"issuer": "issuer", "certificateBase64": f"certificateBase64{cnt}"}
+            for cnt in range(1, 50)
+        ]
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            self.assertEqual(
+                [f"certificateBase64{cnt}" for cnt in range(0, 10)],
+                self.cahandler._pem_list_build(cert_dic),
+            )
+        self.assertIn(
+            "ERROR:test_a2c:Certificate chain exceeds 10 certificates. "
+            "Stop building certificate chain.",
+            lcm.output,
+        )
+        self.assertEqual(9, mock_get.call_count)
+
 
 if __name__ == "__main__":
 
