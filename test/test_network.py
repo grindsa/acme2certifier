@@ -3721,3 +3721,65 @@ def test_287_request_deadline_released_after_request() -> None:
     finally:
         peer.close()
         sock.close()
+
+
+@patch("acme2certifier.acme_srv.helpers.network.load_config")
+@pytest.mark.parametrize(
+    "forwarded_proto",
+    [
+        "http://other-ca.example.net/?u=",
+        "https://other-ca.example.net/acme/acct/foo#",
+        "https, http",
+        "ftp",
+        "",
+    ],
+)
+def test_288_helper_get_url_xforwarded_no_scheme(
+    mock_load_cfg: MagicMock, forwarded_proto: str
+) -> None:
+    """get_url drops a X-Forwarded-Proto value other than http or https"""
+    cfg = configparser.ConfigParser()
+    cfg["DEFAULT"] = {"server_name": "acme.example.com"}
+    mock_load_cfg.return_value = cfg
+    data_dic = {
+        "HTTP_X_FORWARDED_PROTO": forwarded_proto,
+        "wsgi.url_scheme": "http",
+        "SERVER_PORT": "80",
+        "PATH_INFO": "/acme/acct/foo",
+    }
+    assert "http://acme.example.com" == get_url(data_dic, False)
+    assert "http://acme.example.com/acme/acct/foo" == get_url(data_dic, True)
+
+
+@patch(
+    "acme2certifier.acme_srv.helpers.network.load_config",
+    return_value=configparser.ConfigParser(),
+)
+def test_289_helper_get_url_xforwarded_no_scheme_port(
+    _mock_load_config: MagicMock,
+) -> None:
+    """get_url derives the scheme from the port if X-Forwarded-Proto is dropped"""
+    data_dic = {
+        "HTTP_X_FORWARDED_PROTO": "http://other-ca.example.net/?u=",
+        "HTTP_HOST": "http_host",
+        "SERVER_PORT": "443",
+        "PATH_INFO": "path_info",
+    }
+    assert "https://http_hostpath_info" == get_url(data_dic, True)
+
+
+@patch(
+    "acme2certifier.acme_srv.helpers.network.load_config",
+    return_value=configparser.ConfigParser(),
+)
+def test_290_helper_get_url_xforwarded_normalized(
+    _mock_load_config: MagicMock,
+) -> None:
+    """get_url takes X-Forwarded-Proto in any case and with surrounding blanks"""
+    data_dic = {
+        "HTTP_X_FORWARDED_PROTO": " HTTPS ",
+        "HTTP_HOST": "http_host",
+        "SERVER_PORT": "80",
+        "wsgi.url_scheme": "http",
+    }
+    assert "https://http_host" == get_url(data_dic, False)

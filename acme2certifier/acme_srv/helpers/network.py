@@ -33,6 +33,8 @@ _HTTP01_VALIDATION_TIMED_OUT = "HTTP-01 validation timed out"
 # HTTP-01 key authorization is ~80–100 bytes; keep a small hard cap against
 # oversize / gzip-bomb responses (M9).
 HTTP01_MAX_RESPONSE_BYTES = 10 * 1024
+# the only X-Forwarded-Proto values get_url() takes over as url scheme
+_FORWARDED_PROTO_ALLOWED = ("http", "https")
 # Upper bound for one complete HTTP-01 reply as it arrives on the connection:
 # status line, headers, chunk framing, body and trailers. The body cap above is
 # checked only after http.client and requests have read and parsed the whole
@@ -1737,8 +1739,11 @@ def get_url(environ: Dict[str, str], include_path: bool = False) -> str:
     else:
         port = 80
 
-    if "HTTP_X_FORWARDED_PROTO" in environ:
-        proto = html.escape(environ["HTTP_X_FORWARDED_PROTO"])
+    # client-supplied header which ends up in the URL the JWS protected url is
+    # bound to (RFC 8555 §6.4): anything but a bare scheme counts as not sent
+    forwarded_proto = str(environ.get("HTTP_X_FORWARDED_PROTO", "")).strip().lower()
+    if forwarded_proto in _FORWARDED_PROTO_ALLOWED:
+        proto = forwarded_proto
     elif "wsgi.url_scheme" in environ:
         proto = html.escape(environ["wsgi.url_scheme"])
     elif int(port) == 443:
