@@ -31,6 +31,8 @@ This is a high-level summary of the most important changes. For a full list of c
 - Security: `[Challenge] sectigo_sim` stores authorizations `valid` only when `ACME2CERTIFIER_I_KNOW_THE_RISK` is set. See [`docs/security_gate.md`](docs/security_gate.md).
 - Security: `cmp_ca_handler` creates a temp directory only during enroll and deletes it afterwards.
 - Security: revocation fails closed when the stored CA handler cannot be read or the configured issuer did not sign the certificate. CA error details stay hidden unless `ca_error_details_forward` is on.
+- Security: failed TLS-ALPN-01 handshakes return one client-facing error. Reachability and negotiated ALPN stay in the server log. Reported by Inanna Malick.
+- Security: when `[Challenge] http01_block_private_ips` is `True`, TLS-ALPN-01 also rejects non-global DNS and IP targets before connecting. Default remains permissive for enterprise RFC1918 deployments. See [`docs/acme_srv.md`](docs/acme_srv.md). Reported by Inanna Malick.
 - XCA refuses enrollment when the requested template cannot be loaded.
 - MS-ICPR refuses named-pipe login when the CA selects SMB1.
 - mscepces polls a pending request only on the CES origin that returned it.
