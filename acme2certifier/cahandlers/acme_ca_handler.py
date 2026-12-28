@@ -53,6 +53,7 @@ from acme2certifier.acme_srv.helper import (
 )
 from acme2certifier.acme_srv.helpers.eab import eab_profile_value_for_log
 from acme2certifier.acme_srv.helpers.security_gate import (
+    eab_profile_path_resolve,
     eab_profile_path_under_base,
     eab_profile_warn_if_denied,
 )
@@ -1269,6 +1270,7 @@ class CAhandler(object):
             self.logger, key, new_value, self.acme_keypath
         ):
             return False
+        new_value = eab_profile_path_resolve(new_value, self.acme_keypath)
         self.logger.debug(
             "CAhandler._eab_try_set_paired_acme_keyfile(): paired acme_keyfile "
             "for acme_url %s to %s",
@@ -1311,10 +1313,12 @@ class CAhandler(object):
             return error
         if eab_profile_warn_if_denied(self.logger, key):
             return None
-        if key == "acme_keyfile" and not eab_profile_path_under_base(
-            self.logger, key, new_value, self.acme_keypath
-        ):
-            return None
+        if key == "acme_keyfile":
+            if not eab_profile_path_under_base(
+                self.logger, key, new_value, self.acme_keypath
+            ):
+                return None
+            new_value = eab_profile_path_resolve(new_value, self.acme_keypath)
 
         new_value = eab_profile_attr_cast(self, key, new_value)
         self.logger.debug(

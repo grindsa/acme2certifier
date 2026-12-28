@@ -4970,6 +4970,40 @@ class TestACMEHandler(unittest.TestCase):
         self.assertEqual("http://acme2.example", self.cahandler.acme_url)
         self.assertEqual("/keys/acme2.example.json", self.cahandler.acme_keyfile)
 
+    @patch("acme2certifier.cahandlers.acme_ca_handler.client_parameter_validate")
+    def test_239_eab_profile_list_check_acme_keyfile_relative(self, mock_hiv):
+        """a relative acme_keyfile from a list profile is stored below acme_keypath"""
+        mock_hiv.return_value = ("key.json", None)
+        self.cahandler.acme_keyfile = "default.json"
+        self.cahandler.acme_keypath = "/var/www/acme2certifier/volume"
+        self.assertFalse(
+            self.cahandler.eab_profile_list_check(
+                "eab_handler", "csr", "acme_keyfile", ["key.json"]
+            )
+        )
+        self.assertEqual(
+            "/var/www/acme2certifier/volume/key.json", self.cahandler.acme_keyfile
+        )
+
+    def test_240_eab_try_set_paired_acme_keyfile_relative(self):
+        """a relative paired acme_keyfile is stored below acme_keypath"""
+        self.cahandler.acme_url = "https://other.example/dir"
+        self.cahandler.acme_keypath = "/var/www/acme2certifier/volume/acme"
+        self.cahandler._eab_paired_acme_url_list = [
+            "https://acme.example/dir",
+            "https://other.example/dir",
+        ]
+        self.cahandler.acme_keyfile = "default.json"
+        self.assertTrue(
+            self.cahandler._eab_try_set_paired_acme_keyfile(
+                "acme_keyfile", ["acme.json", "other.json"]
+            )
+        )
+        self.assertEqual(
+            "/var/www/acme2certifier/volume/acme/other.json",
+            self.cahandler.acme_keyfile,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

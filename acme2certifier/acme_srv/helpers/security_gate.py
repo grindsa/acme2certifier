@@ -73,6 +73,28 @@ def eab_profile_warn_if_denied(logger: logging.Logger, key: str) -> bool:
     return True
 
 
+def eab_profile_path_resolve(path: str, base: str) -> str:
+    """Return the file an EAB profile *path* denotes for directory *base*.
+
+    An absolute *path* is returned unchanged. A relative *path* keeps the
+    process-cwd reading when that file resolves under *base*, so profiles that
+    already spell a cwd-relative path under ``acme_keypath`` keep working.
+    Otherwise the relative value is joined to *base*. Callers store this path
+    once :func:`eab_profile_path_under_base` has approved it.
+    """
+    if os.path.isabs(path):
+        return path
+    cwd_candidate = os.path.abspath(path)
+    try:
+        real_base = os.path.realpath(base)
+        real_cwd = os.path.realpath(cwd_candidate)
+        if os.path.commonpath([real_base, real_cwd]) == real_base:
+            return cwd_candidate
+    except (OSError, ValueError):
+        pass
+    return os.path.join(base, path)
+
+
 def eab_profile_path_under_base(
     logger: logging.Logger,
     key: str,
@@ -81,7 +103,7 @@ def eab_profile_path_under_base(
 ) -> bool:
     """Return True if *path* resolves under *base*; otherwise log and return False.
 
-    Relative *path* values are resolved against *base* (not the process cwd).
+    Relative *path* values use :func:`eab_profile_path_resolve`.
     Used to constrain EAB ``acme_keyfile`` overrides to configured ``acme_keypath``.
     """
     logger.debug("eab_profile_path_under_base()")
@@ -106,8 +128,7 @@ def eab_profile_path_under_base(
 
     try:
         real_base = os.path.realpath(base)
-        candidate = path if os.path.isabs(path) else os.path.join(base, path)
-        real_path = os.path.realpath(candidate)
+        real_path = os.path.realpath(eab_profile_path_resolve(path, base))
         if os.path.commonpath([real_base, real_path]) != real_base:
             logger.warning(
                 "EAB profile: ignoring %s; path %s is outside base %s",
