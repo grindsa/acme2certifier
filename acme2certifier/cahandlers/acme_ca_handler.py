@@ -1475,8 +1475,10 @@ class CAhandler(object):
         )
         try:
             acmeclient.revoke(cert_obj, 1)
-        except TypeError as err:
-            # acme < 4 expects josepy.ComparableX509; a CA refusal is not TypeError
+        except (TypeError, AttributeError) as err:
+            # acme < 4 expects josepy.ComparableX509 and may raise AttributeError
+            # on cryptography certificates (missing .wrapped). A CA refusal is
+            # neither TypeError nor AttributeError.
             comparable = getattr(josepy, "ComparableX509", None)
             if comparable is None:
                 raise
