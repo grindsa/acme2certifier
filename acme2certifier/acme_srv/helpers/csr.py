@@ -214,6 +214,30 @@ def csr_subject_email_get(logger: logging.Logger, csr: str) -> List[str]:
     return email_list
 
 
+def csr_unbound_subject_get(logger: logging.Logger, csr: str) -> List[str]:
+    """Subject attribute OIDs of a CSR outside ACME identifier binding.
+
+    Binding compares the SANs, the first subject CN and subject e-mail
+    attributes with the order. Every other subject attribute (O, OU, C,
+    DC, serialNumber, userID, title and so on) is not authorized by the
+    order, yet handlers that pass the CSR on unchanged hand it to the CA,
+    which may copy it into the certificate subject.
+    Raises if the CSR or its subject cannot be parsed.
+    """
+    logger.debug("Helper.csr_unbound_subject_get()")
+
+    csr_obj = csr_load(logger, csr)
+    bound_oids = (x509.NameOID.COMMON_NAME, *_SUBJECT_EMAIL_OIDS)
+    unbound_list = [
+        attribute.oid.dotted_string
+        for attribute in csr_obj.subject
+        if attribute.oid not in bound_oids
+    ]
+
+    logger.debug("Helper.csr_unbound_subject_get() ended with: %s", unbound_list)
+    return unbound_list
+
+
 def csr_subject_cn_only(subject: x509.Name) -> x509.Name:
     """Return a Name with at most the first Common Name from CSR subject.
 

@@ -385,6 +385,10 @@ class TestCertificate(unittest.TestCase):
                 return_value=[],
             ),
             patch(
+                "acme2certifier.acme_srv.certificate.csr_unbound_subject_get",
+                return_value=[],
+            ),
+            patch(
                 "acme2certifier.acme_srv.certificate.csr_unbound_content_get",
                 return_value=[],
             ),
@@ -422,6 +426,10 @@ class TestCertificate(unittest.TestCase):
             ),
             patch(
                 "acme2certifier.acme_srv.certificate.csr_subject_email_get",
+                return_value=[],
+            ),
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_unbound_subject_get",
                 return_value=[],
             ),
             patch(
@@ -1702,6 +1710,10 @@ class TestCertificate(unittest.TestCase):
                 return_value=[],
             ),
             patch(
+                "acme2certifier.acme_srv.certificate.csr_unbound_subject_get",
+                return_value=[],
+            ),
+            patch(
                 "acme2certifier.acme_srv.certificate.csr_unbound_content_get",
                 return_value=[],
             ),
@@ -1737,6 +1749,10 @@ class TestCertificate(unittest.TestCase):
             ),
             patch(
                 "acme2certifier.acme_srv.certificate.csr_subject_email_get",
+                return_value=[],
+            ),
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_unbound_subject_get",
                 return_value=[],
             ),
             patch(
@@ -1776,6 +1792,10 @@ class TestCertificate(unittest.TestCase):
             ),
             patch(
                 "acme2certifier.acme_srv.certificate.csr_subject_email_get",
+                return_value=[],
+            ),
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_unbound_subject_get",
                 return_value=[],
             ),
             patch(
@@ -3263,6 +3283,7 @@ class TestCertificate(unittest.TestCase):
                 self.assertFalse(self.cert.config.tnauthlist_support)
                 self.assertFalse(self.cert.config.cn2san_add)
                 self.assertTrue(self.cert.config.csr_binding_strict)
+                self.assertTrue(self.cert.config.csr_subject_strict)
                 self.assertFalse(self.cert.config.cert_san_check_strict)
                 self.assertFalse(self.cert.config.ignore_pre_hook_failure)
                 self.assertTrue(self.cert.config.ignore_post_hook_failure)
@@ -3278,6 +3299,7 @@ class TestCertificate(unittest.TestCase):
         config.set("Certificate", "retry_after", "321")
         config.set("Certificate", "cert_operations_log", "JSON")
         config.set("Certificate", "csr_binding_strict", "False")
+        config.set("Certificate", "csr_subject_strict", "False")
         config.set("Certificate", "cert_san_check_strict", "True")
         config.add_section("Order")
         config.set("Order", "tnauthlist_support", "True")
@@ -3300,6 +3322,7 @@ class TestCertificate(unittest.TestCase):
             self.assertEqual(self.cert.config.retry_after, 321)
             self.assertEqual(self.cert.config.cert_operations_log, "json")
             self.assertFalse(self.cert.config.csr_binding_strict)
+            self.assertFalse(self.cert.config.csr_subject_strict)
             self.assertTrue(self.cert.config.cert_san_check_strict)
             self.assertTrue(self.cert.config.tnauthlist_support)
             self.assertTrue(self.cert.config.cn2san_add)
@@ -3649,6 +3672,10 @@ class TestCertificate(unittest.TestCase):
             ),
             patch(
                 "acme2certifier.acme_srv.certificate.csr_subject_email_get",
+                return_value=[],
+            ),
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_unbound_subject_get",
                 return_value=[],
             ),
             patch(
@@ -4650,6 +4677,10 @@ class TestCertificate(unittest.TestCase):
                     return_value=[],
                 ),
                 patch(
+                    "acme2certifier.acme_srv.certificate.csr_unbound_subject_get",
+                    return_value=[],
+                ),
+                patch(
                     "acme2certifier.acme_srv.certificate.csr_unbound_content_get",
                     return_value=["extension:1.3.6.1.4.1.311.25.2"],
                 ) as mock_unbound,
@@ -5510,6 +5541,106 @@ class TestCertificate(unittest.TestCase):
             )
             mock_update.assert_called_once_with({"name": "order", "status": "invalid"})
             self.cert.hooks.post_hook.assert_not_called()
+
+    def test_330_csr_subject_unbound(self):
+        """Extra subject DN attributes fail the CSR check."""
+        with patch(
+            "acme2certifier.acme_srv.certificate.csr_unbound_subject_get",
+            return_value=["2.5.4.10"],
+        ):
+            with self.assertLogs("test_a2c", level="WARNING") as lcm:
+                self.assertTrue(self.cert._csr_subject_unbound("csr"))
+        self.assertTrue(
+            any(
+                "CSR contains subject attributes not covered by ACME binding:" in line
+                for line in lcm.output
+            )
+        )
+        with patch(
+            "acme2certifier.acme_srv.certificate.csr_unbound_subject_get",
+            return_value=[],
+        ):
+            self.assertFalse(self.cert._csr_subject_unbound("csr"))
+
+    def test_331_csr_subject_unbound_unreadable(self):
+        """Subject attributes that cannot be read fail closed."""
+        with patch(
+            "acme2certifier.acme_srv.certificate.csr_unbound_subject_get",
+            side_effect=Exception("fail"),
+        ):
+            with self.assertLogs("test_a2c", level="WARNING") as lcm:
+                self.assertTrue(self.cert._csr_subject_unbound("csr"))
+        self.assertTrue(
+            any(
+                "Error while reading CSR subject attributes: fail" in line
+                for line in lcm.output
+            )
+        )
+
+    def test_332_csr_subject_unbound_allowed_when_not_strict(self):
+        """csr_subject_strict False skips the extra subject-attribute reject."""
+        self.cert.config.csr_subject_strict = False
+        with patch(
+            "acme2certifier.acme_srv.certificate.csr_unbound_subject_get",
+            return_value=["2.5.4.10"],
+        ) as mock_unbound:
+            self.assertFalse(self.cert._csr_subject_unbound("csr"))
+        mock_unbound.assert_not_called()
+
+    def test_333_csr_subject_unbound_skipped_for_eab_subject_profile(self):
+        """An EAB subject profile skips the extra subject-attribute reject."""
+        with (
+            patch.object(
+                self.cert, "_eab_subject_profile_active", return_value=True
+            ),
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_unbound_subject_get",
+                return_value=["2.5.4.10"],
+            ) as mock_unbound,
+        ):
+            self.assertFalse(self.cert._csr_subject_unbound("csr", "cert1"))
+        mock_unbound.assert_not_called()
+
+    def test_334_eab_subject_profile_active(self):
+        """The EAB subject skip uses this certificate's kid profile."""
+        self.cert.eab_profiling = True
+        handler = MagicMock()
+        handler.__enter__.return_value = handler
+        handler.__exit__.return_value = False
+        handler.eab_profile_get.return_value = {
+            "subject": {"organizationName": "acme corp"}
+        }
+        self.cert.eab_handler_class = MagicMock(return_value=handler)
+        self.assertTrue(self.cert._eab_subject_profile_active("csr", "cert1"))
+        handler.eab_profile_get.assert_called_once_with("csr", revocation=False)
+
+        handler.eab_profile_get.return_value = {"allowed_domainlist": ["example.com"]}
+        self.assertFalse(self.cert._eab_subject_profile_active("csr", "cert1"))
+
+        self.cert.eab_profiling = False
+        self.assertFalse(self.cert._eab_subject_profile_active("csr", "cert1"))
+        self.assertFalse(self.cert._eab_subject_profile_active("csr", None))
+
+    def test_335_eab_subject_profile_lookup_failure_keeps_strict(self):
+        """A failed EAB subject-profile lookup keeps the strict subject reject."""
+        from acme2certifier.acme_srv.helpers.eab_profile import EabProfileLookupError
+
+        self.cert.eab_profiling = True
+        self.cert.eab_handler_class = MagicMock()
+        with patch.object(
+            self.cert,
+            "_eab_cahandler_profile",
+            side_effect=EabProfileLookupError("missing kid"),
+        ):
+            with self.assertLogs("test_a2c", level="WARNING") as lcm:
+                self.assertFalse(self.cert._eab_subject_profile_active("csr", "cert1"))
+        self.assertTrue(
+            any(
+                "EAB subject profile lookup failed; keeping strict subject binding:"
+                in line
+                for line in lcm.output
+            )
+        )
 
 
 if __name__ == "__main__":

@@ -178,6 +178,8 @@ For the generic ACME CA handler, profile `acme_keyfile` (string or list, includi
 
 Starting from v0.36 the eab-profiling feature can be used to check and white-list the certificate subject DN.
 
+By default, finalize rejects subject attributes other than the Common Name and the subject e-mail attributes (`[Certificate] csr_subject_strict`, see [`docs/acme_srv.md`](acme_srv.md)). A kid profile that contains a `subject` whitelist skips that reject for the enrolling account. The EAB subject check then remains in charge of the listed attributes and their values. A failed profile lookup keeps the strict reject. Handlers that do not run EAB profiling cannot use this exception; set `csr_subject_strict: False` if those deployments must accept extra subject attributes.
+
 Attribute names must follow [RFC3039](https://www.rfc-editor.org/rfc/rfc3039.html#section-3.1.2); every RDN can be white-listed as:
 
 - string - attribute in CSR DN must match this value

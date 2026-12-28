@@ -1,5 +1,5 @@
 name: "csr_binding_checks"
-description: "CSR-to-order binding: strict reject extra/missing names; legacy subset enrolls"
+description: "CSR-to-order binding: strict reject extra/missing names and unbound subject attributes; legacy subset enrolls"
 inputs:
   NAME_SPACE:
     description: "Docker network namespace"
@@ -50,6 +50,11 @@ runs:
         else
           sudo sed -i '/^\[Certificate\]/a csr_binding_strict: True' "${ACME_CFG}"
         fi
+        if grep -qE '^[[:space:]]*csr_subject_strict:' "${ACME_CFG}"; then
+          sudo sed -i 's/^[[:space:]]*csr_subject_strict:.*/csr_subject_strict: True/' "${ACME_CFG}"
+        else
+          sudo sed -i '/^\[Certificate\]/a csr_subject_strict: True' "${ACME_CFG}"
+        fi
         if grep -qE '^[[:space:]]*prevalidated_domainlist:' "${ACME_CFG}"; then
           sudo sed -i "s|^[[:space:]]*prevalidated_domainlist:.*|prevalidated_domainlist: [\"${DOMAIN_A}\", \"${DOMAIN_B}\", \"${DOMAIN_EXTRA}\"]|" "${ACME_CFG}"
         elif grep -qE '^\[Authorization\]' "${ACME_CFG}"; then
@@ -61,7 +66,7 @@ runs:
         prevalidated_domainlist: ["${DOMAIN_A}", "${DOMAIN_B}", "${DOMAIN_EXTRA}"]
         EOF
         fi
-        grep -n 'csr_binding_strict\|challenge_validation_disable\|prevalidated_domainlist' "${ACME_CFG}"
+        grep -n 'csr_binding_strict\|csr_subject_strict\|challenge_validation_disable\|prevalidated_domainlist' "${ACME_CFG}"
         python3 -c "import configparser, os; c=configparser.ConfigParser(); assert c.read(os.environ['ACME_CFG'], encoding='utf8')"
       shell: bash
       env:
@@ -216,6 +221,142 @@ runs:
         ACME_SERVER: ${{ inputs.ACME_SERVER }}
         COMPOSE_SERVICE: ${{ inputs.ACME_SERVER }}
         PATTERN: "ACME problem code=400 type=urn:ietf:params:acme:error:badCSR detail=CSR validation failed"
+
+    - name: "Flush logs before extra subject-attribute finalize"
+      uses: ./.github/actions/logs_flush
+      with:
+        DEPLOYMENT_TYPE: ${{ inputs.DEPLOYMENT_TYPE }}
+        CONTAINER_NAME: ${{ inputs.ACME_SERVER }}
+
+    - name: "Prepare extra subject-attribute CSR (strict reject)"
+      if: ${{ inputs.DEPLOYMENT_TYPE == 'container' }}
+      working-directory: acmeshell
+      run: |
+        set -euo pipefail
+        openssl req -new -newkey rsa:2048 -nodes \
+          -keyout /tmp/csr-bind-subject.key \
+          -outform DER -out /tmp/csr-bind-subject.der \
+          -subj "/CN=${DOMAIN_A}/O=Victim" \
+          -addext "subjectAltName=DNS:${DOMAIN_A}"
+        CSR_B64=$(python3 -c "import base64; print(base64.urlsafe_b64encode(open('/tmp/csr-bind-subject.der','rb').read()).decode().rstrip('='))")
+        rm -f acmeshell.csrbind.log
+        cat <<EOT > commands.shell
+        newAccount -contacts=csr-bind-subject@bar.local,
+        newOrder -identifiers=${DOMAIN_A}
+        solve -order=0 -identifier=${DOMAIN_A} -challengeType=http-01
+        poll -order=0
+        post -body='{"csr":"${CSR_B64}"}' {{ (order 0).Finalize }}
+        EOT
+      shell: bash
+      env:
+        DOMAIN_A: ${{ inputs.DOMAIN_A }}
+
+    - name: "Run acmeshell finalize with extra subject attribute"
+      if: ${{ inputs.DEPLOYMENT_TYPE == 'container' }}
+      working-directory: acmeshell
+      continue-on-error: true
+      run: |
+        docker exec alma bash -c '/acmeshell/acmeshell -directory http://acme-srv -postAsGet=true -printResponses -printRequests -autoregister=false --account="" -in /acmeshell/commands.shell &> /acmeshell/acmeshell.csrbind.log'
+        cat acmeshell.csrbind.log || true
+      shell: bash
+
+    - name: "Check acmeshell log for badCSR (extra subject attribute)"
+      if: ${{ inputs.DEPLOYMENT_TYPE == 'container' }}
+      working-directory: acmeshell
+      run: |
+        grep "urn:ietf:params:acme:error:badCSR" acmeshell.csrbind.log
+      shell: bash
+
+    - name: "Check a2c logs for unbound subject attributes WARNING"
+      if: ${{ inputs.DEPLOYMENT_TYPE == 'container' }}
+      uses: ./.github/actions/logs_assert
+      with:
+        DEPLOYMENT_TYPE: ${{ inputs.DEPLOYMENT_TYPE }}
+        ACME_SERVER: ${{ inputs.ACME_SERVER }}
+        COMPOSE_SERVICE: ${{ inputs.ACME_SERVER }}
+        PATTERN: "CSR contains subject attributes not covered by ACME binding"
+        FLUSH: "false"
+
+    - name: "Check a2c logs for ACME problem (extra subject attribute badCSR)"
+      if: ${{ inputs.DEPLOYMENT_TYPE == 'container' }}
+      uses: ./.github/actions/logs_assert
+      with:
+        DEPLOYMENT_TYPE: ${{ inputs.DEPLOYMENT_TYPE }}
+        ACME_SERVER: ${{ inputs.ACME_SERVER }}
+        COMPOSE_SERVICE: ${{ inputs.ACME_SERVER }}
+        PATTERN: "ACME problem code=400 type=urn:ietf:params:acme:error:badCSR detail=CSR validation failed"
+
+    - name: "Set csr_subject_strict False"
+      if: ${{ inputs.DEPLOYMENT_TYPE == 'container' }}
+      run: |
+        set -euo pipefail
+        sudo sed -i 's/csr_subject_strict: True/csr_subject_strict: False/' "${ACME_CFG}"
+        grep -n 'csr_subject_strict' "${ACME_CFG}"
+        cd examples/Docker/
+        docker compose restart
+      shell: bash
+      env:
+        ACME_CFG: ${{ inputs.ACME_CFG }}
+
+    - name: "Wait for ACME directory after csr_subject_strict False"
+      if: ${{ inputs.DEPLOYMENT_TYPE == 'container' }}
+      uses: ./.github/actions/wait_for_directory
+      with:
+        NAME_SPACE: ${{ inputs.NAME_SPACE }}
+        ACME_SERVER: ${{ inputs.ACME_SERVER }}
+        CHECK_HTTPS: "false"
+        HTTP_PORT: ${{ inputs.HTTP_PORT }}
+
+    - name: "Flush logs before extra subject-attribute finalize (allow)"
+      uses: ./.github/actions/logs_flush
+      with:
+        DEPLOYMENT_TYPE: ${{ inputs.DEPLOYMENT_TYPE }}
+        CONTAINER_NAME: ${{ inputs.ACME_SERVER }}
+
+    - name: "Prepare extra subject-attribute CSR (allow)"
+      if: ${{ inputs.DEPLOYMENT_TYPE == 'container' }}
+      working-directory: acmeshell
+      run: |
+        set -euo pipefail
+        openssl req -new -newkey rsa:2048 -nodes \
+          -keyout /tmp/csr-bind-subject-allow.key \
+          -outform DER -out /tmp/csr-bind-subject-allow.der \
+          -subj "/CN=${DOMAIN_A}/O=Victim" \
+          -addext "subjectAltName=DNS:${DOMAIN_A}"
+        CSR_B64=$(python3 -c "import base64; print(base64.urlsafe_b64encode(open('/tmp/csr-bind-subject-allow.der','rb').read()).decode().rstrip('='))")
+        rm -f acmeshell.csrbind.log
+        cat <<EOT > commands.shell
+        newAccount -contacts=csr-bind-subject-allow@bar.local,
+        newOrder -identifiers=${DOMAIN_A}
+        solve -order=0 -identifier=${DOMAIN_A} -challengeType=http-01
+        poll -order=0
+        post -body='{"csr":"${CSR_B64}"}' {{ (order 0).Finalize }}
+        poll -order=0 -status=valid
+        EOT
+      shell: bash
+      env:
+        DOMAIN_A: ${{ inputs.DOMAIN_A }}
+
+    - name: "Run acmeshell finalize extra subject attribute (allow)"
+      if: ${{ inputs.DEPLOYMENT_TYPE == 'container' }}
+      working-directory: acmeshell
+      run: |
+        docker exec alma bash -c '/acmeshell/acmeshell -directory http://acme-srv -postAsGet=true -printResponses -printRequests -autoregister=false --account="" -in /acmeshell/commands.shell &> /acmeshell/acmeshell.csrbind.log'
+        cat acmeshell.csrbind.log
+      shell: bash
+
+    - name: "Check acmeshell log for valid order (extra subject attribute allowed)"
+      if: ${{ inputs.DEPLOYMENT_TYPE == 'container' }}
+      working-directory: acmeshell
+      run: |
+        set -euo pipefail
+        if grep -F "urn:ietf:params:acme:error:badCSR" acmeshell.csrbind.log; then
+          echo "ERROR: csr_subject_strict=False rejected extra subject attribute" >&2
+          exit 1
+        fi
+        grep -E '/acme/cert/' acmeshell.csrbind.log
+        grep '"status": "valid"' acmeshell.csrbind.log
+      shell: bash
 
     - name: "Set csr_binding_strict False"
       if: ${{ inputs.DEPLOYMENT_TYPE == 'container' }}

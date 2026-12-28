@@ -30,6 +30,7 @@ from acme2certifier.acme_srv.helper import (
     csr_ca_extensions_get,
     csr_extra_cn_get,
     csr_subject_email_get,
+    csr_unbound_subject_get,
     csr_unbound_content_get,
     csr_unbound_san_types,
     san_list_to_bound_names,
@@ -291,6 +292,7 @@ class CertificateConfiguration:
     cert_reusage_timeframe: int = 0
     cn2san_add: bool = False
     csr_binding_strict: bool = True
+    csr_subject_strict: bool = True
     cert_san_check_strict: bool = False
     email_identifier_rewrite: bool = False
     dryrun: bool = False
@@ -783,6 +785,9 @@ class Certificate(object):
         self.config.csr_binding_strict = config_dic.getboolean(
             "Certificate", "csr_binding_strict", fallback=True
         )
+        self.config.csr_subject_strict = config_dic.getboolean(
+            "Certificate", "csr_subject_strict", fallback=True
+        )
         self.config.cert_san_check_strict = config_dic.getboolean(
             "Certificate", "cert_san_check_strict", fallback=False
         )
@@ -1065,6 +1070,87 @@ class Certificate(object):
         self.logger.debug("Certificate._csr_subject_cn_unbound() ended with %s", result)
         return result
 
+    def _eab_subject_profile_active(
+        self, csr: str, certificate_name: Optional[str]
+    ) -> bool:
+        """True when this certificate's EAB kid profile whitelists subject DN attributes.
+
+        Finalize runs before the CA handler's EAB subject check. A profile that
+        lists DN attributes is the operator's authorization for those attributes,
+        so the strict subject reject is skipped and that later check stays in
+        charge. The kid is taken from this certificate row, not from the CSR.
+        A failed lookup keeps the strict reject.
+        """
+        self.logger.debug(
+            "Certificate._eab_subject_profile_active(%s)", certificate_name
+        )
+        result = False
+        if (
+            self.eab_profiling
+            and self.eab_handler_class is not None
+            and certificate_name
+        ):
+            token = enrollment_certificate_set(certificate_name, self.logger)
+            try:
+                profile = self._eab_cahandler_profile(csr)
+                subject = profile.get("subject") if isinstance(profile, dict) else None
+                result = isinstance(subject, dict) and bool(subject)
+            except EabProfileLookupError as err_:
+                self.logger.warning(
+                    "EAB subject profile lookup failed; keeping strict subject binding: %s",
+                    err_,
+                )
+                result = False
+            except Exception as err_:
+                self.logger.warning(
+                    "EAB subject profile lookup failed; keeping strict subject binding: %s",
+                    err_,
+                )
+                result = False
+            finally:
+                enrollment_certificate_reset(token, self.logger)
+
+        self.logger.debug(
+            "Certificate._eab_subject_profile_active() ended with %s", result
+        )
+        return result
+
+    def _csr_subject_unbound(
+        self, csr: str, certificate_name: Optional[str] = None
+    ) -> bool:
+        """True when the CSR subject holds attributes the order never authorized.
+
+        Binding compares SANs, the first subject CN and subject e-mail
+        attributes with the order. Other subject attributes would reach a
+        CA handler that forwards the CSR unchanged unchecked. The check is
+        skipped when csr_subject_strict is False, or when this certificate's
+        EAB kid profile has a subject whitelist. A subject that cannot be
+        parsed is rejected as well (fail closed).
+        """
+        self.logger.debug("Certificate._csr_subject_unbound()")
+        if not self.config.csr_subject_strict:
+            self.logger.debug("Certificate._csr_subject_unbound() ended with False")
+            return False
+        if self._eab_subject_profile_active(csr, certificate_name):
+            self.logger.debug("Certificate._csr_subject_unbound() ended with False")
+            return False
+        try:
+            unbound_list = csr_unbound_subject_get(self.logger, csr)
+        except Exception as err_:
+            self.logger.warning(
+                "Error while reading CSR subject attributes: %s", err_
+            )
+            return True
+
+        result = bool(unbound_list)
+        if result:
+            self.logger.warning(
+                "CSR contains subject attributes not covered by ACME binding: %s",
+                unbound_list,
+            )
+        self.logger.debug("Certificate._csr_subject_unbound() ended with %s", result)
+        return result
+
     def _csr_extensions_unreadable(self, csr: str) -> bool:
         """True when the extension list of the CSR cannot be parsed.
 
@@ -1176,6 +1262,7 @@ class Certificate(object):
         csr: str,
         identifiers: List[Dict[str, str]],
         tnauthlist_identifier_in: bool,
+        certificate_name: Optional[str] = None,
     ) -> bool:
         """True when the CSR carries names or content the order does not authorize."""
         self.logger.debug("Certificate._csr_binding_rejected()")
@@ -1190,6 +1277,8 @@ class Certificate(object):
             )
             result = True
         elif self._csr_subject_cn_unbound(csr):
+            result = True
+        elif self._csr_subject_unbound(csr, certificate_name):
             result = True
         elif self._csr_extensions_unreadable(csr):
             result = True
@@ -1270,7 +1359,10 @@ class Certificate(object):
         return identifier_status
 
     def _load_and_validate_identifiers(
-        self, identifier_dic: Dict[str, str], csr: str
+        self,
+        identifier_dic: Dict[str, str],
+        csr: str,
+        certificate_name: Optional[str] = None,
     ) -> List[str]:
         self.logger.debug("Certificate._load_and_validate_identifiers()")
         # load identifiers
@@ -1282,7 +1374,9 @@ class Certificate(object):
         # do we need to check for tnauth
         tnauthlist_identifer_in = self._check_for_tnauth_identifiers(identifiers)
 
-        if self._csr_binding_rejected(csr, identifiers, tnauthlist_identifer_in):
+        if self._csr_binding_rejected(
+            csr, identifiers, tnauthlist_identifer_in, certificate_name
+        ):
             identifier_status = [False]
         elif self.config.tnauthlist_support and tnauthlist_identifer_in:
             identifier_status = self._validate_tnauthlist_identifiers_from_csr(
@@ -1327,7 +1421,7 @@ class Certificate(object):
 
             if identifier_dic and "identifiers" in identifier_dic:
                 identifier_status = self._load_and_validate_identifiers(
-                    identifier_dic, csr
+                    identifier_dic, csr, certificate_name
                 )
 
             # additional profile checks can be implemented here based on identifier_dic["profile"]

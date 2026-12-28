@@ -29,6 +29,7 @@ from acme2certifier.acme_srv.helpers.csr import (
     csr_subject_get,
     csr_unbound_content_get,
     csr_unbound_san_types,
+    csr_unbound_subject_get,
     san_general_names_acme_bound,
 )
 
@@ -1145,3 +1146,66 @@ class TestCsr:
         for csr in ("not-a-csr", "", None):
             with pytest.raises(Exception):
                 csr_ca_extensions_get(logger, csr)
+
+    def test_064_csr_unbound_subject_get_reports_extra_attributes(
+        self, logger: logging.Logger
+    ) -> None:
+        """csr_unbound_subject_get lists subject OIDs outside CN and e-mail."""
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from cryptography.x509.oid import NameOID
+
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        csr_obj = (
+            x509.CertificateSigningRequestBuilder()
+            .subject_name(
+                x509.Name(
+                    [
+                        x509.NameAttribute(NameOID.COMMON_NAME, "ok.example"),
+                        x509.NameAttribute(NameOID.ORGANIZATION_NAME, "Victim Org"),
+                        x509.NameAttribute(NameOID.EMAIL_ADDRESS, "user@example.com"),
+                    ]
+                )
+            )
+            .sign(key, hashes.SHA256())
+        )
+        csr = base64.b64encode(
+            csr_obj.public_bytes(serialization.Encoding.DER)
+        ).decode()
+        assert ["2.5.4.10"] == csr_unbound_subject_get(logger, csr)
+
+    def test_065_csr_unbound_subject_get_empty_for_cn_and_email(
+        self, logger: logging.Logger
+    ) -> None:
+        """csr_unbound_subject_get is empty when the subject has only CN and e-mail."""
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from cryptography.x509.oid import NameOID
+
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        csr_obj = (
+            x509.CertificateSigningRequestBuilder()
+            .subject_name(
+                x509.Name(
+                    [
+                        x509.NameAttribute(NameOID.COMMON_NAME, "ok.example"),
+                        x509.NameAttribute(NameOID.EMAIL_ADDRESS, "user@example.com"),
+                    ]
+                )
+            )
+            .sign(key, hashes.SHA256())
+        )
+        csr = base64.b64encode(
+            csr_obj.public_bytes(serialization.Encoding.DER)
+        ).decode()
+        assert [] == csr_unbound_subject_get(logger, csr)
+
+    def test_066_csr_unbound_subject_get_raises_on_unparseable_input(
+        self, logger: logging.Logger
+    ) -> None:
+        """csr_unbound_subject_get lets parse errors through so callers fail closed."""
+        for csr in ("not-a-csr", "", None):
+            with pytest.raises(Exception):
+                csr_unbound_subject_get(logger, csr)

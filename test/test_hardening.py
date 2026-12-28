@@ -56,6 +56,7 @@ def _build_csr_b64(
     attributes: Optional[Iterable[tuple[str, bytes]]] = None,
     subject_emails: Optional[Iterable[str]] = None,
     subject_email_oid: x509.ObjectIdentifier = NameOID.EMAIL_ADDRESS,
+    extra_subject: Optional[Iterable[tuple[x509.ObjectIdentifier, str]]] = None,
 ) -> str:
     """Build a base64 DER CSR for binding regression tests."""
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -66,6 +67,8 @@ def _build_csr_b64(
         subject_attrs.append(x509.NameAttribute(NameOID.COMMON_NAME, extra_cn))
     for subject_email in subject_emails or ():
         subject_attrs.append(x509.NameAttribute(subject_email_oid, subject_email))
+    for oid, value in extra_subject or ():
+        subject_attrs.append(x509.NameAttribute(oid, value))
     builder = x509.CertificateSigningRequestBuilder().subject_name(
         x509.Name(subject_attrs)
     )
@@ -1974,6 +1977,185 @@ class TestCsrBinding:
             }
             assert certificate._validate_csr_against_order("cert1", csr_plain) is True
             assert certificate._validate_csr_against_order("cert1", csr_ca) is False
+
+    def test_073_extra_subject_attribute_rejected(self, certificate) -> None:
+        """A subject O the order never authorized fails finalize."""
+        csr = _build_csr_b64(
+            cn="ok.example",
+            dns_sans=["ok.example"],
+            extra_subject=[(NameOID.ORGANIZATION_NAME, "Victim Org")],
+        )
+        identifiers = _identifiers_json(("dns", "ok.example"))
+        with patch.object(
+            certificate,
+            "_get_certificate_info",
+            return_value={"order": "order1"},
+        ):
+            certificate.repository.order_lookup.return_value = {
+                "identifiers": identifiers,
+            }
+            assert certificate._validate_csr_against_order("cert1", csr) is False
+            with (
+                patch.object(
+                    certificate, "_validate_input_parameters", return_value={}
+                ),
+                patch.object(
+                    certificate,
+                    "_handle_enrollment_thread_execution",
+                    return_value=(None, ""),
+                ) as mock_enroll,
+            ):
+                error, detail = certificate.process_certificate_enrollment_request(
+                    "cert1", csr, "order1"
+                )
+        assert error == "urn:ietf:params:acme:error:badCSR"
+        assert detail == "CSR validation failed"
+        mock_enroll.assert_not_called()
+
+    def test_074_extra_subject_attribute_allowed_when_not_strict(
+        self, certificate
+    ) -> None:
+        """csr_subject_strict False lets extra subject attributes through."""
+        certificate.config.csr_subject_strict = False
+        csr = _build_csr_b64(
+            cn="ok.example",
+            dns_sans=["ok.example"],
+            extra_subject=[(NameOID.ORGANIZATION_NAME, "Victim Org")],
+        )
+        identifiers = _identifiers_json(("dns", "ok.example"))
+        with patch.object(
+            certificate,
+            "_get_certificate_info",
+            return_value={"order": "order1"},
+        ):
+            certificate.repository.order_lookup.return_value = {
+                "identifiers": identifiers,
+            }
+            assert certificate._validate_csr_against_order("cert1", csr) is True
+
+    @pytest.mark.parametrize("subject_strict", [True, False])
+    def test_075_extra_cn_still_rejected_when_subject_not_strict(
+        self, certificate, subject_strict
+    ) -> None:
+        """The extra-CN reject does not depend on csr_subject_strict."""
+        certificate.config.csr_subject_strict = subject_strict
+        csr = _build_csr_b64(
+            cn="ok.example",
+            dns_sans=["ok.example"],
+            extra_cns=["evil.example"],
+        )
+        identifiers = _identifiers_json(("dns", "ok.example"))
+        with patch.object(
+            certificate,
+            "_get_certificate_info",
+            return_value={"order": "order1"},
+        ):
+            certificate.repository.order_lookup.return_value = {
+                "identifiers": identifiers,
+            }
+            assert certificate._validate_csr_against_order("cert1", csr) is False
+
+    @pytest.mark.parametrize("subject_strict", [True, False])
+    def test_076_subject_email_still_rejected_when_subject_not_strict(
+        self, certificate, subject_strict
+    ) -> None:
+        """The subject e-mail reject does not depend on csr_subject_strict."""
+        certificate.config.csr_subject_strict = subject_strict
+        csr = _build_csr_b64(
+            cn="ok.example",
+            dns_sans=["ok.example"],
+            subject_emails=["ceo@victim.example"],
+        )
+        identifiers = _identifiers_json(("dns", "ok.example"))
+        with patch.object(
+            certificate,
+            "_get_certificate_info",
+            return_value={"order": "order1"},
+        ):
+            certificate.repository.order_lookup.return_value = {
+                "identifiers": identifiers,
+            }
+            assert certificate._validate_csr_against_order("cert1", csr) is False
+
+    def test_077_eab_subject_profile_allows_extra_attribute(
+        self, certificate
+    ) -> None:
+        """An EAB subject whitelist skips the strict subject-attribute reject."""
+        certificate.eab_profiling = True
+        handler = MagicMock()
+        handler.__enter__.return_value = handler
+        handler.__exit__.return_value = False
+        handler.eab_profile_get.return_value = {
+            "subject": {"organizationName": "Victim Org"}
+        }
+        certificate.eab_handler_class = MagicMock(return_value=handler)
+        csr = _build_csr_b64(
+            cn="ok.example",
+            dns_sans=["ok.example"],
+            extra_subject=[(NameOID.ORGANIZATION_NAME, "Victim Org")],
+        )
+        identifiers = _identifiers_json(("dns", "ok.example"))
+        with patch.object(
+            certificate,
+            "_get_certificate_info",
+            return_value={"order": "order1"},
+        ):
+            certificate.repository.order_lookup.return_value = {
+                "identifiers": identifiers,
+            }
+            assert certificate._validate_csr_against_order("cert1", csr) is True
+
+    def test_078_eab_subject_profile_lookup_failure_rejects_extra_attribute(
+        self, certificate
+    ) -> None:
+        """A failed EAB subject-profile lookup keeps the strict reject."""
+        from acme2certifier.acme_srv.helpers.eab_profile import EabProfileLookupError
+
+        certificate.eab_profiling = True
+        certificate.eab_handler_class = MagicMock()
+        csr = _build_csr_b64(
+            cn="ok.example",
+            dns_sans=["ok.example"],
+            extra_subject=[(NameOID.ORGANIZATION_NAME, "Victim Org")],
+        )
+        identifiers = _identifiers_json(("dns", "ok.example"))
+        with (
+            patch.object(
+                certificate,
+                "_get_certificate_info",
+                return_value={"order": "order1"},
+            ),
+            patch.object(
+                certificate,
+                "_eab_cahandler_profile",
+                side_effect=EabProfileLookupError("missing kid"),
+            ),
+        ):
+            certificate.repository.order_lookup.return_value = {
+                "identifiers": identifiers,
+            }
+            assert certificate._validate_csr_against_order("cert1", csr) is False
+
+    def test_079_legacy_non_strict_still_rejects_extra_subject_attribute(
+        self, certificate
+    ) -> None:
+        """The extra subject-attribute reject is independent of csr_binding_strict."""
+        certificate.config.csr_binding_strict = False
+        csr = _build_csr_b64(
+            cn="ok.example",
+            dns_sans=["ok.example"],
+            extra_subject=[(NameOID.ORGANIZATION_NAME, "Victim Org")],
+        )
+        identifiers = _identifiers_json(("dns", "ok.example"))
+        with patch.object(
+            certificate,
+            "_get_certificate_info",
+            return_value={"order": "order1"},
+        ):
+            certificate.repository.order_lookup.return_value = {
+                "identifiers": identifiers,
+            }
+            assert certificate._validate_csr_against_order("cert1", csr) is False
 
 
 class TestClientHeaderParameterGate:
