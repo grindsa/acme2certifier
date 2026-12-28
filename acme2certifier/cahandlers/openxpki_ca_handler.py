@@ -335,6 +335,11 @@ class CAhandler(object):
                 # sleep
                 time.sleep(10)
 
+        if error:
+            # a failed enrollment is final: an identifier next to the error would
+            # tell the core the request is still open and leave the order processing
+            poll_indentifier = None
+
         self.logger.debug(
             "CAhandler._enroll() ended: Poll_identifier: %s", poll_indentifier
         )

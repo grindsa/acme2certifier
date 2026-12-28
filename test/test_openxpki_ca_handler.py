@@ -678,7 +678,7 @@ class TestACMEHandler(unittest.TestCase):
         self.cahandler.endpoint_name = "endpoint_name"
         mock_create.return_value = ("error", "cert_bundle", "cert_raw")
         self.assertEqual(
-            ("error", "cert_bundle", "cert_raw", "cert_identifier"),
+            ("error", "cert_bundle", "cert_raw", None),
             self.cahandler._enroll({"foo": "bar"}),
         )
         self.assertTrue(mock_create.called)
@@ -747,7 +747,7 @@ class TestACMEHandler(unittest.TestCase):
         mock_create.return_value = ("error", "cert_bundle", "cert_raw")
         with self.assertLogs("test_a2c", level="INFO") as lcm:
             self.assertEqual(
-                ("error", "cert_bundle", "cert_raw", "cert_identifier"),
+                ("error", "cert_bundle", "cert_raw", None),
                 self.cahandler._enroll({"foo": "bar"}),
             )
         self.assertIn(
@@ -774,7 +774,7 @@ class TestACMEHandler(unittest.TestCase):
         self.cahandler.enrollment_config_log = True
         mock_create.return_value = ("error", "cert_bundle", "cert_raw")
         self.assertEqual(
-            ("error", "cert_bundle", "cert_raw", "cert_identifier"),
+            ("error", "cert_bundle", "cert_raw", None),
             self.cahandler._enroll({"foo": "bar"}),
         )
         self.assertTrue(mock_create.called)
@@ -979,6 +979,88 @@ class TestACMEHandler(unittest.TestCase):
         self.cahandler.client_key = "server-key"
         self.assertEqual(("stop", None, None, None), self.cahandler.enroll("csr"))
         self.assertEqual(("kid-cert", "kid-key"), self.cahandler.session.cert)
+
+    @patch(
+        "acme2certifier.cahandlers.openxpki_ca_handler.CAhandler._cert_bundle_create"
+    )
+    @patch("acme2certifier.cahandlers.openxpki_ca_handler.CAhandler._rpc_post")
+    def test_066__enroll(self, mock_post, mock_create):
+        """test _enroll() - bundle creation error drops the poll_identifier"""
+        mock_post.return_value = {
+            "result": {
+                "id": "id",
+                "state": "SUCCESS",
+                "data": {"cert_identifier": "cert_identifier"},
+            }
+        }
+        self.cahandler.endpoint_name = "endpoint_name"
+        mock_create.return_value = ("Malformed response", None, None)
+        self.assertEqual(
+            ("Malformed response", None, None, None),
+            self.cahandler._enroll({"foo": "bar"}),
+        )
+        self.assertTrue(mock_create.called)
+
+    @patch("time.sleep")
+    @patch(
+        "acme2certifier.cahandlers.openxpki_ca_handler.CAhandler._cert_bundle_create"
+    )
+    @patch("acme2certifier.cahandlers.openxpki_ca_handler.CAhandler._rpc_post")
+    def test_067__enroll(self, mock_post, mock_create, mock_sleep):
+        """test _enroll() - pending request refused later drops the poll_identifier"""
+        mock_post.side_effect = [
+            {
+                "result": {
+                    "id": "id",
+                    "state": "PENDING",
+                    "data": {"transaction_id": "transaction_id"},
+                }
+            },
+            {"result": {"id": "id", "state": "FAILURE", "data": {}}},
+        ]
+        self.cahandler.endpoint_name = "endpoint_name"
+        self.cahandler.polling_timeout = 60
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            self.assertEqual(
+                ("Malformed response", None, None, None),
+                self.cahandler._enroll({"foo": "bar"}),
+            )
+        self.assertIn(
+            "INFO:test_a2c:Request pending. Transaction_id: transaction_id Workflow_id: id",
+            lcm.output,
+        )
+        self.assertIn(
+            "ERROR:test_a2c:Malformed response from CA during enrollment: {'result': {'id': 'id', 'state': 'FAILURE', 'data': {}}}",
+            lcm.output,
+        )
+        self.assertTrue(mock_sleep.called)
+        self.assertFalse(mock_create.called)
+
+    @patch("time.sleep")
+    @patch(
+        "acme2certifier.cahandlers.openxpki_ca_handler.CAhandler._cert_bundle_create"
+    )
+    @patch("acme2certifier.cahandlers.openxpki_ca_handler.CAhandler._rpc_post")
+    def test_068__enroll(self, mock_post, mock_create, mock_sleep):
+        """test _enroll() - unreadable poll answer drops the poll_identifier"""
+        mock_post.side_effect = [
+            {
+                "result": {
+                    "id": "id",
+                    "state": "PENDING",
+                    "data": {"transaction_id": "transaction_id"},
+                }
+            },
+            {},
+        ]
+        self.cahandler.endpoint_name = "endpoint_name"
+        self.cahandler.polling_timeout = 60
+        self.assertEqual(
+            ("Malformed response", None, None, None),
+            self.cahandler._enroll({"foo": "bar"}),
+        )
+        self.assertTrue(mock_sleep.called)
+        self.assertFalse(mock_create.called)
 
 
 if __name__ == "__main__":
