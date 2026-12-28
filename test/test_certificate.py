@@ -5442,6 +5442,118 @@ class TestCertificate(unittest.TestCase):
             mock_update.assert_called_once_with({"name": "order", "status": "invalid"})
             self.cert.hooks.post_hook.assert_not_called()
 
+    def test_336_check_certificate_reusability_revoked(self):
+        """No reuse of a certificate flagged as revoked."""
+        cert_data = {
+            "expire_uts": 9999999999,
+            "issue_uts": 1,
+            "cert": "cert_value",
+            "cert_raw": "raw_value",
+            "created_at": 1,
+            "id": 44,
+            "order__account__name": "acct1",
+            "error": "revoked",
+        }
+        self.cert.repository.search_certificates.return_value = [cert_data]
+        self.cert.config.cert_reusage_timeframe = 2
+        with patch("acme2certifier.acme_srv.certificate.uts_now", return_value=2):
+            _, cert, cert_raw, message = self.cert._check_certificate_reusability(
+                "csr", "acct1"
+            )
+        self.assertIsNone(cert)
+        self.assertIsNone(cert_raw)
+        self.assertIsNone(message)
+
+    def test_337_check_certificate_reusability_skips_revoked(self):
+        """The search continues behind a revoked certificate."""
+        revoked = {
+            "expire_uts": 9999999999,
+            "issue_uts": 2,
+            "cert": "revoked_cert",
+            "cert_raw": "revoked_raw",
+            "created_at": 1,
+            "id": 45,
+            "order__account__name": "acct1",
+            "error": "revoked",
+        }
+        reusable = {
+            "expire_uts": 9999999999,
+            "issue_uts": 1,
+            "cert": "cert_value",
+            "cert_raw": "raw_value",
+            "created_at": 1,
+            "id": 46,
+            "order__account__name": "acct1",
+            "error": "poll failed",
+        }
+        self.cert.repository.search_certificates.return_value = [revoked, reusable]
+        self.cert.config.cert_reusage_timeframe = 2
+        with patch("acme2certifier.acme_srv.certificate.uts_now", return_value=2):
+            _, cert, cert_raw, message = self.cert._check_certificate_reusability(
+                "csr", "acct1"
+            )
+        self.assertEqual(cert, "cert_value")
+        self.assertEqual(cert_raw, "raw_value")
+        self.assertIn("reused certificate from id: 46", message)
+
+    def test_338_store_certificate_revocation(self):
+        """_store_certificate_revocation marks all rows with the certificate"""
+        self.cert.repository.search_certificates.return_value = [
+            {"name": "cert1"},
+            {"name": "cert2"},
+        ]
+        with patch(
+            "acme2certifier.acme_srv.certificate.b64_url_recode",
+            return_value="cert_raw",
+        ):
+            self.cert._store_certificate_revocation("certificate")
+        self.cert.repository.search_certificates.assert_called_with(
+            "cert_raw", "cert_raw", ("name",)
+        )
+        self.cert.repository.certificate_add.assert_any_call(
+            {"name": "cert1", "error": "revoked"}
+        )
+        self.cert.repository.certificate_add.assert_any_call(
+            {"name": "cert2", "error": "revoked"}
+        )
+        self.assertEqual(self.cert.repository.certificate_add.call_count, 2)
+
+    def test_339_store_certificate_revocation_not_found(self):
+        """_store_certificate_revocation writes nothing if the search returns None"""
+        self.cert.repository.search_certificates.return_value = None
+        self.cert._store_certificate_revocation("certificate")
+        self.cert.repository.certificate_add.assert_not_called()
+
+    def test_340_store_certificate_revocation_db_error(self):
+        """_store_certificate_revocation logs a database error and does not raise"""
+        self.cert.repository.search_certificates.side_effect = Exception("db error")
+        with self.assertLogs(self.cert.logger, level="CRITICAL") as log:
+            self.cert._store_certificate_revocation("certificate")
+        self.assertIn("failed to store certificate revocation: db error", log.output[0])
+        self.cert.repository.certificate_add.assert_not_called()
+
+    def test_341_process_certificate_revocation_stores_revocation(self):
+        """Only a revocation confirmed by the CA handler is stored."""
+        payload = {"certificate": "cert"}
+        with (
+            patch.object(
+                self.cert,
+                "_validate_revocation_request",
+                return_value=(200, "unspecified"),
+            ),
+            patch.object(self.cert, "cahandler") as mock_cahandler,
+            patch.object(self.cert, "_store_certificate_revocation") as mock_store,
+        ):
+            mock_ca = MagicMock()
+            mock_cahandler.return_value.__enter__.return_value = mock_ca
+            mock_ca.revoke.return_value = (400, "alreadyRevoked", "gone")
+            self.cert._process_certificate_revocation("account", payload)
+            mock_store.assert_not_called()
+            mock_ca.revoke.return_value = (200, None, None)
+            result = self.cert._process_certificate_revocation("account", payload)
+            self.assertEqual(result, (200, None, None))
+            mock_store.assert_called_once_with("cert")
+
 
 if __name__ == "__main__":
     unittest.main()

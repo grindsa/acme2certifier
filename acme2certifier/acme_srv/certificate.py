@@ -330,6 +330,9 @@ class Certificate(object):
     # Error message constants
     INVALID_INPUT_PARAMS_MSG = "Invalid input parameters: %s"
 
+    # Value written to the error column of a certificate once it got revoked
+    CERT_REVOKED_MARKER = "revoked"
+
     def __init__(
         self, debug: bool = False, srv_name: str = None, logger=None, config_dic=None
     ):
@@ -636,6 +639,7 @@ class Certificate(object):
                     "created_at",
                     "id",
                     "order__account__name",
+                    "error",
                 ),
             )
         except Exception as err_:
@@ -677,9 +681,11 @@ class Certificate(object):
                 )
                 # check if there certificates within reusage timeframe
                 # Require same owning account; skip reuse when account is unknown.
+                # Never deliver a certificate which is flagged as revoked.
                 if (
                     certificate["cert_raw"]
                     and certificate["cert"]
+                    and certificate.get("error") != self.CERT_REVOKED_MARKER
                     and account_name
                     and certificate.get("order__account__name") == account_name
                     and uts - self.config.cert_reusage_timeframe <= uts_create
@@ -2324,6 +2330,24 @@ class Certificate(object):
         self.logger.debug("Certificate._store_certificate_error(%s) ended", cert_id)
         return cert_id
 
+    def _store_certificate_revocation(self, certificate: str) -> None:
+        """Mark a revoked certificate in database so that it is not reused"""
+        self.logger.debug("Certificate._store_certificate_revocation()")
+        try:
+            # each reuse leaves a copy in the row of its order - mark every copy
+            cert_list = self.repository.search_certificates(
+                "cert_raw", b64_url_recode(self.logger, certificate), ("name",)
+            )
+            for cert in cert_list or []:
+                self.repository.certificate_add(
+                    {"name": cert["name"], "error": self.CERT_REVOKED_MARKER}
+                )
+        except Exception as err_:
+            self.logger.critical(
+                f"{DB_ERROR_MSG}: failed to store certificate revocation: %s", err_
+            )
+        self.logger.debug("Certificate._store_certificate_revocation() ended")
+
     def _check_for_tnauth_identifiers(
         self, identifier_dic: List[Dict[str, str]]
     ) -> int:
@@ -2882,7 +2906,10 @@ class Certificate(object):
                     },
                 )
 
-            if code != 200:
+            if code == 200:
+                # remember the revocation so the certificate is not reused later
+                self._store_certificate_revocation(payload["certificate"])
+            else:
                 self.logger.error(
                     "Certificate revoke failed: CA returned code=%s type=%s detail=%s account=%s",
                     code,
