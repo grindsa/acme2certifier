@@ -633,6 +633,11 @@ class CAhandler:
         text = str(err)
         return "RequestInProgress" in text
 
+    def _error_is_final(self, err: Exception) -> bool:
+        """check if ACM PCA has given up on the request (polling again is pointless)"""
+        text = str(err)
+        return "RequestFailedException" in text
+
     def _pem_blocks(self, pem_text: str) -> list:
         """Split a PEM blob into individual certificate blocks."""
         self.logger.debug("CAhandler._pem_blocks()")
@@ -759,6 +764,8 @@ class CAhandler:
             except (RuntimeError, TimeoutError, ValueError, KeyError) as err:
                 error = str(err)
                 self.logger.error("Failed to enroll certificate: %s", error)
+                if self._error_is_final(err):
+                    poll_identifier = None
 
         self.logger.debug("CAhandler.enroll() ended")
         return error, cert_bundle, cert_raw, poll_identifier
@@ -780,7 +787,7 @@ class CAhandler:
         return error
 
     def poll(
-        self, _cert_name: str, poll_identifier: str, _csr: str
+        self, _cert_name: str, poll_identifier: str, csr: str
     ) -> Tuple[Optional[str], Optional[str], Optional[str], str, bool]:
         """poll status of pending certificate ARN and download certificate"""
         self.logger.debug("CAhandler.poll()")
@@ -793,12 +800,21 @@ class CAhandler:
         if not poll_identifier:
             error = "Missing poll_identifier (certificate ARN)."
         else:
+            error = eab_profile_header_info_check(
+                self.logger, self, csr, self.profile_mapping_field
+            )
+            if self.eab_profiling:
+                # the endpoint may have been replaced by the kid profile
+                self._config_proxy_load(load_config(self.logger, "CAhandler"))
+
+        if not error:
             try:
                 cert_pem, chain_pem = self._get_certificate(poll_identifier)
                 cert_bundle = f"{cert_pem}\n{chain_pem}" if chain_pem else cert_pem
                 cert_raw = b64_encode(self.logger, cert_pem2der(cert_pem))
             except (RuntimeError, TimeoutError, KeyError) as err:
                 error = str(err)
+                rejected = self._error_is_final(err)
                 self.logger.error("Failed to poll certificate: %s", error)
 
         self.logger.debug("CAhandler.poll() ended")

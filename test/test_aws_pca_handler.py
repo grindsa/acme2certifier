@@ -1151,6 +1151,165 @@ class TestAWSPCAHandler(unittest.TestCase):
                 self.cahandler.proxy,
             )
 
+    @patch("acme2certifier.cahandlers.aws_pca_ca_handler.CAhandler._get_certificate")
+    @patch("acme2certifier.cahandlers.aws_pca_ca_handler.CAhandler._issue_certificate")
+    @patch("acme2certifier.cahandlers.aws_pca_ca_handler.CAhandler._csr_pem")
+    def test_055_enroll_request_failed_drops_poll_identifier(
+        self, mock_csr, mock_issue, mock_get
+    ):
+        """enroll returns no poll_identifier once GetCertificate says RequestFailed"""
+        self._ready()
+        mock_csr.return_value = "csr_pem"
+        mock_issue.return_value = "arn:cert"
+        mock_get.side_effect = RuntimeError(
+            "RequestFailedException: The request has failed"
+        )
+        with (
+            patch(
+                "acme2certifier.cahandlers.aws_pca_ca_handler.eab_profile_header_info_check",
+                return_value=None,
+            ),
+            self.assertLogs("test_a2c", level="INFO") as lcm,
+        ):
+            error, bundle, cert_raw, poll_id = self.cahandler.enroll("csr")
+        self.assertEqual(error, "RequestFailedException: The request has failed")
+        self.assertIsNone(bundle)
+        self.assertIsNone(cert_raw)
+        self.assertIsNone(poll_id)
+        self.assertTrue(
+            any(
+                "Failed to enroll certificate: RequestFailed" in line
+                for line in lcm.output
+            )
+        )
+
+    @patch("acme2certifier.cahandlers.aws_pca_ca_handler.CAhandler._get_certificate")
+    @patch("acme2certifier.cahandlers.aws_pca_ca_handler.CAhandler._issue_certificate")
+    @patch("acme2certifier.cahandlers.aws_pca_ca_handler.CAhandler._csr_pem")
+    def test_056_enroll_pending_error_keeps_poll_identifier(
+        self, mock_csr, mock_issue, mock_get
+    ):
+        """enroll keeps the ARN on a timeout or transient error for a later poll"""
+        self._ready()
+        mock_csr.return_value = "csr_pem"
+        mock_issue.return_value = "arn:cert"
+        for side_effect in (
+            TimeoutError(
+                "Timed out waiting for certificate arn:cert: RequestInProgressException: pending"
+            ),
+            RuntimeError("connection reset"),
+        ):
+            mock_get.side_effect = side_effect
+            with (
+                patch(
+                    "acme2certifier.cahandlers.aws_pca_ca_handler.eab_profile_header_info_check",
+                    return_value=None,
+                ),
+                self.assertLogs("test_a2c", level="INFO"),
+            ):
+                error, bundle, cert_raw, poll_id = self.cahandler.enroll("csr")
+            self.assertEqual(error, str(side_effect))
+            self.assertIsNone(bundle)
+            self.assertIsNone(cert_raw)
+            self.assertEqual(poll_id, "arn:cert")
+
+    @patch("acme2certifier.cahandlers.aws_pca_ca_handler.CAhandler._get_certificate")
+    def test_057_poll_request_failed_is_rejected(self, mock_get):
+        """poll sets rejected for RequestFailedException and for nothing else"""
+        self._ready()
+        mock_get.side_effect = RuntimeError(
+            "RequestFailedException: The request has failed"
+        )
+        with self.assertLogs("test_a2c", level="INFO"):
+            error, bundle, cert_raw, poll_id, rejected = self.cahandler.poll(
+                "cert", "arn:cert", "csr"
+            )
+        self.assertEqual(error, "RequestFailedException: The request has failed")
+        self.assertIsNone(bundle)
+        self.assertIsNone(cert_raw)
+        self.assertEqual(poll_id, "arn:cert")
+        self.assertTrue(rejected)
+
+        for side_effect in (
+            TimeoutError(
+                "Timed out waiting for certificate arn:cert: RequestInProgressException: pending"
+            ),
+            RuntimeError("connection reset"),
+        ):
+            mock_get.side_effect = side_effect
+            with self.assertLogs("test_a2c", level="INFO"):
+                error, bundle, cert_raw, poll_id, rejected = self.cahandler.poll(
+                    "cert", "arn:cert", "csr"
+                )
+            self.assertEqual(error, str(side_effect))
+            self.assertIsNone(bundle)
+            self.assertEqual(poll_id, "arn:cert")
+            self.assertFalse(rejected)
+
+    @patch("acme2certifier.cahandlers.aws_pca_ca_handler.CAhandler._api_call")
+    def test_058_poll_eab_profile(self, mock_api):
+        """poll fetches from the CA and with the access key of the eab profile"""
+        self._ready()
+        profile_arn = (
+            "arn:aws:acm-pca:eu-central-1:123456789012:certificate-authority/y"
+        )
+        eab_handler = MagicMock()
+        eab = eab_handler.return_value.__enter__.return_value
+        eab.eab_profile_get.return_value = {
+            "certificate_authority_arn": profile_arn,
+            "aws_access_key_id": "AKIAPROFILE",
+        }
+        self.cahandler.eab_profiling = True
+        self.cahandler.eab_handler = eab_handler
+        leaf = "-----BEGIN CERTIFICATE-----\nLEAF\n-----END CERTIFICATE-----"
+        mock_api.return_value = {"Certificate": leaf}
+        with (
+            patch(
+                "acme2certifier.cahandlers.aws_pca_ca_handler.cert_pem2der",
+                return_value=b"der",
+            ),
+            patch(
+                "acme2certifier.cahandlers.aws_pca_ca_handler.b64_encode",
+                return_value="raw",
+            ),
+        ):
+            error, _bundle, cert_raw, poll_id, rejected = self.cahandler.poll(
+                "cert", "arn:cert", "csr"
+            )
+        self.assertIsNone(error)
+        self.assertEqual(cert_raw, "raw")
+        self.assertEqual(poll_id, "arn:cert")
+        self.assertFalse(rejected)
+        eab.eab_profile_get.assert_called_once_with("csr")
+        self.assertEqual(self.cahandler.aws_access_key_id, "AKIAPROFILE")
+        self.assertEqual(
+            [call.args[0] for call in mock_api.call_args_list],
+            ["GetCertificate", "GetCertificateAuthorityCertificate"],
+        )
+        for call in mock_api.call_args_list:
+            self.assertEqual(call.args[1]["CertificateAuthorityArn"], profile_arn)
+
+    @patch("acme2certifier.cahandlers.aws_pca_ca_handler.CAhandler._get_certificate")
+    @patch(
+        "acme2certifier.cahandlers.aws_pca_ca_handler.eab_profile_header_info_check",
+        return_value="profile error",
+    )
+    def test_059_poll_eab_profile_error(self, mock_prof, mock_get):
+        """poll hands back an eab profile error and leaves the CA alone"""
+        self._ready()
+        error, bundle, cert_raw, poll_id, rejected = self.cahandler.poll(
+            "cert", "arn:cert", "csr"
+        )
+        self.assertEqual(error, "profile error")
+        self.assertIsNone(bundle)
+        self.assertIsNone(cert_raw)
+        self.assertEqual(poll_id, "arn:cert")
+        self.assertFalse(rejected)
+        mock_prof.assert_called_once_with(
+            self.logger, self.cahandler, "csr", "template_arn"
+        )
+        self.assertFalse(mock_get.called)
+
 
 if __name__ == "__main__":
     unittest.main()
