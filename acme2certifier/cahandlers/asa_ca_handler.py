@@ -428,6 +428,25 @@ class CAhandler(object):
 
         return data_dic
 
+    def _enroll_issued_certificate(
+        self, csr: str
+    ) -> Tuple[Optional[str], Optional[str], Optional[str]]:
+        """Issue a certificate after issuer and profile checks succeeded."""
+        issuer_chain = self._issuer_chain_get()
+        if issuer_chain is None:
+            return "Issuer chain lookup failed", None, None
+
+        cert_raw = None
+        data_dic = self._enrollment_dic_create(csr)
+        if data_dic:
+            cert_raw = self._cert_get(data_dic)
+
+        if not cert_raw:
+            return "Enrollment failed", None, None
+
+        cert = convert_byte_to_string(cert_der2pem(b64_decode(self.logger, cert_raw)))
+        return None, cert + issuer_chain, cert_raw
+
     def enroll(self, csr: str) -> Tuple[str, str, str, str]:
         """enroll certificate"""
         self.logger.debug("CAhandler.enroll()")
@@ -457,24 +476,9 @@ class CAhandler(object):
         if not error:
             # verify profile
             error = self._profile_verify()
-            if not error:
 
-                # get issuer chain
-                issuer_chain = self._issuer_chain_get()
-                if issuer_chain is None:
-                    error = "Issuer chain lookup failed"
-                else:
-                    data_dic = self._enrollment_dic_create(csr)
-                    if data_dic:
-                        cert_raw = self._cert_get(data_dic)
-
-                    if cert_raw:
-                        cert = convert_byte_to_string(
-                            cert_der2pem(b64_decode(self.logger, cert_raw))
-                        )
-                        cert_bundle = cert + issuer_chain
-                    else:
-                        error = "Enrollment failed"
+        if not error:
+            error, cert_bundle, cert_raw = self._enroll_issued_certificate(csr)
 
         self.logger.debug("Certificate.enroll() ended with: %s", error)
         return (error, cert_bundle, cert_raw, poll_indentifier)

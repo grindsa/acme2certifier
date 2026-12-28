@@ -863,6 +863,14 @@ class CAhandler(KerberosAuthMixin):
         self.logger.error(error)
         return error
 
+    def _configured_https_urls_check(self) -> Optional[str]:
+        """Return an error when configured CEP/CES URLs are not HTTPS."""
+        if self.ces_url:
+            https_error = self._https_url_check(self.ces_url, "ces_url")
+            if https_error:
+                return https_error
+        return self._https_url_check(self.cep_url, "cep_url")
+
     def _eab_kerberos_snapshot(
         self,
     ) -> Tuple[
@@ -1486,11 +1494,7 @@ class CAhandler(KerberosAuthMixin):
             self.logger.error("%s", CONFIGURATION_ERROR_DETAIL)
             return (CONFIGURATION_ERROR_DETAIL, None, None, None)
 
-        if self.ces_url:
-            https_error = self._https_url_check(self.ces_url, "ces_url")
-            if https_error:
-                return (https_error, None, None, None)
-        https_error = self._https_url_check(self.cep_url, "cep_url")
+        https_error = self._configured_https_urls_check()
         if https_error:
             return (https_error, None, None, None)
 
@@ -1507,11 +1511,7 @@ class CAhandler(KerberosAuthMixin):
             self._config_proxy_load(load_config(self.logger, "CAhandler"))
 
         # Re-check after profile: kid profiles may override ces_url / cep_url.
-        if self.ces_url:
-            https_error = self._https_url_check(self.ces_url, "ces_url")
-            if https_error:
-                return (https_error, None, None, None)
-        https_error = self._https_url_check(self.cep_url, "cep_url")
+        https_error = self._configured_https_urls_check()
         if https_error:
             return (https_error, None, None, None)
 

@@ -56,6 +56,7 @@ from acme2certifier.acme_srv.helpers.global_variables import CONFIGURATION_ERROR
 
 # Cached CDLL for cryptography builds that lack d2i_X509_NAME (e.g. EL9 36.x).
 _LIBCRYPTO: Optional[ctypes.CDLL] = None
+_MALFORMED_TEMPLATE_PARSE = "Malformed template: settings could not be parsed"
 
 
 def _libcrypto_load() -> ctypes.CDLL:
@@ -2012,49 +2013,52 @@ class CAhandler:
         self.logger.debug("CAhandler._template_parse() ended")
         return (dn_dic, template_dic)
 
+    def _utf_qmap_read_entry(
+        self, utf_stream: str, pos: int
+    ) -> Tuple[Optional[str], int]:
+        """Read one QDataStream QString and return ``(value, next_pos)``."""
+        if pos + 4 > len(utf_stream):
+            raise ValueError(_MALFORMED_TEMPLATE_PARSE)
+        length = int.from_bytes(utf_stream[pos : pos + 4], "big")
+        pos += 4
+        if length == 0xFFFFFFFF:
+            # null string - no text follows
+            return None, pos
+        if pos + length > len(utf_stream):
+            raise ValueError(_MALFORMED_TEMPLATE_PARSE)
+        return utf_stream[pos : pos + length].decode("utf-16-be"), pos + length
+
+    def _utf_qmap_parameter_list(self, utf_stream: str) -> List[Optional[str]]:
+        """Parse QMap settings from *utf_stream* into a flat key/value list."""
+        # XCA stores the settings as QMap<QString, QString> written by a
+        # QDataStream: a 32-bit entry count, then key and value of each
+        # entry as 32-bit length in bytes followed by UTF-16BE text
+        if len(utf_stream) < 4:
+            raise ValueError(_MALFORMED_TEMPLATE_PARSE)
+        count = int.from_bytes(utf_stream[:4], "big")
+        parameter_list: List[Optional[str]] = []
+        pos = 4
+        try:
+            while pos < len(utf_stream):
+                value, pos = self._utf_qmap_read_entry(utf_stream, pos)
+                parameter_list.append(value)
+        except UnicodeDecodeError as err:
+            raise ValueError(
+                "Malformed template: settings could not be decoded"
+            ) from err
+
+        if pos != len(utf_stream) or len(parameter_list) != 2 * count:
+            # incomplete settings must not be applied - refuse the template
+            raise ValueError(_MALFORMED_TEMPLATE_PARSE)
+        return parameter_list
+
     def _utf_stream_parse(self, utf_stream: str = None) -> Dict[str, str]:
         """parse template information from utf_stream into dictitionary"""
         self.logger.debug("CAhandler._utf_stream_parse()")
         template_dic = {}
 
         if utf_stream:
-            # XCA stores the settings as QMap<QString, QString> written by a
-            # QDataStream: a 32-bit entry count, then key and value of each
-            # entry as 32-bit length in bytes followed by UTF-16BE text
-            if len(utf_stream) < 4:
-                raise ValueError("Malformed template: settings could not be parsed")
-            count = int.from_bytes(utf_stream[:4], "big")
-            parameter_list = []
-            pos = 4
-            try:
-                while pos < len(utf_stream):
-                    if pos + 4 > len(utf_stream):
-                        raise ValueError(
-                            "Malformed template: settings could not be parsed"
-                        )
-                    length = int.from_bytes(utf_stream[pos : pos + 4], "big")
-                    pos += 4
-                    if length == 0xFFFFFFFF:
-                        # null string - no text follows
-                        parameter_list.append(None)
-                    else:
-                        if pos + length > len(utf_stream):
-                            raise ValueError(
-                                "Malformed template: settings could not be parsed"
-                            )
-                        parameter_list.append(
-                            utf_stream[pos : pos + length].decode("utf-16-be")
-                        )
-                        pos += length
-            except UnicodeDecodeError as err:
-                raise ValueError(
-                    "Malformed template: settings could not be decoded"
-                ) from err
-
-            if pos != len(utf_stream) or len(parameter_list) != 2 * count:
-                # incomplete settings must not be applied - refuse the template
-                raise ValueError("Malformed template: settings could not be parsed")
-
+            parameter_list = self._utf_qmap_parameter_list(utf_stream)
             for key, value in zip(parameter_list[::2], parameter_list[1::2]):
                 if key == "eKeyUse" and value is None:
                     self.logger.info(

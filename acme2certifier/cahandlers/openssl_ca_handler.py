@@ -282,6 +282,32 @@ class CAhandler(object):
         self.logger.debug("CAhandler.cert_extesion_dic_parse() ended.")
         return extension_list
 
+    def _certificate_extension_parse(self, raw_value: str) -> Dict[str, Any]:
+        """Parse one openssl [extensions] entry into critical/issuer/subject/value."""
+        parsed: Dict[str, Any] = {}
+        parameters = raw_value.split(",")
+
+        # set crititcal task if applicable
+        if parameters[0] == "critical":
+            parsed["critical"] = bool(parameters.pop(0))
+        else:
+            parsed["critical"] = False
+
+        # remove leading blank from first element
+        parameters[0] = parameters[0].lstrip()
+
+        # check if we have an issuer option (if so remove it and mark it as to be set)
+        if "issuer:" in parameters[-1]:
+            parsed["issuer"] = bool(parameters.pop(-1))
+
+        # check if we have an issuer option (if so remove it and mark it as to be set)
+        if "subject:" in parameters[-1]:
+            parsed["subject"] = bool(parameters.pop(-1))
+
+        # combine the remaining items and put them in as values
+        parsed["value"] = ",".join(parameters)
+        return parsed
+
     def _certificate_extensions_load(self) -> Dict[str, str]:
         """verify certificate chain"""
         self.logger.debug("CAhandler._certificate_extensions_load()")
@@ -300,29 +326,9 @@ class CAhandler(object):
         cert_extention_dic = {}
         if "extensions" in file_dic:
             for extension in file_dic["extensions"]:
-
-                cert_extention_dic[extension] = {}
-                parameters = file_dic["extensions"][extension].split(",")
-
-                # set crititcal task if applicable
-                if parameters[0] == "critical":
-                    cert_extention_dic[extension]["critical"] = bool(parameters.pop(0))
-                else:
-                    cert_extention_dic[extension]["critical"] = False
-
-                # remove leading blank from first element
-                parameters[0] = parameters[0].lstrip()
-
-                # check if we have an issuer option (if so remove it and mark it as to be set)
-                if "issuer:" in parameters[-1]:
-                    cert_extention_dic[extension]["issuer"] = bool(parameters.pop(-1))
-
-                # check if we have an issuer option (if so remove it and mark it as to be set)
-                if "subject:" in parameters[-1]:
-                    cert_extention_dic[extension]["subject"] = bool(parameters.pop(-1))
-
-                # combine the remaining items and put them in as values
-                cert_extention_dic[extension]["value"] = ",".join(parameters)
+                cert_extention_dic[extension] = self._certificate_extension_parse(
+                    file_dic["extensions"][extension]
+                )
         else:
             # fail closed: an unreadable file or a missing section must not
             # produce a certificate without the extensions of the profile

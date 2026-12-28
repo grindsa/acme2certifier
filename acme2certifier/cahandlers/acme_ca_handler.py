@@ -64,6 +64,7 @@ from acme2certifier.acme_srv.helpers.global_variables import (
 
 _ZEROSSL_EAB_URL = "https://api.zerossl.com/acme/eab-credentials-email"
 _ACME_ERR_SERVER_INTERNAL = "urn:ietf:params:acme:error:serverInternal"
+_PROFILE_SYNC_ERROR = "Error during profile synchronization: %s"
 # a profile synchronization lasts as long as the CA takes to reply, while the
 # request stops waiting after 2s: never run more than one of them per process
 _PROFILES_SYNC_LOCK = Lock()
@@ -1576,7 +1577,7 @@ class CAhandler(object):
                     raise ValueError("profiles is not a JSON object")
             except Exception as err:
                 # store nothing - a bad value would be served until the next sync
-                self.logger.error("Error during profile synchronization: %s", err)
+                self.logger.error(_PROFILE_SYNC_ERROR, err)
                 profiles_dic = None
 
             if profiles_dic is not None:
@@ -1589,7 +1590,7 @@ class CAhandler(object):
                 data_dic = {"name": "profiles", "value": profiles}
                 repository.profile_list_set(data_dic)
         else:
-            self.logger.error("Error during profile synchronization: %s", error)
+            self.logger.error(_PROFILE_SYNC_ERROR, error)
 
         self.logger.debug("CAhandler.synchronize_profiles() ended")
 
@@ -1605,7 +1606,7 @@ class CAhandler(object):
         try:
             self._synchronize_profiles(repository, acme_url, uts)
         except Exception as err:
-            self.logger.error("Error during profile synchronization: %s", err)
+            self.logger.error(_PROFILE_SYNC_ERROR, err)
         finally:
             _PROFILES_SYNC_LOCK.release()
 

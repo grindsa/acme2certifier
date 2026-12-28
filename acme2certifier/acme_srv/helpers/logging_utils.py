@@ -328,8 +328,8 @@ class ControlCharFilter(logging.Filter):
         try:
             message = record.getMessage()
         except Exception:  # noqa: BLE001 — wrong format args: the handler reports it
-            return True
-        if _LOG_CONTROL_CHARS.search(message):
+            message = None
+        if message is not None and _LOG_CONTROL_CHARS.search(message):
             record.msg = _LOG_CONTROL_CHARS.sub(_log_control_char_escape, message)
             record.args = None
         return True
