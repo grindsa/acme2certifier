@@ -1805,6 +1805,49 @@ class TestACMEHandler(unittest.TestCase):
         mock_req.return_value = mockresponse
         self.assertEqual((None, False), self.cahandler._issuer_certid_get(cert_dic))
 
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._issuer_certid_get")
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.build_pem_file")
+    @patch("requests.get")
+    def test_123__cert_bundle_build(self, mock_req, mock_pem, mock_certid):
+        """test _cert_bundle_build() ca certificate refers to itself as issuer"""
+        mock_pem.side_effect = ["mock_pem1", "mock_pem2", "mock_pem3"]
+        mock_certid.return_value = ("id1", True)
+        mockresponse = Mock()
+        mockresponse.json = lambda: {"der": "der"}
+        mock_req.return_value = mockresponse
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            self.assertEqual(
+                (None, "mock_pem2", "der"), self.cahandler._cert_bundle_build("cert_id")
+            )
+        self.assertIn(
+            "WARNING:test_a2c:Circular issuer reference in CA response. "
+            "Stop building certificate chain.",
+            lcm.output,
+        )
+        self.assertEqual(2, mock_req.call_count)
+
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._issuer_certid_get")
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.build_pem_file")
+    @patch("requests.get")
+    def test_124__cert_bundle_build(self, mock_req, mock_pem, mock_certid):
+        """test _cert_bundle_build() issuer links never end"""
+        mock_pem.side_effect = [f"mock_pem{cnt}" for cnt in range(1, 50)]
+        mock_certid.side_effect = [(f"id{cnt}", True) for cnt in range(1, 50)]
+        mockresponse = Mock()
+        mockresponse.json = lambda: {"der": "der"}
+        mock_req.return_value = mockresponse
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            self.assertEqual(
+                (None, "mock_pem10", "der"),
+                self.cahandler._cert_bundle_build("cert_id"),
+            )
+        self.assertIn(
+            "ERROR:test_a2c:Certificate chain exceeds 10 certificates. "
+            "Stop building certificate chain.",
+            lcm.output,
+        )
+        self.assertEqual(10, mock_req.call_count)
+
 
 if __name__ == "__main__":
 

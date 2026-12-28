@@ -38,6 +38,9 @@ from acme2certifier.acme_srv.helper import (
 )
 from acme2certifier.acme_srv.helpers.global_variables import CONFIGURATION_ERROR_DETAIL
 
+# upper bound for the certificates of a chain (the end-entity certificate counts)
+MAX_CHAIN_LENGTH = 10
+
 
 class CAhandler(object):
     """CA  handler"""
@@ -663,12 +666,29 @@ class CAhandler(object):
         issuer_loop = True
         while issuer_loop:
             if "certificateBase64" in cert_dic:
+                if cert_dic["certificateBase64"] in pem_list:
+                    # certificate is already in the chain - issuer links are circular
+                    self.logger.warning(
+                        "Circular issuer reference in CA response. "
+                        "Stop building certificate chain."
+                    )
+                    issuer_loop = False  # lgtm [py/unused-local-variable]
+                    break
                 pem_list.append(cert_dic["certificateBase64"])
             else:
                 # stop if there is no pem content in the json response
                 issuer_loop = False  # lgtm [py/unused-local-variable]
                 break
             if "issuer" in cert_dic or "issuerCa" in cert_dic:
+                if len(pem_list) >= MAX_CHAIN_LENGTH:
+                    # chain is full - do not fetch any further issuer certificate
+                    self.logger.error(
+                        "Certificate chain exceeds %s certificates. "
+                        "Stop building certificate chain.",
+                        MAX_CHAIN_LENGTH,
+                    )
+                    issuer_loop = False  # lgtm [py/unused-local-variable]
+                    break
                 cert_dic = self._pem_list_cert_get(cert_dic)
             else:
                 issuer_loop = False  # lgtm [py/unused-local-variable]

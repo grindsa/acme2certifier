@@ -33,6 +33,9 @@ from acme2certifier.acme_srv.helper import (
     uts_to_date_utc,
 )
 
+# upper bound for the certificates of a chain (the end-entity certificate counts)
+MAX_CHAIN_LENGTH = 10
+
 
 class CAhandler(object):
     """CA  handler"""
@@ -294,11 +297,13 @@ class CAhandler(object):
         cert_raw = None
         issuer_loop = True
         count = 0
+        cert_id_list = []
 
         while issuer_loop:
             # set issuer loop to False to avoid ending in an endless loop
             issuer_loop = False
             count += 1
+            cert_id_list.append(cert_id)
             self.logger.debug(
                 "CAhandler._cert_bundle_build() fetch certificate for certid: %s",
                 cert_id,
@@ -328,6 +333,20 @@ class CAhandler(object):
                     csr=False,
                 )
                 cert_id, issuer_loop = self._issuer_certid_get(cert_dic)
+                if issuer_loop and cert_id in cert_id_list:
+                    # issuer was fetched before - the issuer links are circular
+                    self.logger.warning(
+                        "Circular issuer reference in CA response. "
+                        "Stop building certificate chain."
+                    )
+                    issuer_loop = False
+                elif issuer_loop and count >= MAX_CHAIN_LENGTH:
+                    self.logger.error(
+                        "Certificate chain exceeds %s certificates. "
+                        "Stop building certificate chain.",
+                        MAX_CHAIN_LENGTH,
+                    )
+                    issuer_loop = False
             else:
                 self.logger.error(
                     "Certificate download failed for certificate id: %s", cert_id
