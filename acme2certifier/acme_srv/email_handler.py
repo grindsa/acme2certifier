@@ -338,10 +338,49 @@ or application."""
         status, msg_data = mail.fetch(email_id, "(BODY.PEEK[])")
         if status != "OK":
             return None
-        email_body = msg_data[0][1]
+        email_body = self._email_body_get(msg_data, email_id)
+        if email_body is None:
+            self.logger.debug(
+                "EmailHandler.receive(): no content returned for email %s",
+                email_id,
+            )
+            return None
         if not self._email_body_allowed(email_body):
             return None
         return email_body
+
+    @staticmethod
+    def _email_body_get(msg_data: Optional[List[Any]], email_id: Any) -> Optional[Any]:
+        """Pick the FETCH literal that belongs to *email_id*.
+
+        imaplib returns every untagged FETCH response collected so far. A flag
+        update is a bare bytes line; the requested mail is a (header, literal)
+        tuple whose header starts with that sequence number. Existing unit-test
+        mocks still use ``(None, payload)`` for the only tuple.
+        """
+        if not msg_data:
+            return None
+        wanted = email_id
+        if isinstance(wanted, str):
+            wanted = wanted.encode()
+        elif not isinstance(wanted, (bytes, bytearray)):
+            wanted = str(wanted).encode()
+        fallback = None
+        for part in msg_data:
+            if not isinstance(part, tuple) or len(part) < 2:
+                continue
+            header = part[0]
+            if header is None:
+                fallback = part[1]
+                continue
+            if isinstance(header, str):
+                header = header.encode()
+            if (
+                isinstance(header, (bytes, bytearray))
+                and header.split()[:1] == [wanted]
+            ):
+                return part[1]
+        return fallback
 
     def _email_parse_and_filter(
         self, email_id, email_body: bytes, callback
