@@ -1430,6 +1430,96 @@ class TestEmailHandler(unittest.TestCase):
             [call(b"1", "(RFC822.SIZE)"), call(b"1", "(BODY.PEEK[])")],
         )
 
+    def test_071_emails_fetch_flag_update_before_mail(self):
+        """a flag update in front of BODY.PEEK[] is not treated as the mail"""
+        raw = b"Subject: Re: ACME: tokenamy\r\nFrom: amy@test.com\r\n\r\namy-reply"
+        mail = MagicMock()
+        mail.search.return_value = ("OK", [b"1"])
+
+        def fetch(email_id, message_parts):
+            if message_parts == "(RFC822.SIZE)":
+                return ("OK", [b"1 (RFC822.SIZE %d)" % len(raw)])
+            return (
+                "OK",
+                [
+                    b"2 (FLAGS (\\Seen))",
+                    (b"1 (BODY[] {%d}" % len(raw), raw),
+                    b")",
+                ],
+            )
+
+        mail.fetch.side_effect = fetch
+        emails = self.email_handler._emails_fetch(
+            mail,
+            callback=lambda email_data: (
+                email_data if "tokenamy" in email_data["subject"] else None
+            ),
+            mark_as_read=True,
+        )
+        self.assertEqual("amy-reply", emails["body"].rstrip("\r\n"))
+
+    def test_072_emails_fetch_flag_update_after_mail(self):
+        """a flag update after the requested mail still yields that mail"""
+        raw = b"Subject: Re: ACME: tokenamy\r\nFrom: amy@test.com\r\n\r\namy-reply"
+        mail = MagicMock()
+        mail.search.return_value = ("OK", [b"1"])
+
+        def fetch(email_id, message_parts):
+            if message_parts == "(RFC822.SIZE)":
+                return ("OK", [b"1 (RFC822.SIZE %d)" % len(raw)])
+            return (
+                "OK",
+                [
+                    (b"1 (BODY[] {%d}" % len(raw), raw),
+                    b"2 (FLAGS (\\Seen))",
+                    b")",
+                ],
+            )
+
+        mail.fetch.side_effect = fetch
+        emails = self.email_handler._emails_fetch(
+            mail, callback=None, mark_as_read=True
+        )
+        self.assertEqual("amy-reply", emails[0]["body"].rstrip("\r\n"))
+
+    def test_073_emails_fetch_skips_when_requested_literal_missing(self):
+        """a FETCH answer without the requested literal skips that mail"""
+        mail = MagicMock()
+        mail.search.return_value = ("OK", [b"1"])
+
+        def fetch(email_id, message_parts):
+            if message_parts == "(RFC822.SIZE)":
+                return ("OK", [b"1 (RFC822.SIZE 12)"])
+            return ("OK", [b"2 (FLAGS (\\Seen))", b")"])
+
+        mail.fetch.side_effect = fetch
+        emails = self.email_handler._emails_fetch(
+            mail, callback=None, mark_as_read=True
+        )
+        self.assertEqual([], emails)
+        mail.store.assert_not_called()
+
+    def test_074_email_body_get_picks_requested_id(self):
+        """the helper returns the literal whose header starts with the requested id"""
+        body = b"Subject: Mine\r\n\r\nbody"
+        other = b"Subject: Other\r\n\r\nother"
+        msg_data = [
+            b"2 (FLAGS (\\Seen))",
+            (b"1 (BODY[] {%d}" % len(other), other),
+            (b"3 (BODY[] {%d}" % len(body), body),
+            b")",
+        ]
+        self.assertEqual(body, EmailHandler._email_body_get(msg_data, b"3"))
+        self.assertIsNone(EmailHandler._email_body_get(msg_data, b"9"))
+        self.assertIsNone(EmailHandler._email_body_get([], b"1"))
+
+    def test_075_email_body_get_keeps_none_header_mock(self):
+        """legacy unit-test mocks that use a None header still return the payload"""
+        payload = b"Subject: Test\r\n\r\nBody"
+        self.assertEqual(
+            payload, EmailHandler._email_body_get([(None, payload)], b"1")
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
