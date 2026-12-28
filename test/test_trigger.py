@@ -255,12 +255,13 @@ class TestACMEHandler(unittest.TestCase):
         self.trigger.cahandler.trigger = Mock(return_value=("error", None, "raw"))
         self.assertEqual((400, "error", None), self.trigger._payload_process(payload))
 
+    @patch("acme2certifier.acme_srv.trigger.Trigger._certificate_record_add")
     @patch("acme2certifier.acme_srv.trigger.Trigger._certname_lookup")
     @patch("acme2certifier.acme_srv.trigger.b64_decode")
     @patch("acme2certifier.acme_srv.trigger.cert_der2pem")
     @patch("acme2certifier.acme_srv.trigger.convert_byte_to_string")
     def test_016_trigger__payload_process(
-        self, mock_cobystr, mock_der2pem, mock_b64dec, mock_lookup
+        self, mock_cobystr, mock_der2pem, mock_b64dec, mock_lookup, mock_store
     ):
         """Trigger._payload_process() with certificae_name"""
         payload = {"payload": "foo"}
@@ -275,14 +276,16 @@ class TestACMEHandler(unittest.TestCase):
         mock_lookup.return_value = [
             {"cert_name": "certificate_name", "order_name": None}
         ]
+        mock_store.return_value = True
         self.assertEqual((200, "OK", None), self.trigger._payload_process(payload))
 
+    @patch("acme2certifier.acme_srv.trigger.Trigger._certificate_record_add")
     @patch("acme2certifier.acme_srv.trigger.Trigger._certname_lookup")
     @patch("acme2certifier.acme_srv.trigger.b64_decode")
     @patch("acme2certifier.acme_srv.trigger.cert_der2pem")
     @patch("acme2certifier.acme_srv.trigger.convert_byte_to_string")
     def test_017_trigger__payload_process(
-        self, mock_cobystr, mock_der2pem, mock_b64dec, mock_lookup
+        self, mock_cobystr, mock_der2pem, mock_b64dec, mock_lookup, mock_store
     ):
         """Trigger._payload_process() without certificate_name"""
         payload = {"payload": "foo"}
@@ -295,6 +298,7 @@ class TestACMEHandler(unittest.TestCase):
         mock_cobystr.return_value = "cert_pem"
         mock_b64dec.return_value = "b64dec"
         mock_lookup.return_value = [{"cert_name": None, "order_name": "order_name"}]
+        mock_store.return_value = True
         self.assertEqual((200, "OK", None), self.trigger._payload_process(payload))
 
     @patch("acme2certifier.acme_srv.trigger.Trigger._certname_lookup")
@@ -320,12 +324,13 @@ class TestACMEHandler(unittest.TestCase):
             self.trigger._payload_process(payload),
         )
 
+    @patch("acme2certifier.acme_srv.trigger.Trigger._certificate_record_add")
     @patch("acme2certifier.acme_srv.trigger.Trigger._certname_lookup")
     @patch("acme2certifier.acme_srv.trigger.b64_decode")
     @patch("acme2certifier.acme_srv.trigger.cert_der2pem")
     @patch("acme2certifier.acme_srv.trigger.convert_byte_to_string")
     def test_019_trigger__payload_process(
-        self, mock_cobystr, mock_der2pem, mock_b64dec, mock_lookup
+        self, mock_cobystr, mock_der2pem, mock_b64dec, mock_lookup, mock_store
     ):
         """Trigger._payload_process() without certificate_name"""
         payload = {"payload": "foo"}
@@ -340,6 +345,7 @@ class TestACMEHandler(unittest.TestCase):
         mock_lookup.return_value = [
             {"cert_name": "certificate_name", "order_name": "order_name"}
         ]
+        mock_store.return_value = True
         self.order.dbstore.order_update.return_value = None
         self.assertEqual((200, "OK", None), self.trigger._payload_process(payload))
 
@@ -369,12 +375,13 @@ class TestACMEHandler(unittest.TestCase):
             self.trigger._payload_process(payload),
         )
 
+    @patch("acme2certifier.acme_srv.trigger.Trigger._certificate_record_add")
     @patch("acme2certifier.acme_srv.trigger.Trigger._certname_lookup")
     @patch("acme2certifier.acme_srv.trigger.b64_decode")
     @patch("acme2certifier.acme_srv.trigger.cert_der2pem")
     @patch("acme2certifier.acme_srv.trigger.convert_byte_to_string")
     def test_021_trigger__payload_process(
-        self, mock_cobystr, mock_der2pem, mock_b64dec, mock_lookup
+        self, mock_cobystr, mock_der2pem, mock_b64dec, mock_lookup, mock_store
     ):
         """test Trigger._payload_process - dbstore.order_update() raises an exception"""
         ca_handler_module = importlib.import_module(
@@ -390,7 +397,7 @@ class TestACMEHandler(unittest.TestCase):
         mock_lookup.return_value = [
             {"cert_name": "certificate_name1", "order_name": "order_name1"},
         ]
-        self.trigger.dbstore.certificate_add.return_value = True
+        mock_store.return_value = True
         self.trigger.dbstore.order_update.side_effect = Exception(
             "exc_trigger_order_upd"
         )
@@ -401,14 +408,17 @@ class TestACMEHandler(unittest.TestCase):
             lcm.output,
         )
 
+    @patch(
+        "acme2certifier.acme_srv.certificate.Certificate._store_certificate_in_database"
+    )
     @patch("acme2certifier.acme_srv.trigger.Trigger._certname_lookup")
     @patch("acme2certifier.acme_srv.trigger.b64_decode")
     @patch("acme2certifier.acme_srv.trigger.cert_der2pem")
     @patch("acme2certifier.acme_srv.trigger.convert_byte_to_string")
     def test_022_trigger__payload_process(
-        self, mock_cobystr, mock_der2pem, mock_b64dec, mock_lookup
+        self, mock_cobystr, mock_der2pem, mock_b64dec, mock_lookup, mock_store
     ):
-        """test Trigger._payload_process - dbstore.certificate_add() raises an exception"""
+        """test Trigger._payload_process - the certificate store raises an exception"""
         ca_handler_module = importlib.import_module(
             "acme2certifier.share.skeletons.ca_handler.skeleton_ca_handler"
         )
@@ -422,9 +432,7 @@ class TestACMEHandler(unittest.TestCase):
         mock_lookup.return_value = [
             {"cert_name": "certificate_name1", "order_name": "order_name1"},
         ]
-        self.trigger.dbstore.certificate_add.side_effect = Exception(
-            "exc_trigger_order_add"
-        )
+        mock_store.side_effect = Exception("exc_trigger_order_add")
         with patch.object(self.trigger, "_order_status_valid_set") as mock_valid:
             with self.assertLogs("test_a2c", level="INFO") as lcm:
                 result = self.trigger._payload_process("payload")
@@ -1661,6 +1669,424 @@ class TestACMEHandler(unittest.TestCase):
                         for x in lcm.output
                     )
                 )
+
+    @patch("acme2certifier.acme_srv.trigger.cert_dates_get")
+    @patch("acme2certifier.acme_srv.trigger.Certificate")
+    def test_079_certificate_record_add(self, mock_certificate, mock_dates):
+        """the store goes through Certificate and carries the validity dates"""
+        mock_dates.return_value = (10, 20)
+        certificate = mock_certificate.return_value.__enter__.return_value
+        certificate._store_certificate_in_database.return_value = 1
+        self.assertTrue(
+            self.trigger._certificate_record_add("bundle", "cert_name", "raw")
+        )
+        mock_dates.assert_called_once_with(self.logger, "raw")
+        certificate._store_certificate_in_database.assert_called_once_with(
+            "cert_name", "bundle", "raw", 10, 20
+        )
+
+    @patch("importlib.import_module")
+    @patch(
+        "acme2certifier.acme_srv.certificate.DatabaseCertificateRepository.certificate_add"
+    )
+    def test_080_certificate_record_add(self, mock_add, mock_import):
+        """a real certificate is recorded with dates, serial, aki and renewal_info"""
+        import base64
+        import datetime
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from cryptography.x509.oid import NameOID
+
+        not_before = datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc)
+        not_after = datetime.datetime(2027, 1, 1, tzinfo=datetime.timezone.utc)
+        ca_key = ec.generate_private_key(ec.SECP256R1())
+        ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "trigger-ca")])
+        ca_ski = x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key())
+        ca_cert = (
+            x509.CertificateBuilder()
+            .subject_name(ca_name)
+            .issuer_name(ca_name)
+            .public_key(ca_key.public_key())
+            .serial_number(1)
+            .not_valid_before(not_before)
+            .not_valid_after(not_after)
+            .add_extension(x509.BasicConstraints(ca=True, path_length=None), True)
+            .add_extension(ca_ski, False)
+            .sign(ca_key, hashes.SHA256())
+        )
+        leaf_key = ec.generate_private_key(ec.SECP256R1())
+        leaf_cert = (
+            x509.CertificateBuilder()
+            .subject_name(
+                x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "trigger-leaf")])
+            )
+            .issuer_name(ca_name)
+            .public_key(leaf_key.public_key())
+            .serial_number(0xABCDEF0)
+            .not_valid_before(not_before)
+            .not_valid_after(not_after)
+            .add_extension(
+                x509.AuthorityKeyIdentifier.from_issuer_subject_key_identifier(ca_ski),
+                False,
+            )
+            .sign(ca_key, hashes.SHA256())
+        )
+        cert_raw = base64.b64encode(
+            leaf_cert.public_bytes(serialization.Encoding.DER)
+        ).decode()
+        cert_bundle = (
+            leaf_cert.public_bytes(serialization.Encoding.PEM).decode()
+            + ca_cert.public_bytes(serialization.Encoding.PEM).decode()
+        )
+        mock_import.return_value = importlib.import_module(
+            "acme2certifier.share.skeletons.ca_handler.skeleton_ca_handler"
+        )
+        mock_add.return_value = 1
+
+        self.assertTrue(
+            self.trigger._certificate_record_add(cert_bundle, "cert_name", cert_raw)
+        )
+        mock_add.assert_called_once()
+        data_dic = mock_add.call_args[0][0]
+        self.assertEqual(cert_bundle, data_dic["cert"])
+        self.assertEqual("cert_name", data_dic["name"])
+        self.assertEqual(cert_raw, data_dic["cert_raw"])
+        self.assertEqual(int(not_before.timestamp()), data_dic["issue_uts"])
+        self.assertEqual(int(not_after.timestamp()), data_dic["expire_uts"])
+        self.assertEqual("0abcdef0", data_dic["serial"])
+        self.assertEqual(ca_ski.digest.hex(), data_dic["aki"])
+        self.assertTrue(data_dic["renewal_info"].endswith("02040abcdef0"))
+
+    def test_081_cert_store_san_check_failed(self):
+        """_cert_store stores nothing when the san check refuses the certificate"""
+        self.trigger.dbstore = Mock()
+        with (
+            patch.object(
+                self.trigger,
+                "_certname_lookup",
+                return_value=[
+                    {
+                        "cert_name": "cert_name1",
+                        "order_name": "order_name1",
+                        "csr": "csr1",
+                    }
+                ],
+            ),
+            patch.object(
+                self.trigger, "_cert_san_check", return_value="san_error"
+            ) as mock_san,
+        ):
+            with self.assertLogs("test_a2c", level="WARNING") as lcm:
+                self.assertEqual(
+                    (400, "certificate san check failed", None),
+                    self.trigger._cert_store("bundle", "raw", "cert_pem"),
+                )
+        mock_san.assert_called_once_with("csr1", "cert_pem")
+        self.assertIn(
+            "WARNING:test_a2c:submitted certificate does not match the csr of order order_name1",
+            lcm.output,
+        )
+        self.assertFalse(self.trigger.dbstore.certificate_add.called)
+        self.assertFalse(self.trigger.dbstore.order_update.called)
+
+    def test_082_cert_store_san_check_passed(self):
+        """_cert_store stores a certificate the san check accepts"""
+        with (
+            patch.object(
+                self.trigger,
+                "_certname_lookup",
+                return_value=[
+                    {
+                        "cert_name": "cert_name1",
+                        "order_name": "order_name1",
+                        "csr": "csr1",
+                    }
+                ],
+            ),
+            patch.object(self.trigger, "_cert_san_check", return_value=None) as mock_san,
+            patch.object(
+                self.trigger, "_matched_certificates_store", return_value=True
+            ) as mock_store,
+        ):
+            self.assertEqual(
+                (200, "OK", None),
+                self.trigger._cert_store("bundle", "raw", "cert_pem"),
+            )
+        mock_san.assert_called_once_with("csr1", "cert_pem")
+        mock_store.assert_called_once_with(
+            [
+                {
+                    "cert_name": "cert_name1",
+                    "order_name": "order_name1",
+                    "csr": "csr1",
+                }
+            ],
+            "bundle",
+            "raw",
+        )
+
+    @patch("importlib.import_module")
+    @patch(
+        "acme2certifier.acme_srv.certificate.Certificate._check_issued_certificate_sans"
+    )
+    def test_083_cert_san_check(self, mock_check, mock_import):
+        """_cert_san_check delegates to the san check of enrollment and poll"""
+        mock_import.return_value = importlib.import_module(
+            "acme2certifier.share.skeletons.ca_handler.skeleton_ca_handler"
+        )
+        mock_check.side_effect = [None, "san_error"]
+        self.assertIsNone(self.trigger._cert_san_check("csr", "cert_pem"))
+        self.assertEqual("san_error", self.trigger._cert_san_check("csr", "cert_pem"))
+        mock_check.assert_called_with("csr", "cert_pem")
+
+    @patch("importlib.import_module")
+    @patch(
+        "acme2certifier.acme_srv.certificate.cert_san_get",
+        return_value=["DNS:old.example.com"],
+    )
+    @patch(
+        "acme2certifier.acme_srv.certificate.csr_san_get",
+        return_value=["DNS:new.example.com"],
+    )
+    def test_084_cert_store_san_check_strict(
+        self, mock_csr_san, mock_cert_san, mock_import
+    ):
+        """only cert_san_check_strict keeps a certificate lacking a csr san out"""
+        mock_import.return_value = importlib.import_module(
+            "acme2certifier.share.skeletons.ca_handler.skeleton_ca_handler"
+        )
+        for strict, result in (
+            ("True", (400, "certificate san check failed", None)),
+            ("False", (200, "OK", None)),
+        ):
+            parser = configparser.ConfigParser()
+            parser["CAhandler"] = {"handler_module": "foo"}
+            parser["Certificate"] = {"cert_san_check_strict": strict}
+            self.trigger.config_dic = parser
+            with (
+                patch.object(
+                    self.trigger,
+                    "_certname_lookup",
+                    return_value=[
+                        {
+                            "cert_name": "cert_name1",
+                            "order_name": "order_name1",
+                            "csr": "csr1",
+                        }
+                    ],
+                ),
+                patch.object(
+                    self.trigger, "_matched_certificates_store", return_value=True
+                ) as mock_store,
+            ):
+                with self.assertLogs("test_a2c", level="ERROR") as lcm:
+                    self.assertEqual(
+                        result, self.trigger._cert_store("bundle", "raw", "cert_pem")
+                    )
+            self.assertIn(
+                "ERROR:test_a2c:Issued certificate missing CSR SANs: ['dns:new.example.com']",
+                lcm.output,
+            )
+            mock_csr_san.assert_called_with(self.logger, "csr1")
+            mock_cert_san.assert_called_with(self.logger, "cert_pem", recode=False)
+            self.assertEqual(strict == "False", mock_store.called)
+
+    def test_085_cert_chain_verify_validity_period(self):
+        """trigger_cert_chain_verify rejects certs outside their validity period"""
+        import datetime
+        import tempfile
+        import os
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from cryptography.x509.oid import NameOID
+        from acme2certifier.acme_srv.helpers.trigger_auth import (
+            trigger_cert_chain_verify,
+        )
+
+        now = datetime.datetime.now(datetime.timezone.utc)
+
+        def _name(cn):
+            return x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)])
+
+        def _build(subject, issuer, key, issuer_key, start, end):
+            return (
+                x509.CertificateBuilder()
+                .subject_name(_name(subject))
+                .issuer_name(_name(issuer))
+                .public_key(key.public_key())
+                .serial_number(x509.random_serial_number())
+                .not_valid_before(now + datetime.timedelta(days=start))
+                .not_valid_after(now + datetime.timedelta(days=end))
+                .sign(issuer_key, hashes.SHA256())
+                .public_bytes(serialization.Encoding.PEM)
+                .decode()
+            )
+
+        ck = ec.generate_private_key(ec.SECP256R1())
+        lk = ec.generate_private_key(ec.SECP256R1())
+        ca_pem = _build("ca", "ca", ck, ck, -400, 400)
+        ca_old_pem = _build("ca", "ca", ck, ck, -400, -1)
+        leaf_pem = _build("leaf", "ca", lk, ck, -1, 1)
+        expired_pem = _build("leaf", "ca", lk, ck, -290, -200)
+        future_pem = _build("leaf", "ca", lk, ck, 1, 2)
+        # issued by a ca whose clock runs one minute ahead of ours
+        skewed_pem = _build("leaf", "ca", lk, ck, 1 / 1440, 1)
+
+        paths = {}
+        for name, content in (
+            ("ca", ca_pem),
+            ("ca_old", ca_old_pem),
+            ("ca_both", ca_old_pem + ca_pem),
+        ):
+            with tempfile.NamedTemporaryFile("w", delete=False) as handle:
+                handle.write(content)
+                paths[name] = handle.name
+        try:
+            self.assertTrue(
+                trigger_cert_chain_verify(self.logger, leaf_pem, None, paths["ca"])
+            )
+            self.assertTrue(
+                trigger_cert_chain_verify(self.logger, skewed_pem, None, paths["ca"])
+            )
+            for pem in (expired_pem, future_pem):
+                with self.assertLogs("test_a2c", level="WARNING") as lcm:
+                    self.assertFalse(
+                        trigger_cert_chain_verify(self.logger, pem, None, paths["ca"])
+                    )
+                self.assertIn(
+                    "WARNING:test_a2c:Trigger cert chain verify failed: certificate expired or not yet valid",
+                    lcm.output,
+                )
+            # expired issuer, once as trust anchor only and once also in the bundle
+            for bundle in (None, ca_old_pem):
+                with self.assertLogs("test_a2c", level="WARNING") as lcm:
+                    self.assertFalse(
+                        trigger_cert_chain_verify(
+                            self.logger, leaf_pem, bundle, paths["ca_old"]
+                        )
+                    )
+                self.assertIn(
+                    "WARNING:test_a2c:Trigger cert chain verify failed: no issuer for leaf/cert",
+                    lcm.output,
+                )
+            # the renewed ca certificate is used although its expired twin comes first
+            with self.assertLogs("test_a2c", level="WARNING") as lcm:
+                self.assertTrue(
+                    trigger_cert_chain_verify(
+                        self.logger, leaf_pem, ca_old_pem, paths["ca_both"]
+                    )
+                )
+            self.assertIn(
+                "WARNING:test_a2c:Trigger cert chain verify: ignoring 2 expired or not yet valid certificate(s) from cert_bundle/ca_cert",
+                lcm.output,
+            )
+        finally:
+            for path in paths.values():
+                os.unlink(path)
+
+    def test_086_cert_validity_period_ok_legacy_cryptography(self):
+        """_cert_validity_period_ok handles the naive dates of cryptography < 42"""
+        import datetime
+        from acme2certifier.acme_srv.helpers.trigger_auth import (
+            _cert_validity_period_ok,
+        )
+
+        now = datetime.datetime.now(datetime.timezone.utc)
+        naive_now = now.replace(tzinfo=None)
+        cert = Mock(spec=["not_valid_before", "not_valid_after"])
+        cert.not_valid_before = naive_now - datetime.timedelta(days=2)
+        cert.not_valid_after = naive_now + datetime.timedelta(days=1)
+        self.assertTrue(_cert_validity_period_ok(cert, now))
+        cert.not_valid_after = naive_now - datetime.timedelta(days=1)
+        self.assertFalse(_cert_validity_period_ok(cert, now))
+
+    def test_087_matched_certificates_store_logs_issuance(self):
+        """a certificate stored via trigger is logged as issued"""
+        with (
+            patch.object(self.trigger, "_certificate_record_add", return_value=True),
+            patch.object(self.trigger, "_success_hook_error", return_value=None),
+            patch.object(self.trigger, "_order_status_valid_set") as mock_valid,
+            patch.object(self.trigger, "_certificate_issuance_log") as mock_log,
+        ):
+            self.trigger._matched_certificates_store(
+                [{"cert_name": "cert_name", "order_name": "order_name"}],
+                "bundle",
+                "raw",
+            )
+        mock_valid.assert_called_once_with("order_name")
+        mock_log.assert_called_once_with("cert_name", "raw", "order_name")
+
+    def test_088_matched_certificates_store_not_stored_no_issuance_log(self):
+        """a failing certificate store leaves no issuance record"""
+        with (
+            patch.object(self.trigger, "_certificate_record_add", return_value=False),
+            patch.object(self.trigger, "_certificate_issuance_log") as mock_log,
+            patch.object(self.trigger, "_order_status_valid_set") as mock_valid,
+        ):
+            self.assertFalse(
+                self.trigger._matched_certificates_store(
+                    [{"cert_name": "cert_name", "order_name": "order_name"}],
+                    "bundle",
+                    "raw",
+                )
+            )
+        mock_log.assert_not_called()
+        mock_valid.assert_not_called()
+
+    @patch("acme2certifier.acme_srv.trigger.Certificate")
+    def test_089_certificate_issuance_log(self, mock_certificate):
+        """the record goes through Certificate.log_certificate_issuance()"""
+        certificate = mock_certificate.return_value.__enter__.return_value
+        self.trigger._certificate_issuance_log("cert_name", "raw", "order_name")
+        certificate.log_certificate_issuance.assert_called_once_with(
+            "cert_name", "raw", "order_name"
+        )
+
+    def test_090_matched_certificates_store_success_hook_failed(self):
+        """a failing success_hook invalidates the order and skips the issuance log"""
+        with (
+            patch.object(self.trigger, "_certificate_record_add", return_value=True),
+            patch.object(
+                self.trigger,
+                "_success_hook_error",
+                return_value=(None, "success_hook_error", "success-hook failed"),
+            ),
+            patch.object(self.trigger, "_order_status_valid_set") as mock_valid,
+            patch.object(self.trigger, "_order_status_invalid_set") as mock_invalid,
+            patch.object(self.trigger, "_certificate_issuance_log") as mock_log,
+        ):
+            self.assertTrue(
+                self.trigger._matched_certificates_store(
+                    [
+                        {
+                            "cert_name": "cert_name",
+                            "order_name": "order_name",
+                            "csr": "csr",
+                        }
+                    ],
+                    "bundle",
+                    "raw",
+                )
+            )
+        mock_invalid.assert_called_once_with("order_name")
+        mock_valid.assert_not_called()
+        mock_log.assert_not_called()
+
+    @patch("acme2certifier.acme_srv.trigger.Certificate")
+    def test_091_success_hook_error(self, mock_certificate):
+        """trigger success_hook runs through Certificate.run_success_hook()"""
+        certificate = mock_certificate.return_value.__enter__.return_value
+        certificate.run_success_hook.return_value = None
+        self.assertIsNone(
+            self.trigger._success_hook_error(
+                "cert_name", "order_name", "csr", "bundle", "raw"
+            )
+        )
+        certificate.run_success_hook.assert_called_once_with(
+            "cert_name", "order_name", "csr", "bundle", "raw", None
+        )
 
 
 if __name__ == "__main__":

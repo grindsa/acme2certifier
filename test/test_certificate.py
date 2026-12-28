@@ -4170,7 +4170,9 @@ class TestCertificate(unittest.TestCase):
             result = self.cert.poll_certificate_status("cert", "poll", "csr", "order")
         self.assertEqual(1, result)
         mock_rewrite.assert_called_once_with(None, "bundle", "raw", factory, "csr")
-        mock_ok.assert_called_once_with("cert", "rewritten", "raw", "order", "poll")
+        mock_ok.assert_called_once_with(
+            "cert", "rewritten", "raw", "order", "poll", "csr"
+        )
 
     def test_259_poll_certificate_status_rewrite_failure(self):
         """poll rewrite failure is handled as a failed poll"""
@@ -5806,6 +5808,101 @@ class TestCertificate(unittest.TestCase):
         self.assertEqual(123, result)
         mock_store.assert_called_once_with(
             "cert_name", "cert", "raw", 1, 2, "poll_identifier"
+        )
+
+    def test_345_log_certificate_issuance_disabled(self):
+        """Nothing is logged while cert_operations_log is unset."""
+        self.cert.config.cert_operations_log = None
+        with patch.object(
+            self.cert.certificate_logger, "log_certificate_issuance"
+        ) as mock_log:
+            self.cert.log_certificate_issuance("cert_name", "raw", "order_name")
+            mock_log.assert_not_called()
+
+    def test_346_log_certificate_issuance_enabled(self):
+        """With cert_operations_log set the issuance is handed to the logger."""
+        self.cert.config.cert_operations_log = "json"
+        with patch.object(
+            self.cert.certificate_logger, "log_certificate_issuance"
+        ) as mock_log:
+            self.cert.log_certificate_issuance("cert_name", "raw", "order_name", True)
+            mock_log.assert_called_once_with("cert_name", "raw", "order_name", True)
+
+    def test_347_handle_successful_certificate_poll_logs_issuance(self):
+        """A polled certificate that was stored is logged as issued."""
+        self.cert.config.cert_operations_log = "json"
+        with (
+            patch.object(self.cert, "_store_certificate_in_database", return_value=123),
+            patch.object(self.cert, "run_success_hook", return_value=None),
+            patch.object(
+                self.cert.certificate_logger, "log_certificate_issuance"
+            ) as mock_log,
+        ):
+            result = self.cert._handle_successful_certificate_poll(
+                "cert_name", "cert", "raw", "order_name"
+            )
+            self.assertEqual(result, 123)
+            mock_log.assert_called_once_with("cert_name", "raw", "order_name", False)
+
+    def test_348_handle_successful_certificate_poll_not_stored_no_issuance_log(self):
+        """A polled certificate that could not be stored is not logged as issued."""
+        self.cert.config.cert_operations_log = "json"
+        with (
+            patch.object(
+                self.cert, "_store_certificate_in_database", return_value=None
+            ),
+            patch.object(
+                self.cert.certificate_logger, "log_certificate_issuance"
+            ) as mock_log,
+        ):
+            result = self.cert._handle_successful_certificate_poll(
+                "cert_name", "cert", "raw", "order_name"
+            )
+            self.assertIsNone(result)
+            mock_log.assert_not_called()
+
+    def test_349_handle_successful_certificate_poll_success_hook_failed(self):
+        """A failing success_hook invalidates the order and skips the issuance log."""
+        self.cert.config.cert_operations_log = "json"
+        with (
+            patch.object(self.cert, "_store_certificate_in_database", return_value=123),
+            patch.object(
+                self.cert,
+                "run_success_hook",
+                return_value=(None, "success_hook_error", "success-hook failed"),
+            ),
+            patch.object(self.cert, "_update_order_status") as mock_update,
+            patch.object(
+                self.cert.certificate_logger, "log_certificate_issuance"
+            ) as mock_log,
+        ):
+            result = self.cert._handle_successful_certificate_poll(
+                "cert_name", "cert", "raw", "order_name", "poll", "csr"
+            )
+        self.assertIsNone(result)
+        mock_update.assert_called_once_with({"name": "order_name", "status": "invalid"})
+        mock_log.assert_not_called()
+        self.mock_repository.order_update.assert_not_called()
+
+    def test_350_run_success_hook_failed(self):
+        """run_success_hook returns the enroll error tuple when the hook fails."""
+        self.cert.hooks = MagicMock()
+        self.cert.hooks.success_hook.side_effect = Exception("success_hook failed")
+        self.cert.config.ignore_success_hook_failure = False
+        error = self.cert.run_success_hook(
+            "cert_name", "order", "csr", "cert", "raw", "poll"
+        )
+        self.assertEqual(error, (None, "success_hook_error", "success-hook failed"))
+
+    def test_351_run_success_hook_failed_ignored(self):
+        """ignore_success_hook_failure lets a failing hook return no error."""
+        self.cert.hooks = MagicMock()
+        self.cert.hooks.success_hook.side_effect = Exception("success_hook failed")
+        self.cert.config.ignore_success_hook_failure = True
+        self.assertIsNone(
+            self.cert.run_success_hook(
+                "cert_name", "order", "csr", "cert", "raw", "poll"
+            )
         )
 
 

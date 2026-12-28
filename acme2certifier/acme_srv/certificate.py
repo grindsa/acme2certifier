@@ -1784,6 +1784,56 @@ class Certificate(object):
         self.logger.debug("Certificate._store_certificate_and_update_order() ended")
         return (result, error)
 
+    def log_certificate_issuance(
+        self,
+        certificate_name: str,
+        certificate_raw: str,
+        order_name: str,
+        cert_reusage: bool = False,
+    ) -> None:
+        """Write the issuance record when cert_operations_log is enabled."""
+        if self.config.cert_operations_log:
+            try:
+                self.certificate_logger.log_certificate_issuance(
+                    certificate_name, certificate_raw, order_name, cert_reusage
+                )
+            except Exception as log_exc:
+                self.logger.error(
+                    "Exception during log_certificate_issuance: %s", log_exc
+                )
+
+    def run_success_hook(
+        self,
+        certificate_name: str,
+        order_name: str,
+        csr: Optional[str],
+        certificate: str,
+        certificate_raw: str,
+        poll_identifier: Optional[str] = None,
+    ) -> Optional[Tuple[None, str, str]]:
+        """Run success_hook after a certificate was stored."""
+        if not self.hooks:
+            return None
+        try:
+            self.hooks.success_hook(
+                certificate_name,
+                order_name,
+                csr,
+                certificate,
+                certificate_raw,
+                poll_identifier,
+            )
+            self.logger.debug("Certificate.run_success_hook: success_hook successful")
+        except Exception as err:
+            self.logger.error("Exception during success_hook execution: %s", err)
+            if not self.config.ignore_success_hook_failure:
+                return (
+                    None,
+                    "success_hook_error",
+                    self._hook_failure_detail("success-hook failed", err),
+                )
+        return None
+
     def _resolve_client_enrollment_error(
         self, raw_error: str, poll_identifier: Optional[str]
     ) -> Tuple[str, str]:
@@ -1964,15 +2014,9 @@ class Certificate(object):
                 )
                 if error:
                     return error
-                elif self.config.cert_operations_log:
-                    try:
-                        self.certificate_logger.log_certificate_issuance(
-                            certificate_name, certificate_raw, order_name, cert_reusage
-                        )
-                    except Exception as log_exc:
-                        self.logger.error(
-                            "Exception during log_certificate_issuance: %s", log_exc
-                        )
+                self.log_certificate_issuance(
+                    certificate_name, certificate_raw, order_name, cert_reusage
+                )
 
             else:
                 self.logger.error(
@@ -3147,6 +3191,7 @@ class Certificate(object):
         certificate_raw: str,
         order_name: str,
         poll_identifier: Optional[str] = None,
+        csr: Optional[str] = None,
     ) -> Optional[int]:
         """Handle successful certificate polling result"""
         try:
@@ -3172,7 +3217,23 @@ class Certificate(object):
                 )
                 return None
 
-            # Update order status to valid
+            hook_error = self.run_success_hook(
+                certificate_name,
+                order_name,
+                csr,
+                certificate,
+                certificate_raw,
+                poll_identifier,
+            )
+            if hook_error:
+                self.logger.debug(
+                    "Certificate._handle_successful_certificate_poll(): invalidating order as success_hook failed: %s",
+                    order_name,
+                )
+                self._update_order_status({"name": order_name, "status": "invalid"})
+                return None
+
+            # Update order status to valid only after success_hook returned
             try:
                 self.repository.order_update({"name": order_name, "status": "valid"})
             except Exception as err:
@@ -3180,6 +3241,9 @@ class Certificate(object):
                     f"{DB_ERROR_MSG} updating order status during polling: %s", err
                 )
                 # Continue execution as certificate was stored successfully
+
+            # Issuance record only for a certificate that was stored
+            self.log_certificate_issuance(certificate_name, certificate_raw, order_name)
 
             return result
 
@@ -3287,6 +3351,7 @@ class Certificate(object):
                         certificate_raw,
                         order_name,
                         poll_identifier,
+                        csr,
                     )
             else:
                 self._handle_failed_certificate_poll(

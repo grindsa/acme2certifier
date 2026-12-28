@@ -26,12 +26,14 @@ def main() -> None:
                     cert.get("order__name"),
                 )
                 continue
-            certificate.poll(
-                cert["name"],
-                poll_identifier,
-                cert["csr"],
-                cert["order__name"],
-            )
+            # one Certificate per row: email_hooks send at most one mail per object
+            with Certificate(debug, "foo", logger) as poller:
+                poller.poll(
+                    cert["name"],
+                    poll_identifier,
+                    cert["csr"],
+                    cert["order__name"],
+                )
 
 
 if __name__ == "__main__":
