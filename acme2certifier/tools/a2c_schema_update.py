@@ -99,13 +99,18 @@ def update_status_fields() -> bool:
     exit_code = 0
     print("adding additional status fields to table...")
 
-    for status in STATUS_LIST:
+    # status ids are fixed numbers (fixtures/status.yaml, 5 is valid): write the id
+    # with each row, otherwise a row that fails moves all later rows one id down
+    for status_id, status in enumerate(STATUS_LIST, start=1):
         try:
             _, _SCREATED = Status.objects.update_or_create(
-                name=status, defaults={"name": status}
+                name=status, defaults={"id": status_id, "name": status}
             )
         except Exception as e:
-            print(f"Error updating status '{status}': {e}", file=sys.stderr)
+            print(
+                f"Error updating status '{status}' (id {status_id}): {e}",
+                file=sys.stderr,
+            )
             exit_code = 1
 
     return exit_code == 0

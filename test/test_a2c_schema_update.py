@@ -536,6 +536,32 @@ class TestA2CSchemaUpdate(unittest.TestCase):
         stdout = [c[0][0] for c in mock_print.call_args_list]
         self.assertIn("Django database update completed with errors.", stdout)
 
+    @patch("builtins.print")
+    def test_033_update_status_fields_fixed_ids(self, mock_print):
+        """update_status_fields seeds every status with the id of the fixture"""
+        from acme2certifier.tools import a2c_schema_update as mod
+
+        mock_status = MagicMock()
+        # the first row fails: the seven rows behind it have to keep their ids
+        mock_status.objects.update_or_create.side_effect = [
+            Exception("database is locked")
+        ] + [(MagicMock(), True)] * 7
+        mod.Status = mock_status
+
+        self.assertFalse(mod.update_status_fields())
+        self.assertEqual(
+            mock_status.objects.update_or_create.call_args_list,
+            [
+                call(name=name, defaults={"id": pk, "name": name})
+                for pk, name in enumerate(mod.STATUS_LIST, start=1)
+            ],
+        )
+        self.assertEqual(
+            mod.STATUS_LIST.index("valid") + 1, 5, "jwk_load expects valid to be id 5"
+        )
+        printed = " ".join(str(c) for c in mock_print.call_args_list)
+        self.assertIn("Error updating status 'invalid' (id 1)", printed)
+
 
 if __name__ == "__main__":
     unittest.main()
