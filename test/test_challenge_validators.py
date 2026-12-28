@@ -1469,7 +1469,9 @@ class TestTlsAlpnChallengeValidator(unittest.TestCase):
             self.assertIsNone(result.error_message)
 
             # Verify function calls
-            mock_fqdn_resolve.assert_called_once_with(self.logger, "example.com", None)
+            mock_fqdn_resolve.assert_called_once_with(
+                self.logger, "example.com", None, catch_all=True
+            )
             mock_sha256_hash_hex.assert_called_once_with(
                 self.logger, "test_token.test_thumb"
             )
@@ -1933,6 +1935,113 @@ class TestTlsAlpnChallengeValidator(unittest.TestCase):
                 '{"status": 403, "type": "urn:ietf:params:acme:error:incorrectResponse", "detail": "TLS-ALPN-01 validation failed"}'
             },
             errors,
+        )
+
+    @patch("acme2certifier.acme_srv.helper.servercert_get")
+    def test_070_tls_alpn_blocks_private_ip_identifier_when_enabled(
+        self, mock_servercert_get
+    ):
+        """Non-global IP identifier is rejected before connect when block_private is on."""
+        context = ChallengeContext(
+            challenge_name="chal-ip-priv",
+            token="tok",
+            jwk_thumbprint="thumb",
+            authorization_type="ip",
+            authorization_value="127.0.0.1",
+            options={"http01_block_private_ips": True},
+        )
+        result = self.validator.perform_validation(context)
+        self.assertFalse(result.success)
+        self.assertTrue(result.invalid)
+        self.assertEqual(
+            json.loads(result.error_message),
+            {
+                "status": 400,
+                "type": "urn:ietf:params:acme:error:rejectedIdentifier",
+                "detail": "No allowed address for TLS-ALPN-01 validation",
+            },
+        )
+        mock_servercert_get.assert_not_called()
+
+    @patch("acme2certifier.acme_srv.helper.servercert_get")
+    @patch("acme2certifier.acme_srv.helper.fqdn_resolve")
+    def test_071_tls_alpn_blocks_private_dns_target_when_enabled(
+        self, mock_fqdn_resolve, mock_servercert_get
+    ):
+        """DNS identifier resolving only to private IPs is rejected before connect."""
+        mock_fqdn_resolve.return_value = (["10.20.30.40"], False, None)
+        context = ChallengeContext(
+            challenge_name="chal-dns-priv",
+            token="tok",
+            jwk_thumbprint="thumb",
+            authorization_type="dns",
+            authorization_value="internal.example.test",
+            options={"http01_block_private_ips": True},
+        )
+        result = self.validator.perform_validation(context)
+        self.assertFalse(result.success)
+        self.assertTrue(result.invalid)
+        self.assertIn("rejectedIdentifier", result.error_message)
+        self.assertIn("TLS-ALPN-01 validation", result.error_message)
+        mock_servercert_get.assert_not_called()
+        mock_fqdn_resolve.assert_called_once_with(
+            self.logger, "internal.example.test", None, catch_all=True
+        )
+
+    @patch("acme2certifier.acme_srv.helper.servercert_get")
+    @patch("acme2certifier.acme_srv.helper.fqdn_resolve")
+    def test_072_tls_alpn_filters_private_ip_and_pins_global_ip(
+        self, mock_fqdn_resolve, mock_servercert_get
+    ):
+        """Mixed private + global DNS answer pins the first global IP when blocking is on."""
+        mock_fqdn_resolve.return_value = (
+            ["10.20.30.40", "93.184.216.34"],
+            False,
+            None,
+        )
+        mock_servercert_get.return_value = ("mock_cert", "acme-tls/1")
+        with patch.object(
+            self.validator, "_validate_certificate_extensions", return_value=True
+        ):
+            context = ChallengeContext(
+                challenge_name="chal-dns-mixed",
+                token="tok",
+                jwk_thumbprint="thumb",
+                authorization_type="dns",
+                authorization_value="mixed.example.test",
+                options={"http01_block_private_ips": True},
+            )
+            result = self.validator.perform_validation(context)
+        self.assertTrue(result.success)
+        self.assertEqual(
+            mock_servercert_get.call_args.kwargs.get("connect_host"),
+            "93.184.216.34",
+        )
+
+    @patch("acme2certifier.acme_srv.helper.servercert_get")
+    @patch("acme2certifier.acme_srv.helper.ip_validate")
+    def test_073_tls_alpn_allows_private_ip_by_default(
+        self, mock_ip_validate, mock_servercert_get
+    ):
+        """Default enterprise mode still connects to RFC1918 IP identifiers."""
+        mock_ip_validate.return_value = ("192.168.1.1", False)
+        mock_servercert_get.return_value = ("mock_cert", "acme-tls/1")
+        with patch.object(
+            self.validator, "_validate_certificate_extensions", return_value=True
+        ):
+            context = ChallengeContext(
+                challenge_name="chal-ip-default",
+                token="tok",
+                jwk_thumbprint="thumb",
+                authorization_type="ip",
+                authorization_value="192.168.1.1",
+            )
+            result = self.validator.perform_validation(context)
+        self.assertTrue(result.success)
+        mock_servercert_get.assert_called_once()
+        self.assertEqual(
+            mock_servercert_get.call_args.kwargs.get("connect_host"),
+            "192.168.1.1",
         )
 
 

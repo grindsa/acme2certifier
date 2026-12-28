@@ -14,6 +14,7 @@ TLS_ALPN_VALIDATION_FAILED_LOG = (
 )
 ACME_TLS_ALPN_PROTOCOL = "acme-tls/1"
 ACME_ERROR_INCORRECT_RESPONSE = "urn:ietf:params:acme:error:incorrectResponse"
+TLS_ALPN_NO_ALLOWED_ADDRESS = "No allowed address for TLS-ALPN-01 validation"
 
 
 class TlsAlpnChallengeValidator(ChallengeValidator):
@@ -38,8 +39,10 @@ class TlsAlpnChallengeValidator(ChallengeValidator):
         self.logger.debug("TlsAlpnChallengeValidator.perform_validation()")
         try:
             from acme2certifier.acme_srv.helper import (
+                filter_http01_target_ips,
                 fqdn_resolve,
                 ip_validate,
+                normalize_resolved_ips,
                 proxy_check,
                 servercert_get,
                 sha256_hash_hex,
@@ -53,7 +56,11 @@ class TlsAlpnChallengeValidator(ChallengeValidator):
             )
 
         sni, connect_host, early_failure = self._resolve_target(
-            context, fqdn_resolve, ip_validate
+            context,
+            fqdn_resolve,
+            ip_validate,
+            normalize_resolved_ips,
+            filter_http01_target_ips,
         )
         if early_failure is not None:
             return early_failure
@@ -144,13 +151,56 @@ class TlsAlpnChallengeValidator(ChallengeValidator):
             },
         )
 
+    def _filter_target_ips(
+        self,
+        context: ChallengeContext,
+        target_ips: List[str],
+        filter_http01_target_ips,
+    ) -> Tuple[Optional[str], Optional[ValidationResult]]:
+        """Reject non-global targets when http01_block_private_ips is enabled."""
+        allowed_ips, filter_error = filter_http01_target_ips(
+            self.logger, target_ips, block_private=True
+        )
+        if filter_error or not allowed_ips:
+            self.logger.warning(
+                TLS_ALPN_VALIDATION_FAILED_LOG,
+                context.challenge_name,
+                context.authorization_value,
+                filter_error or TLS_ALPN_NO_ALLOWED_ADDRESS,
+            )
+            return (
+                None,
+                ValidationResult(
+                    success=False,
+                    invalid=True,
+                    error_message=json.dumps(
+                        {
+                            "status": 400,
+                            "type": "urn:ietf:params:acme:error:rejectedIdentifier",
+                            "detail": TLS_ALPN_NO_ALLOWED_ADDRESS,
+                        }
+                    ),
+                    details={
+                        "identifier": context.authorization_value,
+                        "resolved_ips": target_ips,
+                        "http01_block_private_ips": True,
+                    },
+                ),
+            )
+        return allowed_ips[0], None
+
     def _resolve_target(
         self,
         context: ChallengeContext,
         fqdn_resolve,
         ip_validate,
+        normalize_resolved_ips,
+        filter_http01_target_ips,
     ) -> Tuple[Optional[str], Optional[str], Optional[ValidationResult]]:
         """Return (sni, connect_host, early_failure)."""
+        block_private = bool(
+            (context.options or {}).get("http01_block_private_ips", False)
+        )
         if context.authorization_type == "dns":
             if "@" in (context.authorization_value or ""):
                 detail = "TLS-ALPN-01 identifier is not a DNS name"
@@ -177,7 +227,10 @@ class TlsAlpnChallengeValidator(ChallengeValidator):
                     ),
                 )
             resolved, invalid, error_msg = fqdn_resolve(
-                self.logger, context.authorization_value, context.dns_servers
+                self.logger,
+                context.authorization_value,
+                context.dns_servers,
+                catch_all=True,
             )
             if invalid:
                 detail = (
@@ -206,6 +259,15 @@ class TlsAlpnChallengeValidator(ChallengeValidator):
                         ),
                     ),
                 )
+            if block_private:
+                connect_host, failure = self._filter_target_ips(
+                    context,
+                    normalize_resolved_ips(resolved),
+                    filter_http01_target_ips,
+                )
+                if failure is not None:
+                    return None, None, failure
+                return context.authorization_value, connect_host, None
             connect_host = self._first_resolved_ip(resolved)
             return context.authorization_value, connect_host, None
 
@@ -235,6 +297,15 @@ class TlsAlpnChallengeValidator(ChallengeValidator):
                         details={"ip": context.authorization_value},
                     ),
                 )
+            if block_private:
+                connect_host, failure = self._filter_target_ips(
+                    context,
+                    [context.authorization_value],
+                    filter_http01_target_ips,
+                )
+                if failure is not None:
+                    return None, None, failure
+                return sni, connect_host, None
             # IP identifier: connect directly to the address
             return sni, context.authorization_value, None
 
