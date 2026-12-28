@@ -13,10 +13,6 @@ services:
       - "--certificatesresolvers.a2c.acme.caserver=https://acme-srv.acme/directory"
       - "--certificatesresolvers.a2c.acme.email=grindsa@foo.bar"
       - "--certificatesresolvers.a2c.acme.storage=/letsencrypt/acme.json"
-    ports:
-      - "80:80"
-      - "443:443"
-      - "8080:8080"
     environment:
       - LEGO_CA_CERTIFICATES=/tmp/certs/acme2certifier_cabundle.pem
 
