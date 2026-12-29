@@ -22,6 +22,8 @@ from acme2certifier.acme_srv.helpers.network import (
     fqdn_resolve,
     get_url,
     header_info_get,
+    normalize_request_url,
+    protected_url_matches_request,
     proxy_check,
     proxystring_convert,
     request_operation,
@@ -3783,3 +3785,11 @@ def test_290_helper_get_url_xforwarded_normalized(
         "wsgi.url_scheme": "http",
     }
     assert "https://http_host" == get_url(data_dic, False)
+
+
+def test_291_invalid_urls_never_match() -> None:
+    """Two parsing failures must not compare equal."""
+    invalid = "https://["
+    assert normalize_request_url(invalid) == ""
+    assert not protected_url_matches_request(invalid, invalid)
+    assert not protected_url_matches_request("https://example.test", invalid)

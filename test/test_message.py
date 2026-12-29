@@ -959,10 +959,10 @@ class TestACMEHandler(unittest.TestCase):
 
     def test_052_reject_mixed_kid_and_jwk_helper(self):
         """Helper returns None when only one of kid/jwk is present"""
-        self.assertIsNone(self.message._reject_mixed_kid_and_jwk({"kid": "x"}))
-        self.assertIsNone(self.message._reject_mixed_kid_and_jwk({"jwk": {}}))
-        self.assertIsNone(self.message._reject_mixed_kid_and_jwk({}))
-        rejected = self.message._reject_mixed_kid_and_jwk({"kid": "x", "jwk": {}})
+        self.assertIsNone(self.message._reject_invalid_key_headers({"kid": "x"}))
+        self.assertIsNone(self.message._reject_invalid_key_headers({"jwk": {}}))
+        self.assertIsNone(self.message._reject_invalid_key_headers({}))
+        rejected = self.message._reject_invalid_key_headers({"kid": "x", "jwk": {}})
         self.assertEqual(400, rejected[0])
 
     @patch("acme2certifier.acme_srv.message.decode_message")
@@ -1418,6 +1418,33 @@ class TestACMEHandler(unittest.TestCase):
                 message.check('{"foo" : "bar"}'),
             )
         self.assertFalse(message.repo.account_update.called)
+
+    @patch("acme2certifier.acme_srv.message.decode_message")
+    def test_076_malformed_protected_headers(self, mock_decode: MagicMock) -> None:
+        """Reject invalid URL and kid values before checking the nonce."""
+        target = "http://tester.local/acme/acct/1"
+        for field, value in (
+            ("url", "https://["),
+            ("url", 1),
+            ("kid", 1),
+            ("kid", None),
+        ):
+            with self.subTest(field=field, value=value):
+                protected = {"url": target, "kid": target, field: value}
+                mock_decode.return_value = (True, None, protected, {}, "sig")
+                with patch.object(self.message.nonce, "check") as nonce:
+                    result = self.message.check("{}", request_url=target)
+                    nonce.assert_not_called()
+                self.assertEqual(
+                    (400, "urn:ietf:params:acme:error:malformed"), result[:2]
+                )
+
+    @patch("acme2certifier.acme_srv.message.decode_message")
+    def test_077_cli_rejects_non_string_kid(self, mock_decode: MagicMock) -> None:
+        """CLI requests must reject invalid kid types before account extraction."""
+        mock_decode.return_value = (True, None, {"kid": ["account"]}, {}, "sig")
+        result = self.message.cli_check("{}")
+        self.assertEqual((400, "urn:ietf:params:acme:error:malformed"), result[:2])
 
 
 class TestAccountRepository(unittest.TestCase):

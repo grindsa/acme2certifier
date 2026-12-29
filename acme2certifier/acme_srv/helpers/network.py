@@ -1763,9 +1763,12 @@ def get_url(environ: Dict[str, str], include_path: bool = False) -> str:
 
 def normalize_request_url(url: str) -> str:
     """Normalize an absolute URL for RFC 8555 §6.4 comparison."""
-    if not url:
+    if not isinstance(url, str) or not url.strip():
         return ""
-    parsed = urlparse(url.strip())
+    try:
+        parsed = urlparse(url.strip())
+    except ValueError:
+        return ""
     path = parsed.path.rstrip("/") or "/"
     return urlunparse(
         (
@@ -1781,7 +1784,8 @@ def normalize_request_url(url: str) -> str:
 
 def protected_url_matches_request(protected_url: str, request_url: str) -> bool:
     """True when protected JWS url equals the HTTP request target (RFC 8555 §6.4)."""
-    return normalize_request_url(protected_url) == normalize_request_url(request_url)
+    normalized = normalize_request_url(protected_url)
+    return bool(normalized) and normalized == normalize_request_url(request_url)
 
 
 def parse_url(logger: logging.Logger, url: str) -> Dict[str, str]:
