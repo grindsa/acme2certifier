@@ -500,3 +500,26 @@ class TestCrypto:
         assert not ok
         assert "Algorithm not allowed" in detail, detail
         assert any("Message verification failed" in line for line in lcm.output)
+
+    def test_044_decode_message_normalization_recursion_error(
+        self, logger: logging.Logger
+    ) -> None:
+        """A normalization failure must discard all partially decoded fields."""
+        message = json.dumps(
+            {
+                "protected": b64_url_encode(logger, '{"alg":"RS256"}').decode(),
+                "payload": b64_url_encode(logger, '{"Key":"value"}').decode(),
+                "signature": b64_url_encode(logger, "signature").decode(),
+            }
+        )
+        with patch(
+            "acme2certifier.acme_srv.helpers.crypto.dkeys_lower",
+            side_effect=RecursionError("nested payload"),
+        ):
+            assert decode_message(logger, message) == (
+                False,
+                "nested payload",
+                {},
+                {},
+                None,
+            )

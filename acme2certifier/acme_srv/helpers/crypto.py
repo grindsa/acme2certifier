@@ -85,6 +85,8 @@ def decode_message(
         else:
             payload = {}
         signature = jwstoken.objects["signature"]
+        if payload:
+            payload = dkeys_lower(payload)
         result = True
     except Exception as err:
         logger.error("Error during message decoding %s", err)
@@ -93,8 +95,6 @@ def decode_message(
         payload = {}
         signature = None
 
-    if payload:
-        payload = dkeys_lower(payload)
     return (result, error, protected, payload, signature)
 
 
