@@ -2044,6 +2044,33 @@ class TestTlsAlpnChallengeValidator(unittest.TestCase):
             "192.168.1.1",
         )
 
+    @patch("acme2certifier.acme_srv.helper.servercert_get")
+    @patch("acme2certifier.acme_srv.helper.ip_validate")
+    def test_074_tls_alpn_pins_global_ip_identifier_when_blocking_enabled(
+        self, mock_ip_validate, mock_servercert_get
+    ):
+        """A global IP identifier is pinned as the connect host when blocking is on."""
+        mock_ip_validate.return_value = ("93.184.216.34", False)
+        mock_servercert_get.return_value = ("mock_cert", "acme-tls/1")
+        with patch.object(
+            self.validator, "_validate_certificate_extensions", return_value=True
+        ):
+            context = ChallengeContext(
+                challenge_name="chal-ip-global",
+                token="tok",
+                jwk_thumbprint="thumb",
+                authorization_type="ip",
+                authorization_value="93.184.216.34",
+                options={"http01_block_private_ips": True},
+            )
+            result = self.validator.perform_validation(context)
+        self.assertTrue(result.success)
+        mock_servercert_get.assert_called_once()
+        self.assertEqual(
+            mock_servercert_get.call_args.kwargs.get("connect_host"),
+            "93.184.216.34",
+        )
+
 
 class TestEmailReplyChallengeValidator(unittest.TestCase):
     """Test cases for EmailReplyChallengeValidator"""

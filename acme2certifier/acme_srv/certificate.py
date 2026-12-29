@@ -308,20 +308,23 @@ class CertificateConfiguration:
     ca_error_details_forward: bool = False
 
 
+_HOOKS_UNAVAILABLE_MSG = "enrollment hooks could not be loaded"
+
+
 class HooksUnavailable:
     """Placeholder for configured hooks which failed to load: every hook fails"""
 
     def pre_hook(self, *_args: Any, **_kwargs: Any) -> None:
         """fail the same way a hook raising an exception does"""
-        raise RuntimeError("enrollment hooks could not be loaded")
+        raise RuntimeError(_HOOKS_UNAVAILABLE_MSG)
 
     def success_hook(self, *_args: Any, **_kwargs: Any) -> None:
         """fail the same way a hook raising an exception does"""
-        raise RuntimeError("enrollment hooks could not be loaded")
+        raise RuntimeError(_HOOKS_UNAVAILABLE_MSG)
 
     def post_hook(self, *_args: Any, **_kwargs: Any) -> None:
         """fail the same way a hook raising an exception does"""
-        raise RuntimeError("enrollment hooks could not be loaded")
+        raise RuntimeError(_HOOKS_UNAVAILABLE_MSG)
 
 
 class Certificate(object):
@@ -1143,9 +1146,7 @@ class Certificate(object):
         try:
             unbound_list = csr_unbound_subject_get(self.logger, csr)
         except Exception as err_:
-            self.logger.warning(
-                "Error while reading CSR subject attributes: %s", err_
-            )
+            self.logger.warning("Error while reading CSR subject attributes: %s", err_)
             return True
 
         result = bool(unbound_list)

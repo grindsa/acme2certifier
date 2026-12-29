@@ -35,6 +35,21 @@ DUMP_TABLES: Tuple[str, ...] = (
     "nonce",
 )
 
+# Static SELECT statements for DUMP_TABLES: SQLite cannot bind identifiers,
+# so table names never come from caller-controlled strings.
+_DUMP_TABLE_SELECT_SQL: Dict[str, str] = {
+    "status": 'SELECT * FROM "status"',
+    "account": 'SELECT * FROM "account"',
+    "orders": 'SELECT * FROM "orders"',
+    "authorization": 'SELECT * FROM "authorization"',
+    "challenge": 'SELECT * FROM "challenge"',
+    "certificate": 'SELECT * FROM "certificate"',
+    "cliaccount": 'SELECT * FROM "cliaccount"',
+    "cahandler": 'SELECT * FROM "cahandler"',
+    "housekeeping": 'SELECT * FROM "housekeeping"',
+    "nonce": 'SELECT * FROM "nonce"',
+}
+
 EXPECTED_STATUS: Dict[int, str] = {
     1: "invalid",
     2: "pending",
@@ -363,9 +378,10 @@ def _table_exists(conn: sqlite3.Connection, table: str) -> bool:
 
 def _fetch_table(conn: sqlite3.Connection, table: str) -> List[Dict[str, Any]]:
     """Fetch all rows from *table* as dicts ordered by id when present."""
-    if not _table_exists(conn, table):
+    query = _DUMP_TABLE_SELECT_SQL.get(table)
+    if query is None or not _table_exists(conn, table):
         return []
-    cur = conn.execute(f'SELECT * FROM "{table}"')
+    cur = conn.execute(query)
     rows = [_row_to_dict(row) for row in cur.fetchall()]
     if rows and "id" in rows[0]:
         rows.sort(key=lambda r: int(r["id"]))

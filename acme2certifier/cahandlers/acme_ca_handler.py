@@ -64,6 +64,7 @@ from acme2certifier.acme_srv.helpers.global_variables import (
 
 _ZEROSSL_EAB_URL = "https://api.zerossl.com/acme/eab-credentials-email"
 _ACME_ERR_SERVER_INTERNAL = "urn:ietf:params:acme:error:serverInternal"
+_PROFILE_SYNC_ERROR = "Error during profile synchronization: %s"
 # a profile synchronization lasts as long as the CA takes to reply, while the
 # request stops waiting after 2s: never run more than one of them per process
 _PROFILES_SYNC_LOCK = Lock()
@@ -1470,13 +1471,13 @@ class CAhandler(object):
         self.logger.debug("CAhandler._revoke_or_fallback()")
 
         cert_der = b64_url_decode(self.logger, cert)
-        cert_obj = x509.load_der_x509_certificate(
-            cert_der, backend=default_backend()
-        )
+        cert_obj = x509.load_der_x509_certificate(cert_der, backend=default_backend())
         try:
             acmeclient.revoke(cert_obj, 1)
-        except TypeError as err:
-            # acme < 4 expects josepy.ComparableX509; a CA refusal is not TypeError
+        except (TypeError, AttributeError) as err:
+            # acme < 4 expects josepy.ComparableX509 and may raise AttributeError
+            # on cryptography certificates (missing .wrapped). A CA refusal is
+            # neither TypeError nor AttributeError.
             comparable = getattr(josepy, "ComparableX509", None)
             if comparable is None:
                 raise
@@ -1574,7 +1575,7 @@ class CAhandler(object):
                     raise ValueError("profiles is not a JSON object")
             except Exception as err:
                 # store nothing - a bad value would be served until the next sync
-                self.logger.error("Error during profile synchronization: %s", err)
+                self.logger.error(_PROFILE_SYNC_ERROR, err)
                 profiles_dic = None
 
             if profiles_dic is not None:
@@ -1587,7 +1588,7 @@ class CAhandler(object):
                 data_dic = {"name": "profiles", "value": profiles}
                 repository.profile_list_set(data_dic)
         else:
-            self.logger.error("Error during profile synchronization: %s", error)
+            self.logger.error(_PROFILE_SYNC_ERROR, error)
 
         self.logger.debug("CAhandler.synchronize_profiles() ended")
 
@@ -1603,7 +1604,7 @@ class CAhandler(object):
         try:
             self._synchronize_profiles(repository, acme_url, uts)
         except Exception as err:
-            self.logger.error("Error during profile synchronization: %s", err)
+            self.logger.error(_PROFILE_SYNC_ERROR, err)
         finally:
             _PROFILES_SYNC_LOCK.release()
 

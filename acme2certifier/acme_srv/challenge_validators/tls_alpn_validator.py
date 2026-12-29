@@ -5,7 +5,7 @@ Implements validation logic for TLS-ALPN-01 challenges according to RFC 8737.
 """
 
 import json
-from typing import List, Optional, Tuple, Union
+from typing import Dict, List, Optional, Tuple, Union
 
 from .base import ChallengeValidator, ChallengeContext, ValidationResult
 
@@ -189,127 +189,14 @@ class TlsAlpnChallengeValidator(ChallengeValidator):
             )
         return allowed_ips[0], None
 
-    def _resolve_target(
+    def _resolve_failure(
         self,
         context: ChallengeContext,
-        fqdn_resolve,
-        ip_validate,
-        normalize_resolved_ips,
-        filter_http01_target_ips,
-    ) -> Tuple[Optional[str], Optional[str], Optional[ValidationResult]]:
-        """Return (sni, connect_host, early_failure)."""
-        block_private = bool(
-            (context.options or {}).get("http01_block_private_ips", False)
-        )
-        if context.authorization_type == "dns":
-            if "@" in (context.authorization_value or ""):
-                detail = "TLS-ALPN-01 identifier is not a DNS name"
-                self.logger.warning(
-                    TLS_ALPN_VALIDATION_FAILED_LOG,
-                    context.challenge_name,
-                    context.authorization_value,
-                    detail,
-                )
-                return (
-                    None,
-                    None,
-                    ValidationResult(
-                        success=False,
-                        invalid=True,
-                        error_message=json.dumps(
-                            {
-                                "status": 400,
-                                "type": "urn:ietf:params:acme:error:malformed",
-                                "detail": detail,
-                            }
-                        ),
-                        details={"fqdn": context.authorization_value},
-                    ),
-                )
-            resolved, invalid, error_msg = fqdn_resolve(
-                self.logger,
-                context.authorization_value,
-                context.dns_servers,
-                catch_all=True,
-            )
-            if invalid:
-                detail = (
-                    f"DNS resolution failed: {error_msg}"
-                    if error_msg
-                    else "DNS resolution failed"
-                )
-                self.logger.warning(
-                    TLS_ALPN_VALIDATION_FAILED_LOG,
-                    context.challenge_name,
-                    context.authorization_value,
-                    detail,
-                )
-                return (
-                    None,
-                    None,
-                    ValidationResult(
-                        success=False,
-                        invalid=True,
-                        error_message=json.dumps(
-                            {
-                                "status": 400,
-                                "type": "urn:ietf:params:acme:error:dns",
-                                "detail": detail,
-                            }
-                        ),
-                    ),
-                )
-            if block_private:
-                connect_host, failure = self._filter_target_ips(
-                    context,
-                    normalize_resolved_ips(resolved),
-                    filter_http01_target_ips,
-                )
-                if failure is not None:
-                    return None, None, failure
-                return context.authorization_value, connect_host, None
-            connect_host = self._first_resolved_ip(resolved)
-            return context.authorization_value, connect_host, None
-
-        if context.authorization_type == "ip":
-            sni, invalid = ip_validate(self.logger, context.authorization_value)
-            if invalid:
-                detail = f"Invalid IP address: {context.authorization_value}"
-                self.logger.warning(
-                    TLS_ALPN_VALIDATION_FAILED_LOG,
-                    context.challenge_name,
-                    context.authorization_value,
-                    detail,
-                )
-                return (
-                    None,
-                    None,
-                    ValidationResult(
-                        success=False,
-                        invalid=True,
-                        error_message=json.dumps(
-                            {
-                                "status": 400,
-                                "type": "urn:ietf:params:acme:error:malformed",
-                                "detail": detail,
-                            }
-                        ),
-                        details={"ip": context.authorization_value},
-                    ),
-                )
-            if block_private:
-                connect_host, failure = self._filter_target_ips(
-                    context,
-                    [context.authorization_value],
-                    filter_http01_target_ips,
-                )
-                if failure is not None:
-                    return None, None, failure
-                return sni, connect_host, None
-            # IP identifier: connect directly to the address
-            return sni, context.authorization_value, None
-
-        detail = f"Unsupported authorization type: {context.authorization_type}"
+        detail: str,
+        error_type: str,
+        details: Optional[Dict[str, str]] = None,
+    ) -> Tuple[None, None, ValidationResult]:
+        """Log a resolve failure and return an early ValidationResult."""
         self.logger.warning(
             TLS_ALPN_VALIDATION_FAILED_LOG,
             context.challenge_name,
@@ -325,12 +212,119 @@ class TlsAlpnChallengeValidator(ChallengeValidator):
                 error_message=json.dumps(
                     {
                         "status": 400,
-                        "type": "urn:ietf:params:acme:error:unsupported",
+                        "type": error_type,
                         "detail": detail,
                     }
                 ),
-                details={"type": context.authorization_type},
+                details=details,
             ),
+        )
+
+    def _resolve_dns_target(
+        self,
+        context: ChallengeContext,
+        fqdn_resolve,
+        normalize_resolved_ips,
+        filter_http01_target_ips,
+        block_private: bool,
+    ) -> Tuple[Optional[str], Optional[str], Optional[ValidationResult]]:
+        """Resolve a DNS identifier to SNI and a pinned connect host."""
+        if "@" in (context.authorization_value or ""):
+            return self._resolve_failure(
+                context,
+                "TLS-ALPN-01 identifier is not a DNS name",
+                "urn:ietf:params:acme:error:malformed",
+                details={"fqdn": context.authorization_value},
+            )
+        resolved, invalid, error_msg = fqdn_resolve(
+            self.logger,
+            context.authorization_value,
+            context.dns_servers,
+            catch_all=True,
+        )
+        if invalid:
+            detail = (
+                f"DNS resolution failed: {error_msg}"
+                if error_msg
+                else "DNS resolution failed"
+            )
+            return self._resolve_failure(
+                context, detail, "urn:ietf:params:acme:error:dns"
+            )
+        if block_private:
+            connect_host, failure = self._filter_target_ips(
+                context,
+                normalize_resolved_ips(resolved),
+                filter_http01_target_ips,
+            )
+            if failure is not None:
+                return None, None, failure
+            return context.authorization_value, connect_host, None
+        connect_host = self._first_resolved_ip(resolved)
+        return context.authorization_value, connect_host, None
+
+    def _resolve_ip_target(
+        self,
+        context: ChallengeContext,
+        ip_validate,
+        filter_http01_target_ips,
+        block_private: bool,
+    ) -> Tuple[Optional[str], Optional[str], Optional[ValidationResult]]:
+        """Validate an IP identifier and choose the connect host."""
+        sni, invalid = ip_validate(self.logger, context.authorization_value)
+        if invalid:
+            return self._resolve_failure(
+                context,
+                f"Invalid IP address: {context.authorization_value}",
+                "urn:ietf:params:acme:error:malformed",
+                details={"ip": context.authorization_value},
+            )
+        if block_private:
+            connect_host, failure = self._filter_target_ips(
+                context,
+                [context.authorization_value],
+                filter_http01_target_ips,
+            )
+            if failure is not None:
+                return None, None, failure
+            return sni, connect_host, None
+        # IP identifier: connect directly to the address
+        return sni, context.authorization_value, None
+
+    def _resolve_target(
+        self,
+        context: ChallengeContext,
+        fqdn_resolve,
+        ip_validate,
+        normalize_resolved_ips,
+        filter_http01_target_ips,
+    ) -> Tuple[Optional[str], Optional[str], Optional[ValidationResult]]:
+        """Return (sni, connect_host, early_failure)."""
+        block_private = bool(
+            (context.options or {}).get("http01_block_private_ips", False)
+        )
+        if context.authorization_type == "dns":
+            return self._resolve_dns_target(
+                context,
+                fqdn_resolve,
+                normalize_resolved_ips,
+                filter_http01_target_ips,
+                block_private,
+            )
+
+        if context.authorization_type == "ip":
+            return self._resolve_ip_target(
+                context,
+                ip_validate,
+                filter_http01_target_ips,
+                block_private,
+            )
+
+        return self._resolve_failure(
+            context,
+            f"Unsupported authorization type: {context.authorization_type}",
+            "urn:ietf:params:acme:error:unsupported",
+            details={"type": context.authorization_type},
         )
 
     @staticmethod

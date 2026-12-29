@@ -880,12 +880,16 @@ class TestCAhandler(unittest.TestCase):
         self.assertEqual((200, {"data": {}}), self.cahandler._api_put("url", "data"))
         self.assertFalse(mock_req.call_args.kwargs["verify"])
 
+    @patch(
+        "acme2certifier.cahandlers.vault_ca_handler.cert_raw_equal",
+        return_value=True,
+    )
     @patch("acme2certifier.cahandlers.vault_ca_handler.cert_serial_get")
     @patch("acme2certifier.cahandlers.vault_ca_handler.eab_profile_revocation_check")
     @patch("acme2certifier.cahandlers.vault_ca_handler.eab_profile_header_info_check")
     @patch("acme2certifier.cahandlers.vault_ca_handler.load_config")
     def test_042_proxy_follows_eab_profile(
-        self, mock_cfg, mock_enr, mock_rev, mock_serial
+        self, mock_cfg, mock_enr, mock_rev, mock_serial, _mock_equal
     ):
         """a vault_url set by the eab profile gets the proxy of that host"""
         parser = configparser.ConfigParser()
@@ -898,6 +902,9 @@ class TestCAhandler(unittest.TestCase):
         mock_enr.side_effect = _profile_apply
         mock_rev.side_effect = _profile_apply
         mock_serial.return_value = "abcdef1234"
+        self.cahandler._api_get = MagicMock(
+            return_value=(200, {"data": {"certificate": "held"}})
+        )
         self.cahandler._api_post = MagicMock(return_value=(200, {}))
         self.cahandler.eab_profiling = True
         self.cahandler.vault_role = "web"

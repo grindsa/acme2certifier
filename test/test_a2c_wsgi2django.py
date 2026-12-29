@@ -1888,3 +1888,21 @@ def test_092_import_refuses_pending_migrations(
         Housekeeping.objects.update_or_create(
             name="dbversion", defaults={"name": "dbversion", "value": __dbversion__}
         )
+
+
+def test_093_assert_django_migrations_applied_inspect_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A migration inventory failure is reported as a MigrationError."""
+
+    def _boom(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("inventory failed")
+
+    monkeypatch.setattr(
+        "django.db.migrations.executor.MigrationExecutor.migration_plan",
+        _boom,
+    )
+    with pytest.raises(
+        migrator.MigrationError, match="could not inspect Django migrations"
+    ):
+        migrator.assert_django_migrations_applied()

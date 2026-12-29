@@ -56,6 +56,7 @@ from acme2certifier.acme_srv.helpers.global_variables import CONFIGURATION_ERROR
 
 # Cached CDLL for cryptography builds that lack d2i_X509_NAME (e.g. EL9 36.x).
 _LIBCRYPTO: Optional[ctypes.CDLL] = None
+_MALFORMED_TEMPLATE_PARSE = "Malformed template: settings could not be parsed"
 
 
 def _libcrypto_load() -> ctypes.CDLL:
@@ -2012,49 +2013,52 @@ class CAhandler:
         self.logger.debug("CAhandler._template_parse() ended")
         return (dn_dic, template_dic)
 
+    def _utf_qmap_read_entry(
+        self, utf_stream: str, pos: int
+    ) -> Tuple[Optional[str], int]:
+        """Read one QDataStream QString and return ``(value, next_pos)``."""
+        if pos + 4 > len(utf_stream):
+            raise ValueError(_MALFORMED_TEMPLATE_PARSE)
+        length = int.from_bytes(utf_stream[pos : pos + 4], "big")
+        pos += 4
+        if length == 0xFFFFFFFF:
+            # null string - no text follows
+            return None, pos
+        if pos + length > len(utf_stream):
+            raise ValueError(_MALFORMED_TEMPLATE_PARSE)
+        return utf_stream[pos : pos + length].decode("utf-16-be"), pos + length
+
+    def _utf_qmap_parameter_list(self, utf_stream: str) -> List[Optional[str]]:
+        """Parse QMap settings from *utf_stream* into a flat key/value list."""
+        # XCA stores the settings as QMap<QString, QString> written by a
+        # QDataStream: a 32-bit entry count, then key and value of each
+        # entry as 32-bit length in bytes followed by UTF-16BE text
+        if len(utf_stream) < 4:
+            raise ValueError(_MALFORMED_TEMPLATE_PARSE)
+        count = int.from_bytes(utf_stream[:4], "big")
+        parameter_list: List[Optional[str]] = []
+        pos = 4
+        try:
+            while pos < len(utf_stream):
+                value, pos = self._utf_qmap_read_entry(utf_stream, pos)
+                parameter_list.append(value)
+        except UnicodeDecodeError as err:
+            raise ValueError(
+                "Malformed template: settings could not be decoded"
+            ) from err
+
+        if pos != len(utf_stream) or len(parameter_list) != 2 * count:
+            # incomplete settings must not be applied - refuse the template
+            raise ValueError(_MALFORMED_TEMPLATE_PARSE)
+        return parameter_list
+
     def _utf_stream_parse(self, utf_stream: str = None) -> Dict[str, str]:
         """parse template information from utf_stream into dictitionary"""
         self.logger.debug("CAhandler._utf_stream_parse()")
         template_dic = {}
 
         if utf_stream:
-            # XCA stores the settings as QMap<QString, QString> written by a
-            # QDataStream: a 32-bit entry count, then key and value of each
-            # entry as 32-bit length in bytes followed by UTF-16BE text
-            if len(utf_stream) < 4:
-                raise ValueError("Malformed template: settings could not be parsed")
-            count = int.from_bytes(utf_stream[:4], "big")
-            parameter_list = []
-            pos = 4
-            try:
-                while pos < len(utf_stream):
-                    if pos + 4 > len(utf_stream):
-                        raise ValueError(
-                            "Malformed template: settings could not be parsed"
-                        )
-                    length = int.from_bytes(utf_stream[pos : pos + 4], "big")
-                    pos += 4
-                    if length == 0xFFFFFFFF:
-                        # null string - no text follows
-                        parameter_list.append(None)
-                    else:
-                        if pos + length > len(utf_stream):
-                            raise ValueError(
-                                "Malformed template: settings could not be parsed"
-                            )
-                        parameter_list.append(
-                            utf_stream[pos : pos + length].decode("utf-16-be")
-                        )
-                        pos += length
-            except UnicodeDecodeError as err:
-                raise ValueError(
-                    "Malformed template: settings could not be decoded"
-                ) from err
-
-            if pos != len(utf_stream) or len(parameter_list) != 2 * count:
-                # incomplete settings must not be applied - refuse the template
-                raise ValueError("Malformed template: settings could not be parsed")
-
+            parameter_list = self._utf_qmap_parameter_list(utf_stream)
             for key, value in zip(parameter_list[::2], parameter_list[1::2]):
                 if key == "eKeyUse" and value is None:
                     self.logger.info(
@@ -2175,7 +2179,6 @@ class CAhandler:
 
     def enroll(self, csr: str = None) -> Tuple[str, str, str, str]:
         """enroll certificate"""
-        # pylint: disable=R0914, R0915
         self.logger.debug("CAhandler.enroll()")
 
         cert_bundle = None
@@ -2194,41 +2197,52 @@ class CAhandler:
         if db_session:
             self._db_open()
         try:
-            if not error and self.template_name:
-                # stop here if the requested template is missing or unreadable
-                error = self._template_check()
-
             if not error:
-                request_name = self._requestname_get(csr)
-
-                if request_name:
-                    # load ca cert and key ahead of the csr import: key decryption
-                    # is slow and the import takes the write lock until commit
-                    ca_key, ca_cert, ca_id = self._ca_load()
-
-                    # import CSR to database
-                    _csr_info = self._csr_import(
-                        csr, request_name
-                    )  # lgtm [py/unused-local-variable]
-
-                    # prepare the CSR to be signed
-                    csr = build_pem_file(
-                        self.logger, None, b64_url_recode(self.logger, csr), None, True
-                    )
-
-                    if ca_key and ca_cert and ca_id:
-                        cert_bundle, cert_raw = self._cert_sign(
-                            csr, request_name, ca_key, ca_cert, ca_id
-                        )
-                    else:
-                        error = "ca lookup failed"
-                else:
-                    error = "request_name lookup failed"
+                error, cert_bundle, cert_raw = self._enroll_with_db(csr)
         finally:
             if db_session:
                 self._db_close()
         self.logger.debug("Certificate.enroll() ended")
         return (error, cert_bundle, cert_raw, None)
+
+    def _enroll_with_db(
+        self, csr: Optional[str]
+    ) -> Tuple[Optional[str], Optional[str], Optional[str]]:
+        """Import the CSR and sign it after handler checks have passed."""
+        error = None
+        cert_bundle = None
+        cert_raw = None
+        if self.template_name:
+            # stop here if the requested template is missing or unreadable
+            error = self._template_check()
+
+        if not error:
+            request_name = self._requestname_get(csr)
+
+            if request_name:
+                # load ca cert and key ahead of the csr import: key decryption
+                # is slow and the import takes the write lock until commit
+                ca_key, ca_cert, ca_id = self._ca_load()
+
+                # import CSR to database
+                _csr_info = self._csr_import(
+                    csr, request_name
+                )  # lgtm [py/unused-local-variable]
+
+                # prepare the CSR to be signed
+                csr = build_pem_file(
+                    self.logger, None, b64_url_recode(self.logger, csr), None, True
+                )
+
+                if ca_key and ca_cert and ca_id:
+                    cert_bundle, cert_raw = self._cert_sign(
+                        csr, request_name, ca_key, ca_cert, ca_id
+                    )
+                else:
+                    error = "ca lookup failed"
+            else:
+                error = "request_name lookup failed"
+        return (error, cert_bundle, cert_raw)
 
     def poll(
         self, cert_name: str, poll_identifier: str, _csr: str

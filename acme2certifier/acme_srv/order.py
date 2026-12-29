@@ -1899,7 +1899,10 @@ class Order(object):
         return error, detail
 
     def _map_csr_enrollment_result(
-        self, certificate_name: str, error: str, detail: str
+        self,
+        certificate_name: Optional[str],
+        error: Optional[str],
+        detail: Optional[str],
     ) -> Tuple[int, str, str]:
         """Map CA enrollment result to ACME response tuple."""
         if (

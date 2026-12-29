@@ -5044,6 +5044,61 @@ class TestACMEHandler(unittest.TestCase):
         self.assertTrue(mock_cry_load.called)
         self.assertFalse(mock_ossl_load.called)
 
+    @patch.object(josepy, "ComparableX509", create=True)
+    @patch("acme2certifier.cahandlers.acme_ca_handler.b64_url_decode")
+    @patch("OpenSSL.crypto.load_certificate")
+    @patch("cryptography.x509.load_der_x509_certificate")
+    def test_243_revoke_or_fallback_attribute_error(
+        self, mock_cry_load, mock_ossl_load, mock_b64, mock_comparable
+    ):
+        """acme < 4 AttributeError on cryptography certs falls back to ComparableX509"""
+        mock_comparable.return_value = "comparable_cert"
+        acmeclient = Mock()
+        acmeclient.revoke = Mock(
+            side_effect=[
+                AttributeError(
+                    "'cryptography.hazmat.bindings._rust.x509.Certificate' "
+                    "object has no attribute 'wrapped'"
+                ),
+                "foo",
+            ]
+        )
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            self.assertFalse(self.cahandler._revoke_or_fallback(acmeclient, "cert"))
+        self.assertTrue(
+            any("Fallback to pre-4.0 method" in line for line in lcm.output)
+        )
+        self.assertEqual(2, acmeclient.revoke.call_count)
+        self.assertTrue(mock_b64.called)
+        self.assertTrue(mock_cry_load.called)
+        self.assertTrue(mock_ossl_load.called)
+        self.assertTrue(mock_comparable.called)
+
+    @patch("acme2certifier.cahandlers.acme_ca_handler.b64_url_decode")
+    @patch("OpenSSL.crypto.load_certificate")
+    @patch("cryptography.x509.load_der_x509_certificate")
+    def test_244_revoke_or_fallback_attribute_error_missing_comparable_reraises(
+        self, mock_cry_load, mock_ossl_load, mock_b64
+    ):
+        """AttributeError is re-raised when josepy has no ComparableX509"""
+        acmeclient = Mock()
+        acmeclient.revoke.side_effect = AttributeError(
+            "object has no attribute 'wrapped'"
+        )
+        had_comparable = hasattr(josepy, "ComparableX509")
+        comparable = getattr(josepy, "ComparableX509", None)
+        if had_comparable:
+            delattr(josepy, "ComparableX509")
+        try:
+            with self.assertRaises(AttributeError):
+                self.cahandler._revoke_or_fallback(acmeclient, "cert")
+        finally:
+            if had_comparable:
+                josepy.ComparableX509 = comparable
+        self.assertEqual(1, acmeclient.revoke.call_count)
+        self.assertTrue(mock_cry_load.called)
+        self.assertFalse(mock_ossl_load.called)
+
 
 if __name__ == "__main__":
     unittest.main()

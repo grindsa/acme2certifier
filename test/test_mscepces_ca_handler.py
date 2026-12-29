@@ -2115,6 +2115,18 @@ class TestMscepcesCaHandler(unittest.TestCase):
         self.cahandler.password = "p"
         self.cahandler.ca_templates_check = "off"
 
+    def test_107_url_origin_rejects_incomplete_urls(self):
+        """URLs without scheme, host or a known port have no origin."""
+        from acme2certifier.cahandlers.mscepces_ca_handler import _url_origin
+
+        self.assertIsNone(_url_origin(self.logger, None))
+        self.assertIsNone(_url_origin(self.logger, "CES"))
+        self.assertIsNone(_url_origin(self.logger, "ftp://ces.example.com/CES"))
+        self.assertEqual(
+            ("https", "ces.example.com", 443),
+            _url_origin(self.logger, "https://ces.example.com/CES"),
+        )
+
 
 def _parse_xcep_fixture_ca_pem() -> str:
     import logging

@@ -383,9 +383,7 @@ class CAhandler(object):
                         "No approved domains found for organization "
                         f"{self.organization_name} in Entrust API"
                     )
-                    self.logger.error(
-                        "organizations check ended with error: %s", error
-                    )
+                    self.logger.error("organizations check ended with error: %s", error)
 
         self.logger.debug("CAhandler._organizations_check() ended with %s", error)
         return error

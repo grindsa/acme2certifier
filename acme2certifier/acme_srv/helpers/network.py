@@ -1572,6 +1572,13 @@ def proxystring_convert(
     return (proto_string, proxy_addr, proxy_port)
 
 
+def _servercert_socket(logger: logging.Logger, connect_target: str) -> socket.socket:
+    """Open a TCP socket matching the address family of *connect_target*."""
+    if ipv6_chk(logger, connect_target):
+        return socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+    return socks.socksocket()
+
+
 def servercert_get(
     logger: logging.Logger,
     hostname: str,
@@ -1600,11 +1607,7 @@ def servercert_get(
     pem_cert = None
     selected_alpn = None
     connect_target = connect_host or hostname
-
-    if ipv6_chk(logger, connect_target):
-        sock = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
-    else:
-        sock = socks.socksocket()
+    sock = _servercert_socket(logger, connect_target)
 
     # backup - set sni to hostname
     if not sni:

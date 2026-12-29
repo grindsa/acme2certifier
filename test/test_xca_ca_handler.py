@@ -4878,6 +4878,11 @@ class TestACMEHandler(unittest.TestCase):
         self.assertEqual((None, "bundle", "raw", None), self.cahandler.enroll("csr"))
         self.assertEqual(["ca_load", "csr_import"], call_list)
 
+    def test_307_stream_split_rejects_unreadable_long_length(self):
+        """indefinite or truncated DER length leaves the template unsplit"""
+        self.assertEqual((None, None), self.cahandler._stream_split(b"\x30\x80after"))
+        self.assertEqual((None, None), self.cahandler._stream_split(b"\x30\x82\x01"))
+
 
 if __name__ == "__main__":
 

@@ -7,7 +7,7 @@ import os
 import re
 import sys
 import copy
-from typing import Any, Dict, Optional, Union
+from typing import Any, Dict, Match, Optional, Union
 import datetime
 from .config import load_config
 
@@ -310,7 +310,7 @@ def apply_log_levels(debug: bool) -> None:
 _LOG_CONTROL_CHARS = re.compile(r"[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029]")
 
 
-def _log_control_char_escape(match: re.Match[str]) -> str:
+def _log_control_char_escape(match: Match[str]) -> str:
     """Return the visible escape (``\\n``, ``\\x1b``) of one control character."""
     return match.group().encode("unicode_escape").decode("ascii")
 
@@ -328,8 +328,8 @@ class ControlCharFilter(logging.Filter):
         try:
             message = record.getMessage()
         except Exception:  # noqa: BLE001 — wrong format args: the handler reports it
-            return True
-        if _LOG_CONTROL_CHARS.search(message):
+            message = None
+        if message is not None and _LOG_CONTROL_CHARS.search(message):
             record.msg = _LOG_CONTROL_CHARS.sub(_log_control_char_escape, message)
             record.args = None
         return True

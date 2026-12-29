@@ -1310,6 +1310,17 @@ class TestAWSPCAHandler(unittest.TestCase):
         )
         self.assertFalse(mock_get.called)
 
+    def test_060_container_credentials_relative_uri_host_rejected(self):
+        """a relative uri is refused when the constructed host is not allowed"""
+        os.environ["AWS_CONTAINER_CREDENTIALS_RELATIVE_URI"] = "/v2/credentials/abc"
+        with patch(
+            "acme2certifier.cahandlers.aws_pca_ca_handler.CONTAINER_CREDENTIALS_HOST",
+            "http://evil.example",
+        ):
+            with self.assertRaises(RuntimeError) as err:
+                self.cahandler._container_credentials_url()
+        self.assertIn("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", str(err.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

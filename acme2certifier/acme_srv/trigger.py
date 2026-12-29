@@ -38,6 +38,8 @@ from acme2certifier.acme_srv.helpers.trigger_auth import (
 )
 
 _PARSE_RETURNS_MSG = "Trigger.parse() returns: %s"
+_CERTNAME_LOOKUP_FAILED = "certificate_name lookup failed"
+_PAYLOAD_PROCESS_ENDED_MSG = "Trigger._payload_process() ended with: %s %s"
 
 
 def trigger_config_enabled(config_dic) -> bool:
@@ -163,6 +165,37 @@ class Trigger(object):
     def __exit__(self, *args):
         """close the connection at the end of the context"""
 
+    def _processing_cert_match(
+        self, cert: Dict[str, Any], cert_pubkey: Any
+    ) -> Optional[Dict[str, str]]:
+        """Return a lookup match when *cert* carries the same public key."""
+        if "csr" not in cert or not cert["csr"]:
+            return None
+        try:
+            csr_pubkey = csr_pubkey_get(self.logger, cert["csr"])
+        except Exception as err_:
+            # a csr whose public key is unreadable can never be the one
+            # we look for; skip it so it does not stop the other orders
+            self.logger.warning(
+                "Skipping certificate %s (order=%s): public key of csr cannot be read: %s",
+                cert.get("name"),
+                cert.get("order__name"),
+                err_,
+            )
+            return None
+        if csr_pubkey != cert_pubkey:
+            return None
+        match = {
+            "cert_name": cert["name"],
+            "order_name": cert["order__name"],
+            "csr": cert["csr"],
+        }
+        if "order__profile" in cert:
+            match["order_profile"] = cert.get("order__profile")
+        if "order__cahandler" in cert:
+            match["order_cahandler"] = cert.get("order__cahandler")
+        return match
+
     def _certname_lookup(self, cert_pem: str) -> List[str]:
         """compared certificate against csr stored in db"""
         self.logger.debug("Trigger._certname_lookup()")
@@ -187,31 +220,9 @@ class Trigger(object):
             )
 
             for cert in cert_list:
-                # extract public key from certificate and compare it with pub from cert
-                if "csr" in cert and cert["csr"]:
-                    try:
-                        csr_pubkey = csr_pubkey_get(self.logger, cert["csr"])
-                    except Exception as err_:
-                        # a csr whose public key is unreadable can never be the one
-                        # we look for; skip it so it does not stop the other orders
-                        self.logger.warning(
-                            "Skipping certificate %s (order=%s): public key of csr cannot be read: %s",
-                            cert.get("name"),
-                            cert.get("order__name"),
-                            err_,
-                        )
-                        continue
-                    if csr_pubkey == cert_pubkey:
-                        match = {
-                            "cert_name": cert["name"],
-                            "order_name": cert["order__name"],
-                            "csr": cert["csr"],
-                        }
-                        if "order__profile" in cert:
-                            match["order_profile"] = cert.get("order__profile")
-                        if "order__cahandler" in cert:
-                            match["order_cahandler"] = cert.get("order__cahandler")
-                        result_list.append(match)
+                match = self._processing_cert_match(cert, cert_pubkey)
+                if match is not None:
+                    result_list.append(match)
         self.logger.debug("Trigger._certname_lookup() ended with: %s", result_list)
 
         return result_list
@@ -389,7 +400,7 @@ class Trigger(object):
 
         if not cert_name_list:
             self.logger.debug("Trigger._cert_store() ended")
-            return (400, "certificate_name lookup failed", None)
+            return (400, _CERTNAME_LOOKUP_FAILED, None)
 
         # the order was picked by public key alone, and a client reusing its key
         # has other certificates with that key. A refused certificate leaves the
@@ -428,7 +439,9 @@ class Trigger(object):
             )
         return None
 
-    def _order_cahandler_resolve(self, cert: Dict[str, str]) -> Optional[BoundCAHandler]:
+    def _order_cahandler_resolve(
+        self, cert: Dict[str, str]
+    ) -> Optional[BoundCAHandler]:
         """Resolve the handler stored for a processing order, as poll/revoke do."""
         if not self._multi_handler_active():
             return self.cahandler
@@ -571,21 +584,21 @@ class Trigger(object):
 
         matches = self._certname_lookup(cert_pem)
         if not matches:
-            return (400, "certificate_name lookup failed", None)
+            return (400, _CERTNAME_LOOKUP_FAILED, None)
 
         accepted: List[Tuple[Dict[str, str], Any, str, str]] = []
         last_error = None
         for match in matches:
             factory = self._order_cahandler_resolve(match)
             if factory is None:
-                last_error = "certificate_name lookup failed"
+                last_error = _CERTNAME_LOOKUP_FAILED
                 continue
             if not handler_supports_trigger(factory):
                 self.logger.warning(
                     "Trigger._payload_process(): handler %s does not support trigger",
                     getattr(factory, "name", factory),
                 )
-                last_error = "certificate_name lookup failed"
+                last_error = _CERTNAME_LOOKUP_FAILED
                 continue
             error, cert_bundle, cert_raw = self._handler_trigger(factory, payload)
             if cert_bundle and cert_raw:
@@ -594,7 +607,7 @@ class Trigger(object):
                 last_error = error
 
         if not accepted:
-            return (400, last_error or "certificate_name lookup failed", None)
+            return (400, last_error or _CERTNAME_LOOKUP_FAILED, None)
         if len(accepted) > 1:
             self.logger.warning(
                 "ambiguous pubkey match for %s processing orders",
@@ -617,16 +630,12 @@ class Trigger(object):
         self.logger.debug("Trigger._payload_process()")
         if not payload:
             code, message, detail = (400, "payload malformed", None)
-            self.logger.debug(
-                "Trigger._payload_process() ended with: %s %s", code, message
-            )
+            self.logger.debug(_PAYLOAD_PROCESS_ENDED_MSG, code, message)
             return (code, message, detail)
 
         if self._multi_handler_active():
             code, message, detail = self._payload_process_multi(payload)
-            self.logger.debug(
-                "Trigger._payload_process() ended with: %s %s", code, message
-            )
+            self.logger.debug(_PAYLOAD_PROCESS_ENDED_MSG, code, message)
             return (code, message, detail)
 
         with self.cahandler(self.debug, self.logger) as ca_handler:
@@ -640,7 +649,7 @@ class Trigger(object):
                 message = error
                 detail = None
 
-        self.logger.debug("Trigger._payload_process() ended with: %s %s", code, message)
+        self.logger.debug(_PAYLOAD_PROCESS_ENDED_MSG, code, message)
         return (code, message, detail)
 
     def _auth_check(self, raw_body: bytes, headers: Optional[Dict[str, Any]]) -> bool:

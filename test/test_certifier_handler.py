@@ -2321,7 +2321,9 @@ class TestACMEHandler(unittest.TestCase):
             ),
         )
 
-    @patch("acme2certifier.cahandlers.certifier_ca_handler.CAhandler._pem_list_cert_get")
+    @patch(
+        "acme2certifier.cahandlers.certifier_ca_handler.CAhandler._pem_list_cert_get"
+    )
     def test_133__pem_list_build(self, mock_get):
         """_pem_list_build - CA certificate refers to itself as issuer"""
         cert_dic = {"issuer": "issuer", "certificateBase64": "certificateBase640"}
@@ -2340,7 +2342,9 @@ class TestACMEHandler(unittest.TestCase):
         )
         self.assertEqual(1, mock_get.call_count)
 
-    @patch("acme2certifier.cahandlers.certifier_ca_handler.CAhandler._pem_list_cert_get")
+    @patch(
+        "acme2certifier.cahandlers.certifier_ca_handler.CAhandler._pem_list_cert_get"
+    )
     def test_134__pem_list_build(self, mock_get):
         """_pem_list_build - issuer links never end"""
         cert_dic = {"issuer": "issuer", "certificateBase64": "certificateBase640"}

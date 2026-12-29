@@ -375,10 +375,9 @@ or application."""
                 continue
             if isinstance(header, str):
                 header = header.encode()
-            if (
-                isinstance(header, (bytes, bytearray))
-                and header.split()[:1] == [wanted]
-            ):
+            if isinstance(header, (bytes, bytearray)) and header.split()[:1] == [
+                wanted
+            ]:
                 return part[1]
         return fallback
 

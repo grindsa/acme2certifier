@@ -4135,6 +4135,27 @@ class TestACMEHandler(unittest.TestCase):
         self.dbstore.db_update()
         self.assertTrue(self.dbstore.hkparameter_get("cert_aki_serial_update"))
 
+    def test_191_account_update_if_jwk_without_alg(self):
+        """key-change write without a new algorithm leaves the stored alg"""
+        data_dic = {
+            "alg": "ES256",
+            "jwk": '{"kty": "EC", "x": "aa"}',
+            "contact": "contact1",
+            "name": "name1",
+        }
+        self.dbstore.account_add(data_dic)
+        self.assertEqual(
+            1,
+            self.dbstore.account_update_if_jwk(
+                "name1",
+                '{"kty": "EC", "x": "bb"}',
+                '{"kty": "EC", "x": "aa"}',
+            ),
+        )
+        result = self.dbstore.account_lookup("name", "name1")
+        self.assertEqual('{"kty": "EC", "x": "bb"}', result["jwk"])
+        self.assertEqual("ES256", result["alg"])
+
 
 if __name__ == "__main__":
 

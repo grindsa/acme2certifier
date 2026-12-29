@@ -282,6 +282,32 @@ class CAhandler(object):
         self.logger.debug("CAhandler.cert_extesion_dic_parse() ended.")
         return extension_list
 
+    def _certificate_extension_parse(self, raw_value: str) -> Dict[str, Any]:
+        """Parse one openssl [extensions] entry into critical/issuer/subject/value."""
+        parsed: Dict[str, Any] = {}
+        parameters = raw_value.split(",")
+
+        # set crititcal task if applicable
+        if parameters[0] == "critical":
+            parsed["critical"] = bool(parameters.pop(0))
+        else:
+            parsed["critical"] = False
+
+        # remove leading blank from first element
+        parameters[0] = parameters[0].lstrip()
+
+        # check if we have an issuer option (if so remove it and mark it as to be set)
+        if "issuer:" in parameters[-1]:
+            parsed["issuer"] = bool(parameters.pop(-1))
+
+        # check if we have an issuer option (if so remove it and mark it as to be set)
+        if "subject:" in parameters[-1]:
+            parsed["subject"] = bool(parameters.pop(-1))
+
+        # combine the remaining items and put them in as values
+        parsed["value"] = ",".join(parameters)
+        return parsed
+
     def _certificate_extensions_load(self) -> Dict[str, str]:
         """verify certificate chain"""
         self.logger.debug("CAhandler._certificate_extensions_load()")
@@ -300,29 +326,9 @@ class CAhandler(object):
         cert_extention_dic = {}
         if "extensions" in file_dic:
             for extension in file_dic["extensions"]:
-
-                cert_extention_dic[extension] = {}
-                parameters = file_dic["extensions"][extension].split(",")
-
-                # set crititcal task if applicable
-                if parameters[0] == "critical":
-                    cert_extention_dic[extension]["critical"] = bool(parameters.pop(0))
-                else:
-                    cert_extention_dic[extension]["critical"] = False
-
-                # remove leading blank from first element
-                parameters[0] = parameters[0].lstrip()
-
-                # check if we have an issuer option (if so remove it and mark it as to be set)
-                if "issuer:" in parameters[-1]:
-                    cert_extention_dic[extension]["issuer"] = bool(parameters.pop(-1))
-
-                # check if we have an issuer option (if so remove it and mark it as to be set)
-                if "subject:" in parameters[-1]:
-                    cert_extention_dic[extension]["subject"] = bool(parameters.pop(-1))
-
-                # combine the remaining items and put them in as values
-                cert_extention_dic[extension]["value"] = ",".join(parameters)
+                cert_extention_dic[extension] = self._certificate_extension_parse(
+                    file_dic["extensions"][extension]
+                )
         else:
             # fail closed: an unreadable file or a missing section must not
             # produce a certificate without the extensions of the profile
@@ -753,27 +759,31 @@ class CAhandler(object):
         if entry and entry.startswith("*."):
             zone = entry[2:]
             for pattern in list_:
-                if pattern.startswith("*."):
-                    continue
-                hostname_entry = _HOSTNAME_ENTRY_REGEX.fullmatch(pattern)
-                if not hostname_entry:
-                    self.logger.warning(
-                        "Wildcard %s refused: blocklist entry %s cannot be checked against wildcards",
-                        entry,
-                        pattern,
-                    )
+                if self._wildcard_pattern_blocked(entry, zone, pattern):
                     check_result = True
                     break
-                label = hostname_entry.group(1).replace("\\", "").split(".", 1)[0]
-                if label and "*" not in label:
-                    regex_compiled = re.compile(pattern, re.IGNORECASE)
-                    if bool(regex_compiled.search(f"{label.lower()}.{zone}")):
-                        check_result = True
-                        break
         self.logger.debug(
             "CAhandler._wildcard_blocked_check() ended with: %s", check_result
         )
         return check_result
+
+    def _wildcard_pattern_blocked(self, entry: str, zone: str, pattern: str) -> bool:
+        """Return True if a blocklist pattern covers ``*.zone`` or cannot be listed."""
+        if pattern.startswith("*."):
+            return False
+        hostname_entry = _HOSTNAME_ENTRY_REGEX.fullmatch(pattern)
+        if not hostname_entry:
+            self.logger.warning(
+                "Wildcard %s refused: blocklist entry %s cannot be checked against wildcards",
+                entry,
+                pattern,
+            )
+            return True
+        label = hostname_entry.group(1).replace("\\", "").split(".", 1)[0]
+        if not label or "*" in label:
+            return False
+        regex_compiled = re.compile(pattern, re.IGNORECASE)
+        return bool(regex_compiled.search(f"{label.lower()}.{zone}"))
 
     def _pemcertchain_generate(self, ee_cert: str, issuer_cert: str) -> str:
         """build pem chain"""

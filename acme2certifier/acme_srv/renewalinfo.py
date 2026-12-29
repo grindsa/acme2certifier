@@ -911,6 +911,58 @@ class Renewalinfo(object):
         self.logger.debug("Renewalinfo._cahandler_match() ended with: %s", result)
         return result
 
+    def _renewalinfo_from_cahandler(
+        self, renewalinfo_string: str
+    ) -> Tuple[Optional[Dict[str, str]], Optional[int], Dict[str, Any]]:
+        """Look up renewal info at the CA handler.
+
+        Returns ``(early_response, rc_code, renewalinfo_dic)``. *early_response*
+        is set when the certid is rejected before the handler is called.
+        """
+        if not CERTID_REGEX.fullmatch(renewalinfo_string):
+            self.logger.error(
+                "Renewalinfo.get(): malformed certid rejected: %s",
+                renewalinfo_string,
+            )
+            return (
+                self._problem_response(
+                    (400, self.err_msg_dic["malformed"], "certid malformed")
+                ),
+                None,
+                {},
+            )
+        with self.cahandler(None, self.logger) as ca_handler:
+            # get renewal info from CA handler
+            rc_code, renewalinfo_dic = ca_handler.lookup_renewalinfo(
+                self.config.acme_url, renewalinfo_string
+            )
+        rc_code, renewalinfo_dic = self._apply_eab_to_upstream(
+            renewalinfo_string, rc_code, renewalinfo_dic
+        )
+        return None, rc_code, renewalinfo_dic
+
+    def _renewalinfo_from_local(
+        self, renewalinfo_string: str
+    ) -> Tuple[int, Dict[str, Any]]:
+        """Build renewal info from the local certificate table."""
+        # ensure serial and aki fields are populated in certificate table
+        if not self.repository.get_housekeeping_param("cert_aki_serial_update"):
+            # set the marker only if the certificate table could be read
+            if self._update_certificate_table_with_serial_and_aki():
+                self.logger.debug("Renewalinfo.get() - update housekeeping")
+                self.repository.add_housekeeping_param(
+                    {"name": "cert_aki_serial_update", "value": True}
+                )
+
+        try:
+            renewalinfo_dic = self._get_renewalinfo_data(renewalinfo_string)
+            rc_code = 200 if renewalinfo_dic else 404
+        except Exception as err_:
+            self.logger.error("Error when getting renewal information: %s", err_)
+            renewalinfo_dic = {}
+            rc_code = 400
+        return rc_code, renewalinfo_dic
+
     def get(self, url: str) -> Dict[str, str]:
         """Get renewal information (backwards compatible public method)"""
         self.logger.debug("Renewalinfo.get()")
@@ -925,39 +977,13 @@ class Renewalinfo(object):
             and hasattr(self.cahandler, "lookup_renewalinfo")
             and self._cahandler_match(renewalinfo_string)
         ):
-            if not CERTID_REGEX.fullmatch(renewalinfo_string):
-                self.logger.error(
-                    "Renewalinfo.get(): malformed certid rejected: %s",
-                    renewalinfo_string,
-                )
-                return self._problem_response(
-                    (400, self.err_msg_dic["malformed"], "certid malformed")
-                )
-            with self.cahandler(None, self.logger) as ca_handler:
-                # get renewal info from CA handler
-                rc_code, renewalinfo_dic = ca_handler.lookup_renewalinfo(
-                    self.config.acme_url, renewalinfo_string
-                )
-            rc_code, renewalinfo_dic = self._apply_eab_to_upstream(
-                renewalinfo_string, rc_code, renewalinfo_dic
+            early, rc_code, renewalinfo_dic = self._renewalinfo_from_cahandler(
+                renewalinfo_string
             )
+            if early is not None:
+                return early
         else:
-            # ensure serial and aki fields are populated in certificate table
-            if not self.repository.get_housekeeping_param("cert_aki_serial_update"):
-                # set the marker only if the certificate table could be read
-                if self._update_certificate_table_with_serial_and_aki():
-                    self.logger.debug("Renewalinfo.get() - update housekeeping")
-                    self.repository.add_housekeeping_param(
-                        {"name": "cert_aki_serial_update", "value": True}
-                    )
-
-            try:
-                renewalinfo_dic = self._get_renewalinfo_data(renewalinfo_string)
-                rc_code = 200 if renewalinfo_dic else 404
-            except Exception as err_:
-                self.logger.error("Error when getting renewal information: %s", err_)
-                renewalinfo_dic = {}
-                rc_code = 400
+            rc_code, renewalinfo_dic = self._renewalinfo_from_local(renewalinfo_string)
         if renewalinfo_dic:
             return {
                 "code": rc_code,
