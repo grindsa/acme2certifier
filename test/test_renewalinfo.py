@@ -2072,6 +2072,29 @@ class TestRenewalinfo(unittest.TestCase):
             unittest.mock.ANY,
         )
 
+    def test_109_update_malformed_certid(self) -> None:
+        """Invalid RFC and draft certids fail before any repository access."""
+        from acme2certifier.acme_srv.helpers.certificates import certid_hex_get
+
+        with patch(
+            "acme2certifier.acme_srv.renewalinfo.certid_hex_get", certid_hex_get
+        ):
+            for certid in ("a.b", "Zm9v", "_w", "", None, 42, [], {}):
+                with self.subTest(certid=certid):
+                    self.mock_message.check.return_value = (
+                        200,
+                        None,
+                        None,
+                        {},
+                        {"certid": certid, "replaced": True},
+                        "owner",
+                    )
+                    result = self.renewalinfo.update("content")
+                    self.assertEqual(result["code"], 400)
+                    self.assertEqual(result["data"]["type"], "malf")
+                    self.assertEqual(result["data"]["detail"], "certid malformed")
+        self.assertEqual(self.mock_repository.method_calls, [])
+
 
 if __name__ == "__main__":
     unittest.main()

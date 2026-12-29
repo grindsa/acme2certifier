@@ -103,6 +103,10 @@ class RenewalinfoConfig:
     renewal_force_file: Optional[str] = None
 
 
+class _MalformedCertID(ValueError):
+    """The supplied renewal identifier could not be decoded."""
+
+
 class RenewalinfoRepository:
     """Renewalinfo repository helper with database access methods."""
 
@@ -359,11 +363,22 @@ class Renewalinfo(object):
         self.logger.debug(
             "Renewalinfo._lookup_certificate_by_renewalinfo(%s)", renewalinfo_string
         )
+        if not isinstance(renewalinfo_string, str) or not renewalinfo_string.strip():
+            raise _MalformedCertID()
         if "." in renewalinfo_string:
-            serial, aki = self._extract_serial_and_aki_from_string(renewalinfo_string)
+            try:
+                serial, aki = self._extract_serial_and_aki_from_string(
+                    renewalinfo_string
+                )
+            except ValueError as err:
+                raise _MalformedCertID() from err
             cert_dic = self._lookup_certificate_by_serial_and_aki(serial, aki)
         else:
-            _mda, certid_hex = certid_hex_get(self.logger, renewalinfo_string)
+            try:
+                _mda, certid_hex = certid_hex_get(self.logger, renewalinfo_string)
+            except (ValueError, AttributeError) as err:
+                # The draft decoder can return text instead of bytes before .hex().
+                raise _MalformedCertID() from err
             cert_dic = self._lookup_certificate_by_certid(certid_hex)
         self.logger.debug(
             "Renewalinfo._lookup_certificate_by_renewalinfo(%s) - ended with: %s",
@@ -1035,6 +1050,10 @@ class Renewalinfo(object):
             )
         try:
             cert_dic = self._lookup_certificate_by_renewalinfo(payload["certid"])
+        except _MalformedCertID:
+            return self._problem_response(
+                (400, self.err_msg_dic["malformed"], "certid malformed"), account_name
+            )
         except ResourceOwnershipLookupError:
             return self._problem_response(ownership_lookup_failed(), account_name)
         if not cert_dic or not payload["replaced"]:
