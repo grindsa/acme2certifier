@@ -285,7 +285,8 @@ class CAhandler(object):
         held = None
         if isinstance(held_dic, dict):
             held = (
-                held_dic.get("certificate")
+                held_dic.get("certificateBase64")
+                or held_dic.get("certificate")
                 or held_dic.get("pem")
                 or held_dic.get("cert")
             )

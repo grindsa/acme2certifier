@@ -2365,6 +2365,37 @@ class TestACMEHandler(unittest.TestCase):
         self.assertEqual(9, mock_get.call_count)
 
 
+    @patch("acme2certifier.cahandlers.certifier_ca_handler.CAhandler._api_post")
+    @patch("acme2certifier.cahandlers.certifier_ca_handler.CAhandler._api_get_json")
+    @patch(
+        "acme2certifier.cahandlers.certifier_ca_handler.CAhandler._cert_get_properties"
+    )
+    def test_135_certificate_revoke_checks_certificate_base64(
+        self, mock_getcert, mock_getjson, mock_post
+    ):
+        """Only revoke when Certifier's certificateBase64 matches the ACME leaf."""
+        from test.issuer_first_fixture import issuer_first_fixture
+
+        leaf = issuer_first_fixture()[3]
+        other = issuer_first_fixture()[3]
+        submitted = leaf.translate(str.maketrans("+/", "-_")).rstrip("=")
+        self.cahandler.api_host = "https://ca.example.com"
+        href = "https://ca.example.com/v1/certificates/1"
+        mock_getcert.return_value = {"certificates": [{"href": href}]}
+        args = ("123", {"href": "href"}, "unspecified", "rev_date", submitted)
+
+        mock_getjson.return_value = (None, {"certificateBase64": other, "cert": leaf})
+        with self.assertLogs("test_a2c", level="ERROR") as logs:
+            self.assertEqual(400, self.cahandler._certificate_revoke(*args)[0])
+        self.assertIn("ERROR:test_a2c:Certificate was not issued by this CA", logs.output)
+        mock_post.assert_not_called()
+
+        mock_getjson.return_value = (None, {"certificateBase64": leaf})
+        mock_post.return_value = (200, {})
+        self.assertEqual((200, None, None), self.cahandler._certificate_revoke(*args))
+        mock_post.assert_called_once()
+
+
 if __name__ == "__main__":
 
     if os.path.exists("acme_test.db"):
