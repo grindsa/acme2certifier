@@ -52,7 +52,7 @@ class CAhandler(object):
         self.vault_role = None
         self.vault_token = None
         self.issuer_ref = None
-        self.cert_validity_days = 365
+        self.cert_validity_days = None  # type: Optional[int]
         self.request_timeout = 20
         self.request_retries = 3
         self.request_retry_backoff = 2.0
@@ -137,6 +137,12 @@ class CAhandler(object):
                 "vault_token",
             ],
         )
+        if (
+            not error
+            and self.cert_validity_days is not None
+            and self.cert_validity_days <= 0
+        ):
+            error = "cert_validity_days must be a positive integer"
         self.logger.debug("CAhandler._config_check() ended with %s", error)
         return error
 
@@ -145,6 +151,8 @@ class CAhandler(object):
         self.logger.debug("CAhandler._config_load()")
 
         config_dic = load_config(self.logger, "CAhandler")
+        # Leave the Vault role's TTL in effect unless explicitly overridden.
+        self.cert_validity_days = None
         if "CAhandler" in config_dic:
             self.vault_url = config_dic.get("CAhandler", "vault_url", fallback=None)
             self.vault_path = config_dic.get("CAhandler", "vault_path", fallback=None)
@@ -174,13 +182,14 @@ class CAhandler(object):
                 cast=float,
                 current=self.request_retry_backoff,
             )
-            self.cert_validity_days = config_number_load(
-                self.logger,
-                config_dic,
-                "cert_validity_days",
-                cast=int,
-                current=self.cert_validity_days,
-            )
+            if "cert_validity_days" in config_dic["CAhandler"]:
+                self.cert_validity_days = config_number_load(
+                    self.logger,
+                    config_dic,
+                    "cert_validity_days",
+                    cast=int,
+                    current=0,
+                )
 
             self.ca_bundle = config_ca_bundle_load(
                 self.logger, config_dic, current=self.ca_bundle
@@ -282,6 +291,8 @@ class CAhandler(object):
                 "csr": csr,
                 "common_name": csr_cn,
             }
+            if self.cert_validity_days is not None:
+                data_dic["ttl"] = f"{self.cert_validity_days * 24}h"
             if self.issuer_ref:
                 enroll_url = f"{self.vault_url}/v1/{self.vault_path}/issuer/{self.issuer_ref}/sign/{self.vault_role}"
             else:

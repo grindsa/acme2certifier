@@ -322,7 +322,7 @@ class TestCAhandler(unittest.TestCase):
         mock_load_config.return_value = parser
         with self.assertLogs("test_a2c", level="INFO") as lcm:
             self.cahandler._config_load()
-        self.assertEqual(self.cahandler.cert_validity_days, 365)
+        self.assertEqual(self.cahandler.cert_validity_days, 0)
         self.assertIn(
             "ERROR:test_a2c:Failed to parse cert_validity_days parameter: invalid literal for int() with base 10: 'aa'",
             lcm.output,
@@ -916,6 +916,55 @@ class TestCAhandler(unittest.TestCase):
                 {"http": "http://labproxy:3128", "https": "http://labproxy:3128"},
                 self.cahandler.proxy,
             )
+
+    def _load_signing_config(self, days: str, issuer: str = "") -> None:
+        config = configparser.ConfigParser()
+        config["CAhandler"] = {
+            "vault_url": "https://vault.example",
+            "vault_path": "pki",
+            "vault_role": "web",
+            "vault_token": "dummy",
+            "issuer_ref": issuer,
+        }
+        if days:
+            config["CAhandler"]["cert_validity_days"] = days
+        with patch(
+            "acme2certifier.cahandlers.vault_ca_handler.load_config",
+            return_value=config,
+        ):
+            self.cahandler._config_load()
+
+    def test_043_signing_ttl(self) -> None:
+        """Only explicit validity overrides the Vault role on either signing path."""
+        handler = self.cahandler
+        handler._csr_check = Mock(return_value=None)
+        handler._enrollment_request_prepare = Mock(return_value=("example.test", "pem"))
+        handler._api_post = Mock(return_value=(400, {"errors": ["mock"]}))
+        for issuer in ("", "primary"):
+            for days, ttl in (("7", "168h"), ("365", "8760h"), ("", None)):
+                with self.subTest(issuer=issuer, days=days):
+                    self._load_signing_config(days, issuer)
+                    handler._api_post.reset_mock()
+                    handler.enroll("csr")
+                    path = "issuer/primary/sign/web" if issuer else "sign/web"
+                    expected = {"csr": "pem", "common_name": "example.test"}
+                    if ttl:
+                        expected["ttl"] = ttl
+                    handler._api_post.assert_called_once_with(
+                        f"https://vault.example/v1/pki/{path}", expected
+                    )
+
+    def test_044_invalid_validity_blocks_signing(self) -> None:
+        """An invalid configured lifetime must not silently use the role default."""
+        self.cahandler._api_post = Mock(return_value=(400, {}))
+        self.cahandler._csr_check = Mock(return_value=None)
+        self.cahandler._enrollment_request_prepare = Mock(return_value=("cn", "pem"))
+        for days in ("0", "-1", "invalid"):
+            with self.subTest(days=days):
+                self._load_signing_config(days)
+                error, *_ = self.cahandler.enroll("csr")
+                self.assertIn("cert_validity_days", error)
+                self.cahandler._api_post.assert_not_called()
 
 
 if __name__ == "__main__":
