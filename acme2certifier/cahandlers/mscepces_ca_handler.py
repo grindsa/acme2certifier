@@ -38,6 +38,7 @@ from acme2certifier.acme_srv.helper import (
     load_config,
     pkcs7_to_pem,
 )
+from acme2certifier.acme_srv.helpers.certificates import csr_leaf_first
 from acme2certifier.acme_srv.helpers.global_variables import CONFIGURATION_ERROR_DETAIL
 from acme2certifier.acme_srv.helpers.kerberos_auth import (
     KRB5_CONFIG_SCOPE,
@@ -519,68 +520,47 @@ def _csr_to_pkcs10_b64(logger: object, csr: str) -> str:
 
 
 def _token_to_pem_bundle(
-    logger: object, token_b64: str
+    logger: object, token_b64: str, csr: "str | None" = None
 ) -> Tuple[Optional[str], Optional[str]]:
     """Convert WSTEP BinarySecurityToken into (cert_bundle_pem, cert_raw_b64)."""
     logger.debug("_token_to_pem_bundle()")
     from cryptography import x509  # pylint: disable=C0415
     from cryptography.hazmat.primitives import serialization  # pylint: disable=C0415
 
-    cleaned = re.sub(r"\s+", "", token_b64)
     try:
-        raw = base64.b64decode(cleaned)
-    except Exception:
-        raw = convert_string_to_byte(token_b64)
+        if token_b64.lstrip().startswith("-----BEGIN "):
+            raw_bytes = token_b64.encode("ascii")
+        else:
+            raw_bytes = base64.b64decode(token_b64)
 
-    if isinstance(raw, str):
-        text = raw
-        raw_bytes = convert_string_to_byte(raw)
-    else:
-        raw_bytes = raw
-        try:
-            text = raw.decode("ascii")
-        except Exception:
-            text = ""
-
-    if "BEGIN CERTIFICATE" in text or "BEGIN PKCS7" in text:
-        try:
-            pem_bundle = pkcs7_to_pem(logger, text, "string")
-            leaf = _leaf_pem_from_bundle(logger, pem_bundle)
-            return (pem_bundle, _pem_to_raw_b64(logger, leaf))
-        except Exception:
+        if raw_bytes.lstrip().startswith(b"-----BEGIN "):
+            text = raw_bytes.decode("ascii")
             try:
-                cert = x509.load_pem_x509_certificate(convert_string_to_byte(text))
-                leaf = convert_byte_to_string(
-                    cert.public_bytes(serialization.Encoding.PEM)
+                pem_bundle = pkcs7_to_pem(logger, text, "string")
+            except (TypeError, ValueError):
+                pem_bundle = text
+        else:
+            try:
+                cert = x509.load_der_x509_certificate(raw_bytes)
+                pem_bundle = cert.public_bytes(serialization.Encoding.PEM).decode(
+                    "ascii"
                 )
-                return (leaf, _pem_to_raw_b64(logger, leaf))
-            except Exception:
-                pass
+            except ValueError:
+                pem_bundle = pkcs7_to_pem(logger, raw_bytes, "string")
 
-    try:
-        cert = x509.load_der_x509_certificate(raw_bytes)
-        leaf = convert_byte_to_string(cert.public_bytes(serialization.Encoding.PEM))
-        return (leaf, _pem_to_raw_b64(logger, leaf))
-    except Exception:
-        pass
-
-    try:
-        pem_bundle = pkcs7_to_pem(logger, raw_bytes, "string")
-        leaf = _leaf_pem_from_bundle(logger, pem_bundle)
-        return (pem_bundle, _pem_to_raw_b64(logger, leaf))
-    except Exception:
-        return (None, None)
-
-
-def _leaf_pem_from_bundle(logger: object, pem_bundle: str) -> str:
-    """Return the first PEM certificate from a bundle."""
-    logger.debug("_leaf_pem_from_bundle()")
-    match = re.search(
-        r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----",
-        pem_bundle,
-        flags=re.DOTALL,
-    )
-    return match.group(0) + "\n" if match else pem_bundle
+        certificates = [
+            pem + "\n" for pem in _pem_certificates_split(logger, pem_bundle)
+        ]
+        if csr is not None:
+            csr_der = base64.b64decode(b64_url_recode(logger, csr))
+            certificates = csr_leaf_first(certificates, csr_der)
+        elif len(certificates) == 1:
+            x509.load_pem_x509_certificate(certificates[0].encode("ascii"))
+        else:
+            return None, None
+        return "".join(certificates), _pem_to_raw_b64(logger, certificates[0])
+    except (TypeError, ValueError):
+        return None, None
 
 
 def _pem_to_raw_b64(logger: object, pem: str) -> str:
@@ -1364,7 +1344,7 @@ class CAhandler(KerberosAuthMixin):
         return origin is not None and origin == _url_origin(self.logger, ces_url)
 
     def _result_from_issued_wstep(
-        self, result: Dict[str, Any]
+        self, result: Dict[str, Any], csr: "str | None" = None
     ) -> Tuple[Optional[str], Optional[str], Optional[str], Optional[str]]:
         """Map an issued WSTEP result to enroll/poll tuple parts."""
         self.logger.debug(
@@ -1374,7 +1354,7 @@ class CAhandler(KerberosAuthMixin):
         token = result.get("token")
         if not token:
             return (self.CERT_FETCH_ERROR, None, None, None)
-        cert_bundle, cert_raw = _token_to_pem_bundle(self.logger, token)
+        cert_bundle, cert_raw = _token_to_pem_bundle(self.logger, token, csr)
         if not cert_raw:
             return (
                 "Failed to parse certificate from WSTEP response",
@@ -1393,7 +1373,10 @@ class CAhandler(KerberosAuthMixin):
         return (None, cert_bundle, cert_raw, None)
 
     def _result_from_wstep(
-        self, result: Dict[str, Any], ces_url: Optional[str] = None
+        self,
+        result: Dict[str, Any],
+        ces_url: Optional[str] = None,
+        csr: "str | None" = None,
     ) -> Tuple[Optional[str], Optional[str], Optional[str], Optional[str]]:
         """Map WSTEP result to enroll/poll tuple parts."""
         self.logger.debug(
@@ -1403,7 +1386,7 @@ class CAhandler(KerberosAuthMixin):
         )
         status = result.get("status")
         if status == "issued":
-            return self._result_from_issued_wstep(result)
+            return self._result_from_issued_wstep(result, csr)
 
         if status == "pending":
             request_id = result.get("request_id")
@@ -1474,7 +1457,7 @@ class CAhandler(KerberosAuthMixin):
 
         try:
             result = self._wstep_issue(csr, ces_url)
-            return self._result_from_wstep(result, ces_url=ces_url)
+            return self._result_from_wstep(result, ces_url=ces_url, csr=csr)
         except Exception as err:
             self.logger.error("Failed to enroll certificate from CES: %s", err)
             return (self.CERT_FETCH_ERROR, None, None, None)
@@ -1602,7 +1585,7 @@ class CAhandler(KerberosAuthMixin):
             with self._kerberos_runtime_environment():
                 result = self._wstep_poll(request_id, ces_url)
             error, cert_bundle, cert_raw, new_poll_id = self._result_from_wstep(
-                result, ces_url=ces_url
+                result, ces_url=ces_url, csr=_csr
             )
             if result.get("status") == "denied":
                 rejected = True

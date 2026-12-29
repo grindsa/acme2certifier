@@ -663,11 +663,15 @@ class TestMscepcesCaHandler(unittest.TestCase):
             (None, None), _token_to_pem_bundle(self.logger, "garbage-token")
         )
 
-    def test_036_leaf_pem_from_bundle_no_match(self):
-        """_leaf_pem_from_bundle returns input when no PEM found"""
-        from acme2certifier.cahandlers.mscepces_ca_handler import _leaf_pem_from_bundle
+    def test_036_token_without_certificate(self) -> None:
+        """A decoded bundle without certificates is not an issued leaf."""
+        from acme2certifier.cahandlers.mscepces_ca_handler import _token_to_pem_bundle
 
-        self.assertEqual("not-a-pem", _leaf_pem_from_bundle(self.logger, "not-a-pem"))
+        with patch(
+            "acme2certifier.cahandlers.mscepces_ca_handler.pkcs7_to_pem",
+            return_value="not-a-pem",
+        ):
+            self.assertEqual((None, None), _token_to_pem_bundle(self.logger, "AA=="))
 
     def test_037_poll_identifier_decode_edge_cases(self):
         """_poll_identifier_decode without separator"""
@@ -1643,17 +1647,12 @@ class TestMscepcesCaHandler(unittest.TestCase):
         self.assertIsNone(raw)
 
     @patch("acme2certifier.cahandlers.mscepces_ca_handler.base64.b64decode")
-    def test_087_token_to_pem_bundle_str_raw(self, mock_b64):
-        """_token_to_pem_bundle handles str raw from failed base64 decode"""
+    def test_087_token_to_pem_bundle_invalid_base64(self, mock_b64: MagicMock) -> None:
+        """A base64 decoding error does not produce a certificate."""
         from acme2certifier.cahandlers.mscepces_ca_handler import _token_to_pem_bundle
 
         mock_b64.side_effect = ValueError("bad b64")
-        with patch(
-            "acme2certifier.cahandlers.mscepces_ca_handler.convert_string_to_byte",
-            return_value="not-pem-bytes",
-        ):
-            bundle, raw = _token_to_pem_bundle(self.logger, "%%%")
-        self.assertIsNone(raw)
+        self.assertEqual((None, None), _token_to_pem_bundle(self.logger, "%%%"))
 
     @patch("acme2certifier.cahandlers.mscepces_ca_handler.pkcs7_to_pem")
     def test_088_token_to_pem_bundle_der_pkcs7(self, mock_p7):
@@ -2144,6 +2143,26 @@ class TestMscepcesCaHandler(unittest.TestCase):
             self.cahandler._enroll(TEST_CSR_B64)
         check.assert_called_once()
         log.assert_not_called()
+
+    def test_109_issuer_first_enroll_and_poll(self) -> None:
+        """Both WSTEP paths select the issued certificate by CSR key."""
+        from test.issuer_first_fixture import issuer_first_fixture
+
+        csr, token, bundle, raw = issuer_first_fixture()
+        handler = self.cahandler
+        handler.ces_url = "https://ces.example.com/CES"
+        issued = {"status": "issued", "token": token}
+        handler._wstep_issue = MagicMock(return_value=issued)
+        handler._wstep_poll = MagicMock(return_value=issued)
+        handler._ca_chain_pem_list = MagicMock(return_value=[])
+        self.assertEqual((None, bundle, raw, None), handler._enroll(csr))
+        self.assertEqual((None, bundle, raw), handler.poll("cert", "111", csr)[:3])
+        for result in (
+            handler._enroll(TEST_CSR_B64),
+            handler.poll("cert", "111", TEST_CSR_B64),
+        ):
+            self.assertTrue(result[0])
+            self.assertEqual((None, None), result[1:3])
 
 
 def _parse_xcep_fixture_ca_pem() -> str:

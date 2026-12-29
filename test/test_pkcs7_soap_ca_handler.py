@@ -1373,16 +1373,21 @@ class TestACMEHandler(unittest.TestCase):
         mock_cert_get,
         mock_cert_raw,
     ):
-        """test enroll() - soap_request_send returns no error but no bundle"""
+        """The internal signer returns the matched certificate and chain."""
+        from test.issuer_first_fixture import issuer_first_fixture
+
         self.cahandler.signing_script_dic = {}
         mock_cert_decode.return_value = "decoded_cert"
         mock_pkcs7_cr.return_value = (None, "pkcs_7")
         mock_ssend.return_value = (None, "pkcs7_bundle")
-        mock_cert_get.return_value = ["cert_1", "cert_2"]
+        csr, _, bundle, _ = issuer_first_fixture()
+        mock_decode.return_value = base64.urlsafe_b64decode(csr + "==")
+        mock_cert_get.return_value = [
+            cert.public_bytes(serialization.Encoding.PEM).decode()
+            for cert in x509.load_pem_x509_certificates(bundle.encode())
+        ]
         mock_cert_raw.return_value = "cert_raw"
-        self.assertEqual(
-            (None, "cert_1cert_2", "cert_raw", None), self.cahandler.enroll("csr")
-        )
+        self.assertEqual((None, bundle, "cert_raw", None), self.cahandler.enroll("csr"))
         self.assertTrue(mock_recode.called)
         self.assertTrue(mock_decode.called)
         self.assertFalse(mock_sigext.called)
@@ -1518,6 +1523,27 @@ class TestACMEHandler(unittest.TestCase):
         self.assertNotIn(
             "WARNING:test_a2c:SOAP server certificate validation is disabled.",
             lcm.output,
+        )
+
+    def test_073_issuer_first_response(self) -> None:
+        """Return the requested certificate first even when PKCS#7 puts the CA first."""
+        from test.issuer_first_fixture import issuer_first_fixture
+
+        csr, token, bundle, raw = issuer_first_fixture()
+        handler = self.cahandler
+        handler.signing_script_dic = {"enabled": True}
+        handler._pkcs7_sign_external = Mock(return_value=(None, b"signed"))
+        handler._soaprequest_build = Mock(return_value="request")
+        handler._soaprequest_send = Mock(return_value=(None, token))
+        self.assertEqual((None, bundle, raw, None), handler.enroll(csr))
+        other_csr = issuer_first_fixture()[0]
+        self.assertEqual(
+            ("Invalid SOAP certificate response", None, None, None),
+            handler.enroll(other_csr),
+        )
+        handler._get_certificate = Mock(return_value=[])
+        self.assertEqual(
+            ("Invalid SOAP certificate response", None, None, None), handler.enroll(csr)
         )
 
 

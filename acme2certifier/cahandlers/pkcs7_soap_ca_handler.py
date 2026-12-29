@@ -29,6 +29,7 @@ from acme2certifier.acme_srv.helper import (
     generate_random_string,
     config_ca_bundle_load,
 )
+from acme2certifier.acme_srv.helpers.certificates import csr_leaf_first
 from acme2certifier.acme_srv.helpers.global_variables import CONFIGURATION_ERROR_DETAIL
 
 INVALID_FILE_PATH_ERROR = "Invalid file path"
@@ -665,13 +666,16 @@ class CAhandler(object):
 
         if not error and b64_cert_bundle:
             # extract certificates from pkcs7 bundle we got as response
-            certificate_list = self._get_certificate(
-                b64_decode(self.logger, b64_cert_bundle)
-            )
-
-            # create pem bundle and raw file
-            cert_bundle = "".join(certificate_list)
-            cert_raw = self._certraw_get(certificate_list[0])
+            try:
+                certificates = self._get_certificate(
+                    b64_decode(self.logger, b64_cert_bundle)
+                )
+                ordered = csr_leaf_first(certificates or [], csr_der)
+            except ValueError as err:
+                self.logger.error("Invalid SOAP certificate response: %s", err)
+                return "Invalid SOAP certificate response", None, None, None
+            cert_bundle = "".join(ordered)
+            cert_raw = self._certraw_get(ordered[0])
         else:
             if error:
                 self.logger.error(
