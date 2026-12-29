@@ -2686,6 +2686,18 @@ class TestACMEHandler(unittest.TestCase):
             )
         )
 
+    def test_115_parse_hmac_non_ascii_signature(self) -> None:
+        """Reject a non-ASCII signature before processing the payload."""
+        self.trigger.auth_disabled = False
+        self.trigger.hmac_keys = ["secret"]
+        with patch.object(self.trigger, "_payload_process") as process:
+            result = self.trigger.parse(
+                b'{"payload":"Zm9v"}', headers={"HTTP_X_A2C_TRIGGER_SIGNATURE": "é"}
+            )
+        self.assertEqual(403, result["code"])
+        self.assertEqual("trigger authentication failed", result["data"]["detail"])
+        process.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
