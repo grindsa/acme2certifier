@@ -3793,3 +3793,41 @@ def test_291_invalid_urls_never_match() -> None:
     assert normalize_request_url(invalid) == ""
     assert not protected_url_matches_request(invalid, invalid)
     assert not protected_url_matches_request("https://example.test", invalid)
+
+
+@patch.object(requests, "get")
+def test_292_pem_is_opt_in_per_request(mock_get: MagicMock, logger: logging.Logger) -> None:
+    """A PEM download must not change parsing for subsequent callers."""
+    pem = "-----BEGIN CERTIFICATE-----\nexample\n-----END CERTIFICATE-----"
+    response = mock_get.return_value
+    response.status_code = 200
+    response.text = pem
+    response.json.side_effect = ValueError("invalid JSON")
+    assert request_operation(logger, url="foo") == (200, "invalid JSON")
+    assert request_operation(logger, url="foo", accept_pem=True) == (200, pem)
+    assert request_operation(logger, url="foo") == (200, "invalid JSON")
+    assert response.json.call_count == 2
+
+
+@pytest.mark.parametrize("accept_pem", [False, True])
+@patch.object(requests, "get")
+def test_293_pem_preserves_response_handling(
+    mock_get: MagicMock, logger: logging.Logger, accept_pem: bool
+) -> None:
+    """JSON, empty bodies and refused redirects retain their original semantics."""
+    response = mock_get.return_value
+    response.status_code = 404
+    response.text = '{"error": "missing"}'
+    response.json.return_value = {"error": "missing"}
+    assert request_operation(logger, url="foo", accept_pem=accept_pem) == (
+        404, {"error": "missing"}
+    )
+    response.status_code = 204
+    response.text = ""
+    assert request_operation(logger, url="foo", accept_pem=accept_pem) == (204, None)
+    response.status_code = 302
+    response.text = "-----BEGIN CERTIFICATE-----"
+    assert request_operation(logger, url="foo", accept_pem=accept_pem) == (
+        302, "Redirect refused"
+    )
+    response.json.assert_called_once()

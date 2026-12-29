@@ -23,6 +23,9 @@ class FakeDBStore(object):
     pass
 
 
+ORDER_RESPONSE = (200, {"orders": [{"id": 123, "certificate": {"id": 456}}]})
+
+
 class TestACMEHandler(unittest.TestCase):
     """test class for cgi_handler"""
 
@@ -1084,7 +1087,7 @@ class TestACMEHandler(unittest.TestCase):
     def test_058_revoke(self, mock_serial, mock_equal, mock_get, mock_put, mock_cfgchk):
         """test revoke()"""
         mock_serial.return_value = "serial"
-        mock_get.return_value = (200, "held")
+        mock_get.side_effect = [ORDER_RESPONSE, (200, "held")]
         mock_put.return_value = ("code", "content")
         self.assertEqual(("code", None, "content"), self.cahandler.revoke("cert"))
         self.assertFalse(mock_cfgchk.called)
@@ -1100,7 +1103,7 @@ class TestACMEHandler(unittest.TestCase):
     def test_059_revoke(self, mock_serial, mock_equal, mock_get, mock_put, mock_eab):
         """test revoke()"""
         mock_serial.return_value = "serial"
-        mock_get.return_value = (200, "held")
+        mock_get.side_effect = [ORDER_RESPONSE, (200, "held")]
         mock_put.return_value = ("code", "content")
         self.cahandler.eab_profiling = True
         self.assertEqual(("code", None, "content"), self.cahandler.revoke("cert"))
@@ -1127,7 +1130,7 @@ class TestACMEHandler(unittest.TestCase):
     def test_061_revoke(self, mock_serial, mock_equal, mock_get, mock_put):
         """test revoke()"""
         mock_serial.return_value = "serial"
-        mock_get.return_value = (200, "held")
+        mock_get.side_effect = [ORDER_RESPONSE, (200, "held")]
         mock_put.return_value = (204, "content")
         self.assertEqual((200, None, "content"), self.cahandler.revoke("cert"))
 
@@ -1200,7 +1203,7 @@ class TestACMEHandler(unittest.TestCase):
     ):
         """revoke refuses when DigiCert holds a different certificate under the serial"""
         mock_serial.return_value = "serial"
-        mock_get.return_value = (200, "other")
+        mock_get.side_effect = [ORDER_RESPONSE, (200, "other")]
         code, message, detail = self.cahandler.revoke("cert")
         self.assertEqual(400, code)
         self.assertEqual("Certificate was not issued by this CA", detail)
@@ -1219,7 +1222,7 @@ class TestACMEHandler(unittest.TestCase):
     ):
         """revoke reads the held certificate from a DigiCert JSON payload."""
         mock_serial.return_value = "serial"
-        mock_get.return_value = (200, {"pem": "held"})
+        mock_get.side_effect = [ORDER_RESPONSE, (200, {"pem": "held"})]
         mock_put.return_value = (204, "content")
         self.assertEqual((200, None, "content"), self.cahandler.revoke("cert"))
         mock_equal.assert_called_once_with(self.cahandler.logger, "cert", "held")
@@ -1414,6 +1417,47 @@ class TestACMEHandler(unittest.TestCase):
         self.assertFalse(mock_get.called)
         data_dic = mock_post.call_args[0][1]
         self.assertEqual(222, data_dic["organization"]["id"])
+
+
+    @patch("acme2certifier.cahandlers.digicert_ca_handler.CAhandler._api_put")
+    @patch("requests.get")
+    def test_077_revoke_by_certificate_id(self, mock_get, mock_put):
+        """Use the verified leaf ID for both download and revocation."""
+        from test.issuer_first_fixture import issuer_first_fixture
+
+        _, _, bundle, leaf = issuer_first_fixture()
+        pem = bundle.split("-----END CERTIFICATE-----")[0] + "-----END CERTIFICATE-----"
+        orders = Mock(status_code=200, text="json")
+        orders.json.return_value = ORDER_RESPONSE[1]
+        mock_get.side_effect = [orders, Mock(status_code=200, text=pem)]
+        mock_put.return_value = (204, None)
+        self.assertEqual(200, self.cahandler.revoke(leaf)[0])
+        base = self.cahandler.api_url
+        urls = [call.kwargs.get("url") or call.args[0] for call in mock_get.call_args_list]
+        self.assertTrue(urls[0].startswith(base + "order/certificate?filters[serial_number]="))
+        self.assertEqual(base + "certificate/456/download/format/pem_nointermediate", urls[1])
+        mock_put.assert_called_once_with(
+            base + "certificate/456/revoke", {"skip_approval": True}
+        )
+
+    @patch("acme2certifier.cahandlers.digicert_ca_handler.CAhandler._api_put")
+    @patch("acme2certifier.cahandlers.digicert_ca_handler.CAhandler._api_get")
+    @patch("acme2certifier.cahandlers.digicert_ca_handler.cert_serial_get", return_value="ab")
+    def test_078_revoke_lookup_failures(self, mock_serial, mock_get, mock_put):
+        """Missing, ambiguous or failed lookups must never issue a PUT."""
+        for responses in (
+            [(503, None)],
+            [(200, {"orders": []})],
+            [(200, {"orders": [{}, {}]})],
+            [(200, {"orders": [{"id": 123}]})],
+            [(200, {"orders": [{"certificate": {"id": -1}}]})],
+            [ORDER_RESPONSE, (404, None)],
+        ):
+            with self.subTest(responses=responses):
+                mock_get.side_effect = responses
+                with self.assertLogs("test_a2c", level="ERROR"):
+                    self.assertEqual(400, self.cahandler.revoke("cert")[0])
+                mock_put.assert_not_called()
 
 
 if __name__ == "__main__":

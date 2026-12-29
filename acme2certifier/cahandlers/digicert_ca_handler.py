@@ -70,13 +70,14 @@ class CAhandler(object):
     def __exit__(self, *args):
         """cose the connection at the end of the context"""
 
-    def _api_get(self, url: str) -> Tuple[int, Dict[str, str]]:
-        """post data to API"""
+    def _api_get(self, url: str, *, accept_pem: bool = False) -> Tuple[int, Any]:
+        """Get JSON or an explicitly requested PEM certificate."""
         headers = {"X-DC-DEVKEY": self.api_key, "Content-Type": CONTENT_TYPE}
         return ca_api_request(
             self.logger,
             "get",
             url,
+            accept_pem=accept_pem,
             headers=headers,
             proxy=self.proxy,
             timeout=self.request_timeout,
@@ -427,6 +428,19 @@ class CAhandler(object):
         self.logger.debug("CAhandler.poll() ended")
         return (error, cert_bundle, cert_raw, poll_identifier, rejected)
 
+    def _certificate_id(self, serial: str) -> Optional[int]:
+        """Resolve a single DigiCert certificate ID, never the enclosing order ID."""
+        code, content = self._api_get(
+            f"{self.api_url}order/certificate?filters[serial_number]={serial}"
+        )
+        orders = content.get("orders") if isinstance(content, dict) else None
+        if code != 200 or not isinstance(orders, list) or len(orders) != 1:
+            return None
+        order = orders[0]
+        certificate = order.get("certificate") if isinstance(order, dict) else None
+        cert_id = certificate.get("id") if isinstance(certificate, dict) else None
+        return cert_id if type(cert_id) is int and cert_id > 0 else None
+
     def revoke(
         self,
         certificate_raw: str,
@@ -447,8 +461,18 @@ class CAhandler(object):
             if self.eab_profiling:
                 eab_profile_revocation_check(self.logger, self, certificate_raw)
 
+            cert_id = self._certificate_id(cert_serial)
+            if cert_id is None:
+                self.logger.error("Could not resolve DigiCert certificate ID")
+                return (
+                    400,
+                    "urn:ietf:params:acme:error:serverInternal",
+                    "Could not resolve DigiCert certificate ID",
+                )
+
             held_code, held_content = self._api_get(
-                f"{self.api_url}certificate/{cert_serial}/download/format/pem"
+                f"{self.api_url}certificate/{cert_id}/download/format/pem_nointermediate",
+                accept_pem=True,
             )
             held = None
             if isinstance(held_content, dict):
@@ -465,7 +489,7 @@ class CAhandler(object):
                     "Certificate was not issued by this CA",
                 )
 
-            revocation_url = f"{self.api_url}certificate/{cert_serial}/revoke"
+            revocation_url = f"{self.api_url}certificate/{cert_id}/revoke"
             data_dic = {"skip_approval": True}
             code, detail = self._api_put(revocation_url, data_dic)
             if code == 204:

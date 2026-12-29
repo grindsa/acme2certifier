@@ -2023,7 +2023,7 @@ def _request_send_by_method(
 
 
 def _request_parse_response(
-    logger: logging.Logger, api_response: requests.Response
+    logger: logging.Logger, api_response: requests.Response, *, accept_pem: bool = False
 ) -> Tuple[int, Optional[Union[Dict, str]]]:
     """Parse HTTP response body as JSON when possible."""
     code = api_response.status_code
@@ -2036,6 +2036,11 @@ def _request_parse_response(
         return code, "Redirect refused"
     if not api_response.text:
         return code, None
+
+    if accept_pem and api_response.text.lstrip().startswith(
+        "-----BEGIN CERTIFICATE-----"
+    ):
+        return code, api_response.text
 
     try:
         content = api_response.json()
@@ -2066,8 +2071,10 @@ def request_operation(
     retries: int = 0,
     retry_backoff: float = 1.0,
     auth: Any = None,
+    *,
+    accept_pem: bool = False,
 ):
-    """Execute an HTTP request with optional retry on transient failures."""
+    """Parse JSON by default. Only certificate downloads opt into PEM text."""
     logger.debug("Helper.api_operation(): method: %s", method)
 
     session = resolve_request_session(session)
@@ -2090,7 +2097,9 @@ def request_operation(
             if method_error:
                 return method_error
 
-            code, content = _request_parse_response(logger, api_response)
+            code, content = _request_parse_response(
+                logger, api_response, accept_pem=accept_pem
+            )
 
             if _request_should_retry(code, attempt, attempts):
                 wait = _retry_wait_seconds(retry_backoff, attempt)
