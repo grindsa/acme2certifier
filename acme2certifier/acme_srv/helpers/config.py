@@ -393,8 +393,10 @@ def header_value_allowlist_resolve(logger: logging.Logger, cahandler) -> List[st
     return []
 
 
-def config_enroll_config_log_load(logger: logging.Logger, config_dic: Any):
-    """load parameters"""
+def config_enroll_config_log_load(
+    logger: logging.Logger, config_dic: Any
+) -> "tuple[bool, list[str]]":
+    """Disable enrollment logging if configured exclusions cannot be honored."""
     logger.debug("Helper.config_enroll_config_log_load()")
 
     enrollment_cfg_log = False
@@ -412,15 +414,20 @@ def config_enroll_config_log_load(logger: logging.Logger, config_dic: Any):
 
         if "enrollment_config_log_skip_list" in config_dic["CAhandler"]:
             try:
-                enrollment_cfg_log_skip_list = json.loads(
+                exclusions = json.loads(
                     config_dic["CAhandler"]["enrollment_config_log_skip_list"]
                 )
+                if not isinstance(exclusions, list) or not all(
+                    isinstance(field, str) for field in exclusions
+                ):
+                    raise ValueError("expected a JSON list of strings")
+                enrollment_cfg_log_skip_list = exclusions
             except Exception as err_:
                 logger.warning(
                     "Failed to parse enrollment_config_log_skip_list from configuration: %s",
                     err_,
                 )
-                enrollment_cfg_log_skip_list = PARSING_ERR_MSG
+                enrollment_cfg_log = False
 
     logger.debug(
         "Helper.config_enroll_config_log_load() ended with: %s", enrollment_cfg_log
