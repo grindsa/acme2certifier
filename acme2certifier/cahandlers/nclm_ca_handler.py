@@ -956,7 +956,8 @@ class CAhandler(object):
 
         for template in items:
             if (
-                "name" in template
+                isinstance(template, dict)
+                and "name" in template
                 and template["name"] == self.template_info_dic["name"]
                 and "id" in template
             ):
@@ -1020,6 +1021,12 @@ class CAhandler(object):
                         and not self.template_info_dic["id"]
                     ):
                         self._template_id_lookup(ca_id)
+                        if not self.template_info_dic["id"]:
+                            self.logger.error(
+                                "Enrollment aborted: could not resolve NCLM template %s",
+                                self.template_name,
+                            )
+                            return "Template ID lookup failed", None, None, None
 
                     error, cert_bundle, cert_raw, cert_id = self._enroll(csr, ca_id)
                 else:

@@ -1303,7 +1303,7 @@ class TestACMEHandler(unittest.TestCase):
 
     @patch("acme2certifier.cahandlers.nclm_ca_handler.enrollment_config_log")
     @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._cert_enroll")
-    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._template_id_lookup")
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._template_list_get")
     @patch(
         "acme2certifier.cahandlers.nclm_ca_handler.CAhandler._ca_policylink_id_lookup"
     )
@@ -1314,7 +1314,7 @@ class TestACMEHandler(unittest.TestCase):
         """test enroll"""
         mock_recode.return_value = "csr"
         mock_policy.return_value = "policylink_id"
-        mock_template.return_value = "template_id"
+        mock_template.return_value = {"items": [{"name": "name", "id": 7}]}
         mock_enroll.return_value = ("error", "bundle", "raw", "cert_id")
         self.cahandler.template_info_dic = {"name": "name", "id": None}
         self.cahandler.container_info_dic = {"name": "name", "id": "id"}
@@ -1329,7 +1329,7 @@ class TestACMEHandler(unittest.TestCase):
 
     @patch("acme2certifier.cahandlers.nclm_ca_handler.enrollment_config_log")
     @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._cert_enroll")
-    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._template_id_lookup")
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._template_list_get")
     @patch(
         "acme2certifier.cahandlers.nclm_ca_handler.CAhandler._ca_policylink_id_lookup"
     )
@@ -1340,7 +1340,7 @@ class TestACMEHandler(unittest.TestCase):
         """test enroll"""
         mock_recode.return_value = "csr"
         mock_policy.return_value = "policylink_id"
-        mock_template.return_value = "template_id"
+        mock_template.return_value = {"items": [{"name": "name", "id": 7}]}
         mock_enroll.return_value = ("error", "bundle", "raw", "cert_id")
         self.cahandler.enrollment_config_log = True
         self.cahandler.template_info_dic = {"name": "name", "id": None}
@@ -1621,7 +1621,7 @@ class TestACMEHandler(unittest.TestCase):
         self.assertEqual("kid-id", self.cahandler.container_info_dic["id"])
 
     @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._enroll")
-    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._template_id_lookup")
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._template_list_get")
     @patch(
         "acme2certifier.cahandlers.nclm_ca_handler.CAhandler._ca_policylink_id_lookup"
     )
@@ -1634,6 +1634,7 @@ class TestACMEHandler(unittest.TestCase):
         mock_recode.return_value = "csr"
         mock_eab.return_value = None
         mock_policy.return_value = "policylink_id"
+        mock_template.return_value = {"items": [{"name": "name", "id": 7}]}
         mock_enroll.return_value = (None, "bundle", "raw", "cert_id")
         self.cahandler.template_info_dic = {"name": "name", "id": None}
         self.cahandler.container_info_dic = {"name": "name", "id": "id"}
@@ -1995,6 +1996,48 @@ class TestACMEHandler(unittest.TestCase):
                 result = self.cahandler._issuer_certid_get({"urls": {"issuer": link}})
                 self.assertEqual((None, False), result)
                 request.assert_not_called()
+
+    def test_127_unresolved_template_blocks_submission(self) -> None:
+        """A configured template must resolve before the CSR can be posted."""
+        handler = self.cahandler
+        handler.container_info_dic["id"] = 1
+        handler.template_name = "required"
+        handler._csr_check = Mock(return_value=None)
+        handler._ca_policylink_id_lookup = Mock(return_value=2)
+        handler._api_post = Mock(return_value={})
+        for items in (
+            [],
+            [{"name": "other", "id": 7}],
+            [{"name": "required"}],
+            [{"name": "required", "id": ""}],
+            [None],
+        ):
+            with self.subTest(items=items):
+                handler._template_list_get = Mock(return_value={"items": items})
+                result = handler.enroll("Y3Ny")
+                handler._api_post.assert_not_called()
+                self.assertEqual(
+                    ("Template ID lookup failed", None, None, None), result
+                )
+
+    def test_128_optional_and_resolved_template_submission(self) -> None:
+        """Only an explicitly selected template adds an ID to the CSR request."""
+        handler = self.cahandler
+        handler.container_info_dic["id"] = 1
+        handler._csr_check = Mock(return_value=None)
+        handler._ca_policylink_id_lookup = Mock(return_value=2)
+        handler._template_list_get = Mock(
+            return_value={"items": [{"name": "selected", "id": 7}]}
+        )
+        handler._api_post = Mock(return_value={"id": 3})
+        handler._cert_id_get = Mock(return_value=4)
+        handler._cert_bundle_build = Mock(return_value=(None, "bundle", "raw"))
+        self.assertEqual((None, "bundle", "raw", 4), handler.enroll("Y3Ny"))
+        handler._template_list_get.assert_not_called()
+        self.assertNotIn("template", handler._api_post.call_args[0][1])
+        handler.template_name = "selected"
+        self.assertEqual((None, "bundle", "raw", 4), handler.enroll("Y3Ny"))
+        self.assertEqual({"id": 7}, handler._api_post.call_args[0][1]["template"])
 
 
 if __name__ == "__main__":
