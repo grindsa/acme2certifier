@@ -244,7 +244,7 @@ def trigger_hmac_verify(body: bytes, signature: Optional[str], keys: List[str]) 
         return False
     try:
         provided = binascii.unhexlify(signature.strip())
-    except binascii.Error:
+    except (binascii.Error, ValueError):
         return False
     for key in keys:
         expected = hmac.new(key.encode("utf-8"), body, hashlib.sha256).digest()
