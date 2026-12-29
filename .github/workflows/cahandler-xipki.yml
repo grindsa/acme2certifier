@@ -173,6 +173,33 @@ jobs:
           DB_HANDLER: ${{ matrix.dbhandler }}
           WEB_SRV: ${{ matrix.websrv }}
 
+      - name: "Collect XiPKI gateway and CA diagnostics"
+        if: failure()
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/artifact"
+          for container in xipki xipki-ca; do
+            # Filter both streams before staging anything for the teardown archive.
+            if ! docker logs --timestamps --tail 2000 "$container" 2>&1 | awk '
+              {
+                line = tolower($0)
+                if (line ~ /-----begin /) pem = 1
+                if (pem) {
+                  if (line ~ /-----end /) pem = 0
+                  next
+                }
+                if (line !~ /warn|error|exception|caused by|fail|reject|invalid|badcert|enroll-cert|not permitted|not allowed/) next
+                if (line ~ /password|passwd|pwd|secret|token|authorization|bearer |cookie|api[_ -]?key|private[_ -]?key|credential|database_url|jdbc:|:\/\/[^ \/]*@/) next
+                gsub(/[[:alnum:]_+\/=-]{40,}/, "[redacted]")
+                print
+              }
+            ' > "$GITHUB_WORKSPACE/artifact/$container.log"; then
+              echo "::warning::Could not collect logs from $container"
+            fi
+          done
+
       - name: "Channel teardown"
         if: ${{ always() }}
         uses: ./.github/actions/channel_teardown
