@@ -3447,6 +3447,46 @@ class TestACMEHandler(unittest.TestCase):
         self.assertFalse(mock_csp.return_value.sign.called)
         self.assertFalse(mock_store.called)
 
+    def test_211_crl_rebuild_in_bulk(self) -> None:
+        """Preserve existing revocations without copying the list for every entry."""
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            _, key, ca, _, _ = self._crl_test_ca_create(tmp_dir)
+            now = datetime.datetime.now(datetime.timezone.utc)
+            entries = [
+                x509.RevokedCertificateBuilder()
+                .serial_number(serial)
+                .revocation_date(now)
+                .build()
+                for serial in range(1, 101)
+            ]
+            crl = (
+                x509.CertificateRevocationListBuilder(revoked_certificates=entries)
+                .issuer_name(ca.subject)
+                .last_update(now)
+                .next_update(now + datetime.timedelta(days=1))
+                .sign(key, hashes.SHA256())
+            )
+            with open(self.cahandler.issuer_dict["issuing_ca_crl"], "wb") as stream:
+                stream.write(crl.public_bytes(serialization.Encoding.PEM))
+
+            with patch.object(
+                x509.CertificateRevocationListBuilder, "add_revoked_certificate"
+            ) as add_entry:
+                builder, duplicate = self.cahandler._crlobject_build(ca, 42)
+                add_entry.assert_not_called()
+            self.assertEqual(duplicate.serial_number, 42)
+            rebuilt = (
+                builder.last_update(now)
+                .next_update(now + datetime.timedelta(days=1))
+                .sign(key, hashes.SHA256())
+            )
+            self.assertEqual(
+                [entry.serial_number for entry in rebuilt], list(range(1, 101))
+            )
+
 
 if __name__ == "__main__":
 

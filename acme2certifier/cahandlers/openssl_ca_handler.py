@@ -1171,14 +1171,10 @@ class CAhandler(object):
             with open(self.issuer_dict["issuing_ca_crl"], "rb") as fso:
                 crl_data = fso.read()
                 crl = x509.load_pem_x509_crl(crl_data, default_backend())
-            builder = x509.CertificateRevocationListBuilder()
-            # issuer of the crl is the ca signing it - not the name stored in the file
-            builder = builder.issuer_name(ca_cert.subject)
-            # add crl certificates from file to the new crl object
-            for revserial in crl:
-                builder = builder.add_revoked_certificate(revserial)  # pragma: no cover
-
-            # see if the cert to be revokek already in the list
+            # Adding entries individually copies the entire growing list each time.
+            builder = x509.CertificateRevocationListBuilder(
+                revoked_certificates=list(crl)
+            ).issuer_name(ca_cert.subject)
             ret = crl.get_revoked_certificate_by_serial_number(serial)
 
         else:
