@@ -544,3 +544,17 @@ class TestCFSSLHandler(unittest.TestCase):
                 self.assertEqual(
                     {"http": proxy, "https": proxy}, mock_api.call_args.kwargs["proxy"]
                 )
+
+    def test_020_invalid_skip_list_suppresses_enrollment_log(self) -> None:
+        """A trailing comma must not expose excluded enrollment fields."""
+        module = "acme2certifier.cahandlers.cfssl_ca_handler"
+        config = configparser.ConfigParser()
+        config["CAhandler"] = {
+            "enrollment_config_log": "true",
+            "enrollment_config_log_skip_list": '["cfssl_url",]',
+        }
+        with patch(module + ".load_config", return_value=config):
+            self.cahandler._config_load()
+        with patch(module + ".enrollment_config_log") as log:
+            self.cahandler._enroll_log()
+        log.assert_not_called()

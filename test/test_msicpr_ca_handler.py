@@ -2762,6 +2762,25 @@ class TestACMEHandler(unittest.TestCase):
             )
         )
 
+    def test_137_invalid_skip_list_suppresses_enrollment_log(self) -> None:
+        """A trailing comma must not expose excluded enrollment fields."""
+        module = "acme2certifier.cahandlers.msicpr_ca_handler"
+        config = configparser.ConfigParser()
+        config["CAhandler"] = {
+            "enrollment_config_log": "true",
+            "enrollment_config_log_skip_list": '["template",]',
+        }
+        with patch(module + ".load_config", return_value=config):
+            self.cahandler._config_load()
+        log = MagicMock()
+        request = MagicMock()
+        with patch.multiple(
+            module, Target=MagicMock(), Request=request, enrollment_config_log=log
+        ):
+            self.assertIs(self.cahandler.request_create(), request.return_value)
+        request.assert_called_once()
+        log.assert_not_called()
+
 
 if __name__ == "__main__":
 

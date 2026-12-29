@@ -753,9 +753,7 @@ def test_167_config_enroll_config_log_load(
         "enrollment_config_log_skip_list": '"foo",',
     }
     with capture_logs("test_a2c", level="INFO") as lcm:
-        assert (True, "failed to parse") == config_enroll_config_log_load(
-            logger, config_dic
-        )
+        assert (False, []) == config_enroll_config_log_load(logger, config_dic)
     assert (
         "WARNING:test_a2c:Failed to parse enrollment_config_log_skip_list from configuration: Extra data: line 1 column 6 (char 5)"
         in lcm.output
@@ -2303,3 +2301,18 @@ def test_260_config_eab_profile_load_enabled_raises(
     with pytest.raises(ValueError, match="Not a boolean: enabled"):
         config_eab_profile_load(logger, config_dic)
     assert not mock_eabload.called
+
+
+@pytest.mark.parametrize(
+    "raw", ['"template"', "null", "false", "42", "{}", '["template", {}]']
+)
+def test_261_invalid_enrollment_skip_list_disables_logging(
+    logger: logging.Logger, raw: str
+) -> None:
+    """Valid JSON must still be a list of field names."""
+    config = configparser.ConfigParser()
+    config["CAhandler"] = {
+        "enrollment_config_log": "true",
+        "enrollment_config_log_skip_list": raw,
+    }
+    assert config_enroll_config_log_load(logger, config) == (False, [])

@@ -2127,6 +2127,24 @@ class TestMscepcesCaHandler(unittest.TestCase):
             _url_origin(self.logger, "https://ces.example.com/CES"),
         )
 
+    def test_108_invalid_skip_list_suppresses_enrollment_log(self) -> None:
+        """A trailing comma must not expose excluded enrollment fields."""
+        module = "acme2certifier.cahandlers.mscepces_ca_handler"
+        config = configparser.ConfigParser()
+        config["CAhandler"] = {
+            "enrollment_config_log": "true",
+            "enrollment_config_log_skip_list": '["template",]',
+        }
+        with patch(module + ".load_config", return_value=config):
+            self.cahandler._config_load()
+        log = MagicMock()
+        check = MagicMock(return_value="stop")
+        self.cahandler._ca_templates_membership_check = check
+        with patch(module + ".enrollment_config_log", log):
+            self.cahandler._enroll(TEST_CSR_B64)
+        check.assert_called_once()
+        log.assert_not_called()
+
 
 def _parse_xcep_fixture_ca_pem() -> str:
     import logging

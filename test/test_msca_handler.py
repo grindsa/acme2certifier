@@ -2611,6 +2611,24 @@ class TestACMEHandler(unittest.TestCase):
         second.__exit__(None, None, None)
         self.assertNotIn("KRB5_CONFIG", os.environ)
 
+    def test_164_invalid_skip_list_suppresses_enrollment_log(self) -> None:
+        """A trailing comma must not expose excluded enrollment fields."""
+        module = "acme2certifier.cahandlers.mscertsrv_ca_handler"
+        config = configparser.ConfigParser()
+        config["CAhandler"] = {
+            "enrollment_config_log": "true",
+            "enrollment_config_log_skip_list": '["template",]',
+        }
+        with patch(module + ".load_config", return_value=config):
+            self.cahandler._config_load()
+        log = MagicMock()
+        check = MagicMock(return_value=False)
+        self.cahandler._check_credentials = check
+        with patch.multiple(module, Certsrv=MagicMock(), enrollment_config_log=log):
+            self.cahandler._enroll("csr")
+        check.assert_called_once()
+        log.assert_not_called()
+
 
 if __name__ == "__main__":
 
