@@ -7,6 +7,7 @@ import socket
 import sys
 import threading
 import unittest
+from importlib.util import find_spec
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
 
@@ -14,6 +15,12 @@ sys.path.insert(0, ".")
 sys.path.insert(1, "..")
 
 
+requires_impacket = unittest.skipUnless(
+    find_spec("impacket") is not None, "Requires optional impacket dependency"
+)
+
+
+@requires_impacket
 class TestMsWcceErrors(unittest.TestCase):
     """tests for ms_icpr.errors"""
 
@@ -232,6 +239,7 @@ class TestMsWcceTarget(unittest.TestCase):
         self.assertIn("'tgt': '******'", rendered)
 
 
+@requires_impacket
 class TestMsWcceRpc(unittest.TestCase):
     """tests for ms_icpr.rpc"""
 
@@ -698,6 +706,7 @@ class TestMsWcceRpc(unittest.TestCase):
         self.assertEqual(b"reply", self._kdc_exchange(port))
 
 
+@requires_impacket
 class TestMsWcceRequest(unittest.TestCase):
     """tests for ms_icpr.request"""
 

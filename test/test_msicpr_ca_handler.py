@@ -7,11 +7,29 @@ import os
 import subprocess
 import sys
 import unittest
+from importlib.util import find_spec
 from unittest.mock import patch, mock_open, Mock, MagicMock
 import configparser
 
 sys.path.insert(0, ".")
 sys.path.insert(1, "..")
+
+
+def setUpModule():
+    """Isolate handler tests from the optional Impacket transport."""
+    if find_spec("impacket") is None:
+        import acme2certifier.cahandlers as handlers
+
+        # Importing the handler also caches it on its parent package.
+        parent = patch.object(handlers, "msicpr_ca_handler", None, create=True)
+        parent.start()
+        unittest.addModuleCleanup(parent.stop)
+        modules = patch.dict(
+            sys.modules,
+            {"acme2certifier.cahandlers.ms_icpr.request": MagicMock()},
+        )
+        modules.start()
+        unittest.addModuleCleanup(modules.stop)
 
 
 class TestACMEHandler(unittest.TestCase):
