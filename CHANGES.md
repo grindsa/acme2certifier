@@ -41,6 +41,11 @@ This is a high-level summary of the most important changes. For a full list of c
 - CMP passes the secret and key passphrases through the openssl child environment, and does not copy RA certificate SANs into the request.
 - Vault roles and DigiCert certificate types must be a single path segment.
 - Finalize does not mark an order valid when the issued certificate could not be stored.
+- ACME returns `400 malformed` for unparseable JWS protected URLs, non-string `kid` values, excessively nested payloads and malformed `certid` values in renewal-info POST requests.
+- `/trigger` returns `403` for non-ASCII HMAC signatures.
+- An invalid `enrollment_config_log_skip_list` disables enrollment configuration logging and emits a warning. Enrollment continues.
+- Vault sends an explicitly configured `cert_validity_days` as `ttl` on both signing endpoints. Omitting it keeps the Vault role default. Invalid or non-positive values block enrollment.
+- [MS CertSrv](docs/mscertsrv.md) caches available templates separately for each CA endpoint, authentication method and account.
 
 ## Changes in 0.47.3
 
