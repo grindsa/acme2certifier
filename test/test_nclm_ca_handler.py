@@ -1848,6 +1848,46 @@ class TestACMEHandler(unittest.TestCase):
         )
         self.assertEqual(10, mock_req.call_count)
 
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.request_operation")
+    def test_125_issuer_path_join(self, request: Mock) -> None:
+        """Join issuer paths to the configured API base with one slash."""
+        request.return_value = (200, {"urls": {"certificate": "/v2/certificates/42"}})
+        for base in ("https://ca.example", "https://ca.example:8443/api"):
+            for suffix in ("", "/"):
+                self.cahandler.api_host = base + suffix
+                for path in ("v2/issuers/1", "/v2/issuers/1"):
+                    with self.subTest(host=self.cahandler.api_host, path=path):
+                        result = self.cahandler._issuer_certid_get(
+                            {"urls": {"issuer": path}}
+                        )
+                        self.assertEqual(("42", True), result)
+                        self.assertEqual(
+                            base + "/v2/issuers/1", request.call_args[1]["url"]
+                        )
+
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.request_operation")
+    def test_126_invalid_issuer_links(self, request: Mock) -> None:
+        """Invalid issuer paths stop chain building before an authenticated request."""
+        self.cahandler.api_host = "https://ca.example"
+        request.return_value = (404, {})
+        for link in (
+            None,
+            42,
+            "",
+            " ",
+            "https://other.example/issuer",
+            "//other.example/issuer",
+            "https://[",
+            "v2\\issuer",
+            "?id=42",
+            "issuer#fragment",
+            "v2/\nissuer",
+        ):
+            with self.subTest(link=link):
+                result = self.cahandler._issuer_certid_get({"urls": {"issuer": link}})
+                self.assertEqual((None, False), result)
+                request.assert_not_called()
+
 
 if __name__ == "__main__":
 

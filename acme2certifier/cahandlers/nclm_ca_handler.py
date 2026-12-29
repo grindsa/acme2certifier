@@ -4,6 +4,7 @@
 from __future__ import print_function
 import time
 from typing import Any, List, Optional, Tuple, Dict
+from urllib.parse import urlsplit
 import requests
 
 # pylint: disable=e0401, r0913
@@ -246,7 +247,29 @@ class CAhandler(object):
         self.logger.debug("CAhandler._csr_post() ended with: %s", job_id)
         return job_id
 
-    def _issuer_certid_get(self, cert_dic: Tuple[str, str]) -> Tuple[str, bool]:
+    def _issuer_url(self, link: object) -> "str | None":
+        """Accept only paths so the configured API base owns the authority."""
+        if (
+            not isinstance(link, str)
+            or not self.api_host
+            or link.startswith("//")
+            or "\\" in link
+            or "#" in link
+            or not link.isprintable()
+            or any(char.isspace() for char in link)
+        ):
+            return None
+        try:
+            parts = urlsplit(link)
+        except ValueError:
+            return None
+        if parts.scheme or parts.netloc or not parts.path.strip("/"):
+            return None
+        return self.api_host.rstrip("/") + "/" + link.lstrip("/")
+
+    def _issuer_certid_get(
+        self, cert_dic: "dict[str, Any]"
+    ) -> "tuple[str | None, bool]":
         """get cert id of issuer"""
         self.logger.debug("CAhandler._issuer_certid_get()")
 
@@ -255,16 +278,20 @@ class CAhandler(object):
 
         if (
             isinstance(cert_dic, dict)
-            and "urls" in cert_dic
+            and isinstance(cert_dic.get("urls"), dict)
             and "issuer" in cert_dic["urls"]
         ):
+            issuer_url = self._issuer_url(cert_dic["urls"]["issuer"])
+            if issuer_url is None:
+                self.logger.warning("Invalid NCLM issuer link. Stopping chain lookup.")
+                return None, False
             self.logger.debug(
                 "CAhandler._cert_bundle_build() fetch issuer : %s",
                 cert_dic["urls"]["issuer"],
             )
             _code, cert_dic = request_operation(
                 self.logger,
-                url=self.api_host + cert_dic["urls"]["issuer"],
+                url=issuer_url,
                 headers=self.headers,
                 verify=self.ca_bundle,
                 proxy=self.proxy,
