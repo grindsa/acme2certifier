@@ -453,10 +453,10 @@ class Message(object):
         )
         return (code, message, detail)
 
-    def _reject_mixed_kid_and_jwk(
+    def _reject_invalid_key_headers(
         self, protected: Optional[Dict[str, str]]
     ) -> Optional[Tuple[int, str, str]]:
-        """RFC 8555 §6.2: protected headers must not contain both kid and jwk."""
+        """Reject conflicting key headers and non-string account identifiers."""
         if not isinstance(protected, dict):
             return None
         if "kid" in protected and "jwk" in protected:
@@ -468,6 +468,8 @@ class Message(object):
                 ACME_ERROR_MALFORMED,
                 "The request included both 'kid' and 'jwk' fields; only one is allowed",
             )
+        if "kid" in protected and not isinstance(protected["kid"], str):
+            return 400, ACME_ERROR_MALFORMED, "JWS protected 'kid' must be a string"
         return None
 
     def _validate_message_and_check_signature(
@@ -482,9 +484,9 @@ class Message(object):
         """Decoding successful - check nonce for anti replay protection and signature."""
         self.logger.debug("Message._validate_message_and_check_signature()")
 
-        mixed = self._reject_mixed_kid_and_jwk(protected)
-        if mixed is not None:
-            code, message, detail = mixed
+        invalid = self._reject_invalid_key_headers(protected)
+        if invalid is not None:
+            code, message, detail = invalid
             return (code, message, detail, None)
 
         if request_url is not None:
@@ -603,9 +605,9 @@ class Message(object):
         account_name = None
         permissions = {}
         if result:
-            mixed = self._reject_mixed_kid_and_jwk(protected)
-            if mixed is not None:
-                code, message, detail = mixed
+            invalid = self._reject_invalid_key_headers(protected)
+            if invalid is not None:
+                code, message, detail = invalid
                 self.logger.debug("Message.cli_check() ended with:%s", code)
                 return (
                     code,
