@@ -939,6 +939,31 @@ def certid_check(
     return result
 
 
+def csr_leaf_first(certificates: "list[str]", csr_der: bytes) -> "list[str]":
+    """Move the unique non-CA certificate matching the CSR key to the front."""
+    key = x509.load_der_x509_csr(csr_der).public_key()
+    leaf = None
+    rest = []
+    for pem in dict.fromkeys(certificates):
+        cert = x509.load_pem_x509_certificate(pem.encode("ascii"))
+        if cert.public_key() == key:
+            try:
+                is_ca = cert.extensions.get_extension_for_class(
+                    x509.BasicConstraints
+                ).value.ca
+            except x509.ExtensionNotFound:
+                is_ca = False
+            if not is_ca:
+                if leaf is not None:
+                    raise ValueError("Multiple certificates match the CSR key")
+                leaf = pem
+                continue
+        rest.append(pem)
+    if leaf is None:
+        raise ValueError("No end-entity certificate matches the CSR key")
+    return [leaf, *rest]
+
+
 def pkcs7_to_pem(logger, pkcs7_content: str, outform: str = "string") -> List[str]:
     """convert pkcs7 to pem"""
     logger.debug("CAhandler._pkcs7_to_pem()")
