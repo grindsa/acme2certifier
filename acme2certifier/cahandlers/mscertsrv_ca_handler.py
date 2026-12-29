@@ -9,7 +9,7 @@ import importlib
 import subprocess
 import threading
 from contextlib import contextmanager
-from typing import Any, List, Tuple, Dict, Optional
+from typing import Any, List, Tuple, Optional
 
 # pylint: disable=e0401, e0611
 from acme2certifier.cahandlers.certsrv import (
@@ -55,7 +55,7 @@ class CAhandler(KerberosAuthMixin):
     _KRB5_CACHE_EXTRA_ATTR = "_gssapi_creds"
     _KRB5_KINIT_REQUIRE_CONFIG_FILE = True
 
-    _ca_templates_cache: Dict[str, List[str]] = {}
+    _ca_templates_cache: "dict[tuple[str, str, str], list[str]]" = {}
     _ca_templates_lock = threading.Lock()
 
     def __init__(self, _debug: bool = False, logger: object = None):
@@ -497,9 +497,12 @@ class CAhandler(KerberosAuthMixin):
         self.logger.debug("CAhandler._allowed_templates_check() ended")
         return None
 
-    def _ca_templates_cache_key(self) -> str:
-        """Cache key for CA-reported templates."""
-        return self.url or self.host or ""
+    def _ca_templates_cache_key(self) -> "tuple[str, str, str]":
+        """Web Enrollment reports templates visible to the authenticated account."""
+        account = self.user
+        if self.auth_method == "gssapi" and self._kerberos_keytab_is_configured():
+            account = self.krb5_principal
+        return self.url or self.host or "", self.auth_method, account or ""
 
     def _ca_templates_get(self, ca_server: object) -> List[str]:
         """Fetch CA templates with a process-wide thread-safe cache."""
@@ -509,7 +512,7 @@ class CAhandler(KerberosAuthMixin):
             if cached is not None:
                 self.logger.debug(
                     "Using cached CA templates for %s (%s entries)",
-                    cache_key,
+                    cache_key[0],
                     len(cached),
                 )
                 return list(cached)
@@ -526,7 +529,7 @@ class CAhandler(KerberosAuthMixin):
 
         with self._ca_templates_lock:
             self._ca_templates_cache[cache_key] = list(templates)
-        self.logger.debug("Cached %s CA templates for %s", len(templates), cache_key)
+        self.logger.debug("Cached %s CA templates for %s", len(templates), cache_key[0])
         return list(templates)
 
     def _ca_templates_membership_check(self, ca_server: object) -> Optional[str]:

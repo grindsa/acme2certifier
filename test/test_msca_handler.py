@@ -2629,6 +2629,59 @@ class TestACMEHandler(unittest.TestCase):
         check.assert_called_once()
         log.assert_not_called()
 
+    def test_165_template_cache_account_switch(self) -> None:
+        """Each account sees its own templates, including after a profile switch."""
+        handler = self.cahandler
+        handler.ca_templates_check = "on"
+        for method in ("basic", "ntlm", "gssapi"):
+            with self.subTest(method=method):
+                handler.url = f"https://{method}.example/certsrv"
+                handler.auth_method = method
+                server = Mock()
+                server.get_templates.side_effect = [["First"], ["Second"]]
+                for user, template in (
+                    ("alice", "First"),
+                    ("bob", "Second"),
+                    ("alice", "First"),
+                ):
+                    handler.user = user
+                    handler.template = template
+                    self.assertIsNone(handler._ca_templates_membership_check(server))
+                handler.template = "Second"
+                self.assertIsNotNone(handler._ca_templates_membership_check(server))
+                self.assertEqual(server.get_templates.call_count, 2)
+
+    def test_166_template_cache_keytab_identity(self) -> None:
+        """Keytab principals isolate templates without logging account details."""
+        handler = self.cahandler
+        handler.host = "ca.example"
+        handler.auth_method = "gssapi"
+        handler.krb5_keytab = "test.keytab"
+        server = Mock()
+        server.get_templates.side_effect = [["First"], ["Second"]]
+        with self.assertLogs("test_a2c", level="DEBUG") as logs:
+            handler.krb5_principal = "alice@EXAMPLE"
+            self.assertEqual(handler._ca_templates_get(server), ["First"])
+            handler.krb5_cache = "new-temporary-cache"
+            self.assertEqual(handler._ca_templates_get(server), ["First"])
+            handler.krb5_principal = "bob@EXAMPLE"
+            self.assertEqual(handler._ca_templates_get(server), ["Second"])
+        self.assertNotIn("@EXAMPLE", "\n".join(logs.output))
+        self.assertEqual(server.get_templates.call_count, 2)
+
+    def test_167_template_cache_auth_method(self) -> None:
+        """Changing auth methods isolates entries while password rotation preserves them."""
+        handler = self.cahandler
+        handler.host = "ca.example"
+        handler.user = "alice"
+        server = Mock()
+        server.get_templates.side_effect = [["Basic"], ["NTLM"]]
+        self.assertEqual(handler._ca_templates_get(server), ["Basic"])
+        handler.password = "rotated"
+        self.assertEqual(handler._ca_templates_get(server), ["Basic"])
+        handler.auth_method = "ntlm"
+        self.assertEqual(handler._ca_templates_get(server), ["NTLM"])
+
 
 if __name__ == "__main__":
 
