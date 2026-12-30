@@ -210,7 +210,7 @@ runs:
     run: |
       set -euo pipefail
       chmod +x "${GITHUB_WORKSPACE}/.github/scripts/patch_xipki_cn_from_san.sh"
-      # Stack rebuild follows; only patch profile JSON + rest.war here.
+      # Stack rebuild follows the profile, gateway config and rest.war patches.
       STACK_DIR="${{ inputs.STACK_DIR }}" \
       DATA_DIR="${{ inputs.DATA_DIR }}" \
       SKIP_COMPOSE_UP=1 \
@@ -364,9 +364,9 @@ runs:
     working-directory: ${{ inputs.WORKING_DIR }}
     run: |
       set -euo pipefail
-      # ACME-shaped CSR: empty subject, DNS SAN only, EC P-384 (lego default).
+      # Match lego's empty subject, DNS SAN and P-384/SHA-384 signature.
       CN="ci-$(date +%s).example.org"
-      openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:secp384r1 -nodes \
+      openssl req -new -sha384 -newkey ec -pkeyopt ec_paramgen_curve:secp384r1 -nodes \
         -keyout /tmp/xipki-ci.key -out /tmp/xipki-ci.csr -outform DER \
         -subj "/" \
         -addext "subjectAltName=DNS:${CN}"

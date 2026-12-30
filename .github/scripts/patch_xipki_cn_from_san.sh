@@ -23,14 +23,30 @@ fi
 
 export STACK_DIR DATA_DIR
 
-echo "==> Patching tls certprofile (ACME empty CN + EC-safe keyUsage)"
+echo "==> Patching REST proof-of-possession algorithms and tls certprofile"
 python3 - <<'PY'
 import json
 import os
+import re
 from pathlib import Path
 
 data_dir = os.environ["DATA_DIR"]
 stack_dir = os.environ["STACK_DIR"]
+
+# The pinned gateway config contains // comments. Edit only the PoP array.
+gateway = Path(stack_dir) / "xipki-gateway/xipki/etc/rest-gateway.json"
+text = gateway.read_text()
+match = re.search(r'"pop"\s*:\s*\{\s*"sigAlgos"\s*:\s*(\[.*?\])', text, re.S)
+if not match:
+    raise SystemExit(f"Missing pop.sigAlgos in {gateway}")
+algorithms = json.loads(match[1])
+if not algorithms:
+    raise SystemExit(f"Empty pop.sigAlgos in {gateway}")
+if "SHA384WITHECDSA" not in {name.upper() for name in algorithms}:
+    end = match.end(1) - 1
+    gateway.write_text(text[:end].rstrip() + ', "SHA384withECDSA"' + text[end:])
+    print(f"updated {gateway}")
+
 paths = [
     Path(stack_dir) / "xipki-mgmt-cli/xipki/ca-setup/certprofile/certprofile-tls.json",
     Path(data_dir) / "mgmt-cli/xipki/ca-setup/certprofile/certprofile-tls.json",
