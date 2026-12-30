@@ -56,7 +56,7 @@ Requires:       python3
 Requires:       python3-dateutil
 Requires:       python3-setuptools
 Requires:       python3-jwcrypto
-Requires:       python3-cryptography
+Requires:       python3-cryptography >= 36.0.1
 Requires:       python3-pyOpenSSL
 Requires:       python3-dns
 Requires:       python3-requests
@@ -90,7 +90,7 @@ Requires:       python39
 Requires:       python39-dateutil
 Requires:       python39-setuptools
 Requires:       python39-jwcrypto
-Requires:       python39-cryptography
+Requires:       python39-cryptography >= 36.0.1
 Requires:       python39-pyOpenSSL
 Requires:       python39-dns
 Requires:       python39-requests

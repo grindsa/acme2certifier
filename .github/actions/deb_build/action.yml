@@ -46,6 +46,10 @@ runs:
         dpkg-deb -x "$DEB" "${CHECK}"
         echo "Smoke-check package contents for dist-packages + deploy tree"
         fail() { echo "ERROR: $1" >&2; exit 1; }
+        # Check the final Depends after dh_python3 expands Python dependencies.
+        depends=$(dpkg-deb -f "$DEB" Depends)
+        crypto=$(awk -F ', *' '{for (i=1; i<=NF; i++) if ($i ~ /^python3-cryptography( |$)/) print $i}' <<< "$depends")
+        [[ "$crypto" == 'python3-cryptography (>= 36.0.1)' ]] || fail "Unexpected cryptography dependency: $crypto"
         # Avoid pipefail+head SIGPIPE when collecting dist-packages paths.
         mapfile -t DIST_DIRS < <(
           find "${CHECK}/usr/lib" -type d -path '*/dist-packages/acme2certifier' 2>/dev/null || true
