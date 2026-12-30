@@ -188,6 +188,15 @@ class TestCertificateBusinessLogic(unittest.TestCase):
         self.assertIsNone(error)
         self.assertIsNone(detail)
 
+    def test_022_validate_csr_parser_panic_and_interrupts(self):
+        panic = type("PanicException", (BaseException,), {"__module__": "pyo3_runtime"})
+        with patch("cryptography.x509.load_pem_x509_csr", side_effect=panic) as load:
+            self.assertEqual(self.logic.validate_csr("Y3Ny")[:2], (400, "Invalid CSR"))
+            for signal in (KeyboardInterrupt, SystemExit):
+                load.side_effect = signal
+                with self.assertRaises(signal):
+                    self.logic.validate_csr("Y3Ny")
+
 
 if __name__ == "__main__":
     unittest.main()

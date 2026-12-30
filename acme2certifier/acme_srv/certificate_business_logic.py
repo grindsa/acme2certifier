@@ -11,7 +11,11 @@ from acme2certifier.acme_srv.helper import (
     generate_random_string,
     string_sanitize,
 )
-from acme2certifier.acme_srv.helpers.csr import csr_load
+from acme2certifier.acme_srv.helpers.csr import (
+    CSRParserPanic,
+    csr_load,
+    guard_csr_parser,
+)
 
 INVALID_CSR_DETAIL = "Invalid CSR"
 
@@ -77,12 +81,14 @@ class CertificateBusinessLogic:
 
             else:
                 # Additional CSR format validation could go here
-                csr_obj = csr_load(self.logger, csr)
+                with guard_csr_parser():
+                    csr_obj = csr_load(self.logger, csr)
+                    signature_valid = csr_obj and csr_obj.is_signature_valid
                 if not csr_obj:
                     code = 400
                     error = self.err_msg_dic.get("badcsr", INVALID_CSR_DETAIL)
                     detail = "CSR format is invalid"
-                elif not csr_obj.is_signature_valid:
+                elif not signature_valid:
                     # proof of possession: the CSR must be signed by the key it carries
                     self.logger.warning(
                         "CSR validation failed: self-signature does not verify"
@@ -90,6 +96,9 @@ class CertificateBusinessLogic:
                     code = 400
                     error = self.err_msg_dic.get("badcsr", INVALID_CSR_DETAIL)
                     detail = "CSR signature is invalid"
+        except CSRParserPanic:
+            error = self.err_msg_dic.get("badcsr", INVALID_CSR_DETAIL)
+            return 400, error, "CSR validation failed"
         except Exception as err:
             self.logger.error(f"CSR validation error: {err}")
             code = 500

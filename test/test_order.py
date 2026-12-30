@@ -5284,6 +5284,25 @@ class TestOrderClass(unittest.TestCase):
             self.order.get_order_details("ord1")
             self.assertEqual("ready", dbstore.order_lookup("name", "ord1")["status"])
 
+    def test_295_process_csr_parser_panic(self):
+        panic = type("PanicException", (BaseException,), {"__module__": "pyo3_runtime"})
+        with (
+            patch.object(self.order, "_get_order_info", return_value=ORDER1_INFO),
+            patch.object(self.order, "_apply_finalize_eab_profile", return_value=None),
+            patch.object(
+                self.order, "_check_finalize_identifiers", return_value=(None, None)
+            ),
+            patch("cryptography.x509.load_pem_x509_csr", side_effect=panic),
+            patch.object(self.order, "_enroll_certificate_for_order") as enroll,
+            patch.object(self.order.repository, "order_update") as update,
+        ):
+            result = self.order._process_csr("order1", "Y3Ny", "header")
+        self.assertEqual(
+            result, (400, self.order.error_msg_dic["badcsr"], "CSR validation failed")
+        )
+        update.assert_called_once_with({"name": "order1", "status": "invalid"})
+        enroll.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

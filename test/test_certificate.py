@@ -5935,6 +5935,21 @@ class TestCertificate(unittest.TestCase):
             "cert_name", "order", "csr", "cert", "raw", "poll"
         )
 
+    def test_354_csr_parser_panic_rejects_enrollment(self):
+        panic = type("PanicException", (BaseException,), {"__module__": "pyo3_runtime"})
+        self.cert.err_msg_dic["badcsr"] = "badcsr"
+        with (
+            patch.object(self.cert, "_validate_csr_against_order", side_effect=panic),
+            patch.object(self.cert, "_handle_enrollment_thread_execution") as enroll,
+            patch.object(self.cert, "_update_order_status") as update,
+        ):
+            result = self.cert.process_certificate_enrollment_request(
+                "cert", "csr", "order"
+            )
+        self.assertEqual(result, ("badcsr", "CSR validation failed"))
+        enroll.assert_not_called()
+        update.assert_called_once_with({"name": "order", "status": "invalid"})
+
 
 if __name__ == "__main__":
     unittest.main()

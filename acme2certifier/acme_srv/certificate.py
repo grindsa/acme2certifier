@@ -54,7 +54,11 @@ from acme2certifier.acme_srv.helpers.cahandler_registry import (
     CAHandlerRegistry,
     resolve_default_ca_handler,
 )
-from acme2certifier.acme_srv.helpers.csr import _normalize_bound_name
+from acme2certifier.acme_srv.helpers.csr import (
+    CSRParserPanic,
+    _normalize_bound_name,
+    guard_csr_parser,
+)
 from acme2certifier.acme_srv.helpers.eab_profile import EabProfileLookupError
 from acme2certifier.acme_srv.db_handler import DBstore
 from acme2certifier.acme_srv.message import Message, finish_response
@@ -2711,9 +2715,13 @@ class Certificate(object):
 
                 # Validate CSR against order
                 try:
-                    csr_check_result = self._validate_csr_against_order(
-                        certificate_name, csr
-                    )
+                    with guard_csr_parser():
+                        csr_check_result = self._validate_csr_against_order(
+                            certificate_name, csr
+                        )
+                except CSRParserPanic:
+                    outcome = "failure"
+                    return self.err_msg_dic["badcsr"], "CSR validation failed"
                 except Exception as err:
                     self.logger.error("Error validating CSR against order: %s", err)
                     outcome = "error"

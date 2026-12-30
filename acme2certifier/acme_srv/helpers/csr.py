@@ -4,7 +4,8 @@
 import base64
 import ipaddress
 import logging
-from typing import Dict, List, Optional, Set, Tuple
+from contextlib import contextmanager
+from typing import Dict, Iterator, List, Optional, Set, Tuple
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -128,13 +129,34 @@ def csr_unbound_content_get(
     return unbound
 
 
+class CSRParserPanic(ValueError):
+    """The native CSR parser panicked on untrusted input."""
+
+
+@contextmanager
+def guard_csr_parser() -> Iterator[None]:
+    """PyO3 exposes its panic outside Exception without a stable import path."""
+    try:
+        yield
+    except BaseException as err:
+        if (type(err).__module__, type(err).__name__) != (
+            "pyo3_runtime",
+            "PanicException",
+        ):
+            raise
+        raise CSRParserPanic("CSR parsing failed") from err
+
+
 def warn_p256_csr_public_key(logger: logging.Logger, csr: str, order_name: str) -> None:
     """Warn when a CSR public key is P-256. Issuance is unchanged."""
     logger.debug("Helper.warn_p256_csr_public_key(%s)", order_name)
     if not csr:
         return
     try:
-        public_key = csr_load(logger, csr).public_key()
+        with guard_csr_parser():
+            public_key = csr_load(logger, csr).public_key()
+    except CSRParserPanic:
+        raise
     except Exception as err:
         logger.debug("Helper.warn_p256_csr_public_key() skipped: %s", err)
         return
@@ -150,9 +172,8 @@ def csr_load(logger: logging.Logger, csr: str) -> x509.CertificateSigningRequest
     pem_data = convert_string_to_byte(
         build_pem_file(logger, None, b64_url_recode(logger, csr), True, True)
     )
-    csr_data = x509.load_pem_x509_csr(pem_data)
-
-    return csr_data
+    with guard_csr_parser():
+        return x509.load_pem_x509_csr(pem_data)
 
 
 def csr_cn_get(logger: logging.Logger, csr_pem: str) -> str:

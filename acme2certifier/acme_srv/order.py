@@ -36,6 +36,7 @@ from acme2certifier.acme_srv.helper import (
 )
 from acme2certifier.acme_srv.certificate import Certificate
 from acme2certifier.acme_srv.db_handler import DBstore
+from acme2certifier.acme_srv.helpers.csr import CSRParserPanic
 from acme2certifier.acme_srv.helpers.cahandler_registry import CAHandlerRegistry
 from acme2certifier.acme_srv.helpers.global_variables import (
     DRYRUN_ENROLLMENT_SKIPPED_DETAIL,
@@ -1919,6 +1920,14 @@ class Order(object):
 
         return 400, error, detail
 
+    def _reject_invalid_csr(self, order_name: str) -> Tuple[int, str, str]:
+        """Invalidate the order when CSR parsing or storage fails."""
+        try:
+            self.repository.order_update({"name": order_name, "status": "invalid"})
+        except OrderDatabaseError:
+            pass
+        return 400, self.error_msg_dic["badcsr"], "CSR validation failed"
+
     def _enroll_certificate_for_order(
         self, order_name: str, csr: str, header_info: str
     ) -> Tuple[int, str, str]:
@@ -1934,18 +1943,7 @@ class Order(object):
             )
             certificate_name = certificate.store_csr(order_name, csr, header_info)
             if not certificate_name:
-                # store_csr() hands back no name for a CSR it refused
-                try:
-                    self.repository.order_update(
-                        {"name": order_name, "status": "invalid"}
-                    )
-                except OrderDatabaseError:
-                    pass
-                return (
-                    400,
-                    self.error_msg_dic["badcsr"],
-                    "CSR validation failed",
-                )
+                return self._reject_invalid_csr(order_name)
 
             error, detail = certificate.enroll_and_store(
                 certificate_name, csr, order_name
@@ -1976,7 +1974,10 @@ class Order(object):
                         None, error, detail
                     )
                 else:
-                    warn_p256_csr_public_key(self.logger, csr, order_name)
+                    try:
+                        warn_p256_csr_public_key(self.logger, csr, order_name)
+                    except CSRParserPanic:
+                        return self._reject_invalid_csr(order_name)
                     csr = b64_url_recode(self.logger, csr)
                     code, message, detail = self._enroll_certificate_for_order(
                         order_name, csr, header_info
