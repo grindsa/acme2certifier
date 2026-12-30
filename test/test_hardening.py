@@ -54,6 +54,7 @@ def _build_csr_b64(
     extra_cns: Optional[Iterable[str]] = None,
     extensions: Optional[Iterable[x509.ExtensionType]] = None,
     attributes: Optional[Iterable[tuple[str, bytes]]] = None,
+    extensions_critical: bool = False,
     subject_emails: Optional[Iterable[str]] = None,
     subject_email_oid: x509.ObjectIdentifier = NameOID.EMAIL_ADDRESS,
     extra_subject: Optional[Iterable[tuple[x509.ObjectIdentifier, str]]] = None,
@@ -85,7 +86,7 @@ def _build_csr_b64(
             critical=False,
         )
     for extension in extensions or ():
-        builder = builder.add_extension(extension, critical=False)
+        builder = builder.add_extension(extension, critical=extensions_critical)
     for oid, value in attributes or ():
         builder = builder.add_attribute(x509.ObjectIdentifier(oid), value)
     csr_obj = builder.sign(key, hashes.SHA256())
@@ -1556,16 +1557,28 @@ class TestCsrBinding:
             ],
             attributes=content.get("attributes"),
         )
-        identifiers = _identifiers_json(("dns", "ok.example"))
-        with patch.object(
-            certificate,
-            "_get_certificate_info",
-            return_value={"order": "order1"},
+        self._assert_csr_rejected(certificate, csr)
+
+    @staticmethod
+    def _assert_csr_rejected(certificate, csr: str) -> None:
+        """Check the order outcome and ensure the CA never receives the CSR."""
+        certificate.repository.order_lookup.return_value = {
+            "identifiers": _identifiers_json(("dns", "ok.example"))
+        }
+        with (
+            patch.object(
+                certificate, "_get_certificate_info", return_value={"order": "order1"}
+            ),
+            patch.object(certificate, "_handle_enrollment_thread_execution") as enroll,
+            patch.object(certificate, "_update_order_status") as update,
         ):
-            certificate.repository.order_lookup.return_value = {
-                "identifiers": identifiers,
-            }
-            assert certificate._validate_csr_against_order("cert1", csr) is False
+            error, detail = certificate.process_certificate_enrollment_request(
+                "cert1", csr, "order1"
+            )
+        assert error == certificate.err_msg_dic["badcsr"]
+        assert detail == "CSR validation failed"
+        enroll.assert_not_called()
+        update.assert_called_once_with({"name": "order1", "status": "invalid"})
 
     @pytest.mark.parametrize("strict", [True, False])
     def test_059_bound_content_allowed(self, certificate, strict) -> None:
@@ -1896,8 +1909,9 @@ class TestCsrBinding:
             ),
         ],
     )
+    @pytest.mark.parametrize("critical", [True, False])
     def test_070_ca_extension_rejected(
-        self, certificate, extension, strict, caplog: pytest.LogCaptureFixture
+        self, certificate, extension, strict, critical, caplog: pytest.LogCaptureFixture
     ) -> None:
         """Every CA / OCSP responder extension alone fails finalize, in both modes."""
         certificate.config.csr_binding_strict = strict
@@ -1905,18 +1919,10 @@ class TestCsrBinding:
             cn="ok.example",
             dns_sans=["ok.example"],
             extensions=[extension],
+            extensions_critical=critical,
         )
-        identifiers = _identifiers_json(("dns", "ok.example"))
-        with patch.object(
-            certificate,
-            "_get_certificate_info",
-            return_value={"order": "order1"},
-        ):
-            certificate.repository.order_lookup.return_value = {
-                "identifiers": identifiers,
-            }
-            with caplog.at_level(logging.WARNING, logger=certificate.logger.name):
-                assert certificate._validate_csr_against_order("cert1", csr) is False
+        with caplog.at_level(logging.WARNING, logger=certificate.logger.name):
+            self._assert_csr_rejected(certificate, csr)
         assert "CSR requests extensions not covered by an ACME order" in caplog.text
 
     @pytest.mark.parametrize("strict", [True, False])
@@ -2154,6 +2160,50 @@ class TestCsrBinding:
                 "identifiers": identifiers,
             }
             assert certificate._validate_csr_against_order("cert1", csr) is False
+
+    @pytest.mark.parametrize("value", [None, b"\x05\x00"], ids=["empty-set", "null"])
+    def test_080_invalid_extension_request(self, certificate, value) -> None:
+        """A signed request with an empty or non-Extensions value fails closed."""
+        from cryptography.hazmat.primitives.asymmetric import padding
+        from pyasn1.codec.der import decoder, encoder
+        from pyasn1_modules import rfc2986
+
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        valid = (
+            x509.CertificateSigningRequestBuilder()
+            .subject_name(
+                x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "ok.example")])
+            )
+            .add_extension(
+                x509.SubjectAlternativeName([x509.DNSName("ok.example")]), False
+            )
+            .sign(key, hashes.SHA256())
+        )
+        request, _ = decoder.decode(
+            valid.public_bytes(serialization.Encoding.DER),
+            asn1Spec=rfc2986.CertificationRequest(),
+        )
+        info = request["certificationRequestInfo"]
+        attribute = info["attributes"][0]
+        assert str(attribute["type"]) == "1.2.840.113549.1.9.14"
+        attribute["values"].clear()
+        if value is not None:
+            attribute["values"][0] = value
+        signature = key.sign(encoder.encode(info), padding.PKCS1v15(), hashes.SHA256())
+        request["signature"] = request["signature"].fromOctetString(signature)
+        csr = base64.b64encode(encoder.encode(request)).decode()
+
+        self._assert_csr_rejected(certificate, csr)
+
+    def test_081_lazy_extension_parser_panic(self, certificate) -> None:
+        """Simulate PyO3 panicking on first access to the loaded CSR extensions."""
+        from unittest.mock import PropertyMock
+
+        panic = type("PanicException", (BaseException,), {"__module__": "pyo3_runtime"})
+        parsed = MagicMock()
+        type(parsed).extensions = PropertyMock(side_effect=panic)
+        with patch("acme2certifier.acme_srv.helpers.csr.csr_load", return_value=parsed):
+            self._assert_csr_rejected(certificate, "Y3Ny")
 
 
 class TestClientHeaderParameterGate:

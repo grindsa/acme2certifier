@@ -286,6 +286,15 @@ runs:
         COMPOSE_SERVICE: ${{ inputs.ACME_SERVER }}
         PATTERN: "ACME problem code=400 type=urn:ietf:params:acme:error:badCSR detail=CSR validation failed"
 
+    - name: "Reject unauthorized CSR extensions and attributes and issue a TLS control"
+      if: ${{ inputs.DEPLOYMENT_TYPE == 'container' }}
+      working-directory: acmeshell
+      shell: bash
+      env:
+        DOMAIN_A: ${{ inputs.DOMAIN_A }}
+        ACME_SERVER: ${{ inputs.ACME_SERVER }}
+      run: bash "${{ github.action_path }}/check_extensions.sh"
+
     - name: "Set csr_subject_strict False"
       if: ${{ inputs.DEPLOYMENT_TYPE == 'container' }}
       run: |
