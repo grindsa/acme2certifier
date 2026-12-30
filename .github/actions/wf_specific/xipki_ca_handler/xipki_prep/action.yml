@@ -229,20 +229,34 @@ runs:
   - name: "Wait for MySQL + restart CA (avoid startup race)"
     run: |
       set -euo pipefail
-      # CA often boots before MySQL accepts connections → "CA system is not initialized"
+      # The temporary MySQL initialization server accepts socket connections only.
+      mysql_tcp() {
+        docker exec xipki-mysql mysql -uroot -p123456 --protocol=TCP -h 127.0.0.1 \
+          --connect-timeout=3 --batch --skip-column-names -e "$1"
+      }
       for i in $(seq 1 60); do
-        if docker exec xipki-mysql mysqladmin ping -h localhost -uroot -p123456 --silent 2>/dev/null; then
+        if [[ "$(mysql_tcp 'SELECT 1' 2>/dev/null)" == 1 ]]; then
           echo "MySQL ready after ${i} attempts"
           break
         fi
+        if [[ "$i" == 60 ]]; then
+          echo "::error::MySQL did not accept authenticated TCP queries"
+          exit 1
+        fi
         sleep 2
       done
-      # mysql:8 + ancient connector in XiPKI 6.3
-      docker exec xipki-mysql mysql -uroot -p123456 -e "
+      # XiPKI 6.3 ships a legacy MySQL connector.
+      mysql_tcp "
         ALTER USER 'root'@'%' IDENTIFIED WITH mysql_native_password BY '123456';
         ALTER USER 'root'@'localhost' IDENTIFIED WITH mysql_native_password BY '123456';
         FLUSH PRIVILEGES;
-      " 2>/dev/null || true
+      "
+      migrated="$(mysql_tcp "SELECT COUNT(*) FROM mysql.user
+        WHERE User='root' AND Host IN ('%', 'localhost') AND plugin='mysql_native_password'")"
+      if [[ "$migrated" != 2 ]]; then
+        echo "::error::XiPKI MySQL authentication plugin migration incomplete"
+        exit 1
+      fi
       docker restart xipki-ca
       for i in $(seq 1 60); do
         if docker exec xipki-ca grep -q 'started CA system' /usr/local/tomcat/logs/ca.log 2>/dev/null; then
@@ -285,12 +299,15 @@ runs:
         : > data/log/karaf.log
         rm -f /tmp/karaf.in
         mkfifo /tmp/karaf.in
-        bash bin/karaf < /tmp/karaf.in &
+        console=/tmp/karaf-console.log
+        bash bin/karaf < /tmp/karaf.in > "$console" 2>&1 &
         KPID=$!
         exec 3>/tmp/karaf.in
         ready=0
         for i in $(seq 1 120); do
-          if grep -q "Registering commands for bundle org.xipki.shell.ca-mgmt-shell" data/log/karaf.log 2>/dev/null; then
+          # Only a registered command prints help. Ignore echoed input and
+          # "command not found" responses while the bundles are starting.
+          if sed -E "s/\x1B\[[0-9;]*m//g" "$console" | grep -Ei "^[[:space:]]*SYNTAX[[:space:]]*$" >/dev/null; then
             echo "karaf features ready (attempt ${attempt}, ${i}s)"
             ready=1
             break
@@ -299,6 +316,9 @@ runs:
             echo "karaf exited early (attempt ${attempt}, ${i}s)"
             break
           fi
+          if (( i % 3 == 1 )); then
+            echo "ca-info --help" >&3 || break
+          fi
           sleep 1
         done
         if [ "${ready}" = "1" ]; then
@@ -306,6 +326,7 @@ runs:
         fi
         echo "TIMEOUT waiting for ca-mgmt-shell (attempt ${attempt}/2)"
         echo "karaf pid alive: $(kill -0 "${KPID}" 2>/dev/null && echo yes || echo no)"
+        tail -n 40 "$console" || true
         tail -n 80 data/log/karaf.log || true
         exec 3>&- 2>/dev/null || true
         kill "${KPID}" 2>/dev/null || true
@@ -322,6 +343,7 @@ runs:
         "logout" >&3
       exec 3>&-
       wait "${KPID}" || true
+      tail -n 80 "$console"
       '
       # gateway may have cached unknown-CA; bounce after load
       docker restart xipki
