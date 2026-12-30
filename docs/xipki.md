@@ -153,6 +153,9 @@ The CI/demo docker-xipki stack therefore:
    for every key. Those bits are invalid for `id-ecPublicKey` ([RFC 8813](https://www.rfc-editor.org/rfc/rfc8813));
    XiPKI then returns HTTP 400 on `enroll-cert` for typical ACME/lego EC CSRs. The patch keeps
    only required `digitalSignature`.
+4. **Allows lego's CSR signature** by adding `SHA384withECDSA` to `pop.sigAlgos` in
+   `xipki-gateway/xipki/etc/rest-gateway.json`. The gateway still verifies proof of
+   possession (PoP) and retains the other permitted algorithms.
 
 Result: an empty-subject CSR for `DNS:foo.example` yields a leaf with
 `subject=CN=foo.example` and the CSR's SAN, instead of `CN=acme-issued.invalid`.
@@ -177,11 +180,13 @@ EC-safe `keyUsage`), rebuilds `rest.war` with the CN-from-SAN RestResponder, and
 calls the same script before the full stack `docker compose up`. Requires Docker and network
 access to pull `eclipse-temurin:17-jdk` for the one-shot compile.
 
-Smoke test (ACME-shaped: empty subject + SAN, EC P-384):
+To reproduce lego's CSR, use an empty subject, a DNS SAN and P-384 with SHA-384.
+Specify the digest explicitly because selecting the curve alone can leave OpenSSL
+using SHA-256 and miss a gateway policy rejection.
 
 ```bash
 TMP=$(mktemp -d)
-openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:secp384r1 -nodes \
+openssl req -new -sha384 -newkey ec -pkeyopt ec_paramgen_curve:secp384r1 -nodes \
   -keyout "$TMP/k.pem" -outform DER -out "$TMP/req.csr" \
   -subj "/" \
   -addext "subjectAltName=DNS:cn-from-san-test.example.org"
@@ -217,7 +222,7 @@ certificate will share that subject.
 
 ## CI
 
-Draft workflow: [`.github/workflows/cahandler-xipki.yml`](../.github/workflows/cahandler-xipki.yml).
+The [XiPKI workflow](../.github/workflows/cahandler-xipki.yml) tests enrollment and revocation.
 
 There is no maintained official XiPKI Docker Hub image for 6.x. The prep action
 ([`xipki_prep`](../.github/actions/wf_specific/xipki_ca_handler/xipki_prep/action.yml))
@@ -234,3 +239,16 @@ Layout used by prep (overridable via action inputs):
 | --- | --- |
 | `/srv/stacks/xipki` | Compose file, Dockerfiles, build contexts, mgmt-cli |
 | `/srv/data/xipki` | Persistent data (`mysql/db`, seeded `cli` / `mgmt-cli`) |
+
+### Troubleshooting CI failures
+
+Start with the first failed step. If `Instanciate XiPKI` fails, the workflow has
+yet to start `acme-srv`. A missing container during teardown is expected in that case.
+
+| Symptom | Where to look and what to check |
+| --- | --- |
+| HTTP 400 on `enroll-cert` with `BAD_POP` | Check `xipki-application.log` for `POP signature algorithm SHA384WITHECDSA not permitted`. If present, verify the running gateway loaded the patched `pop.sigAlgos`. This check runs before CN rewriting. |
+| `Public Key Retrieval is not allowed` | Check `xipki-ca-application.log` and the MySQL setup step. For the demo stack's legacy JDBC connector, prep waits for an authenticated TCP query, then verifies that both demo root accounts use `mysql_native_password` before restarting the CA. A local socket can respond during MySQL initialization. |
+| `TIMEOUT waiting for ca-mgmt-shell` | Check the Karaf console and `karaf.log` excerpts in the job log. A shell prompt alone does not establish that the XiPKI commands are available. Prep probes `ca-info --help` for its syntax output and retries once with a clean cache. |
+
+The MySQL account changes and Karaf cache cleanup are specific to the disposable CI stack.
