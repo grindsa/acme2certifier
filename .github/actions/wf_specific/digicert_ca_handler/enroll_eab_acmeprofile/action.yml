@@ -1,6 +1,10 @@
 name: "enroll_eab_acmeprofile"
 description: "DigiCert EAB ACME profile enrollment test"
 inputs:
+  REVOCATION_DELAY:
+    description: "Delay before certificate revocation in seconds"
+    required: false
+    default: "0"
   DEPLOYMENT_TYPE:
     description: "Deployment type"
     required: true
@@ -25,8 +29,11 @@ runs:
       docker run -i -v $PWD/lego:/.lego/ --rm --name lego --network acme.dynamop.de goacme/lego run --tls-skip-verify -s https://acme-srv -a --email "lego@example.com" --eab --eab.kid keyid_00 --eab.hmac V2VfbmVlZF9hbm90aGVyX3ZlcnkfX2xvbmdfaG1hY190b19jaGVja19lYWJfZm9yX2tleWlkXzAwX2FzX2xlZ29fZW5mb3JjZXNfYW5faG1hY19sb25nZXJfdGhhbl8yNTZfYml0cw -d lego.acme.dynamop.de --http
       sudo openssl verify -CAfile cert-2.pem -untrusted cert-1.pem  lego/certificates/lego.acme.dynamop.de.crt
       sudo openssl x509 -in lego/certificates/lego.acme.dynamop.de.crt -text -noout
+      if [[ $REVOCATION_DELAY =~ ^[1-9][0-9]*$ ]]; then sleep "$REVOCATION_DELAY"; fi
       sudo docker run -i -v $PWD/lego:/.lego/ --rm --name lego --network acme.dynamop.de goacme/lego certificates revoke --tls-skip-verify -s https://acme-srv --email "lego@example.com" --eab --eab.kid keyid_00 --eab.hmac V2VfbmVlZF9hbm90aGVyX3ZlcnkfX2xvbmdfaG1hY190b19jaGVja19lYWJfZm9yX2tleWlkXzAwX2FzX2xlZ29fZW5mb3JjZXNfYW5faG1hY19sb25nZXJfdGhhbl8yNTZfYml0cw --cert.name lego.acme.dynamop.de
     shell: bash
+    env:
+      REVOCATION_DELAY: ${{ inputs.REVOCATION_DELAY }}
 
   - name: "Check logs"
     uses: ./.github/actions/logs_assert
@@ -62,8 +69,11 @@ runs:
       sudo openssl x509 -in lego/certificates/lego.acme.dynamop.de.crt -ext extendedKeyUsage -noout
       sudo openssl x509 -in lego/certificates/lego.acme.dynamop.de.crt -issuer --noout
       sudo openssl verify -CAfile cert-2.pem -untrusted cert-1.pem  lego/certificates/lego.acme.dynamop.de.crt
+      if [[ $REVOCATION_DELAY =~ ^[1-9][0-9]*$ ]]; then sleep "$REVOCATION_DELAY"; fi
       sudo docker run -i -v $PWD/lego:/.lego/ --rm --name lego --network acme.dynamop.de goacme/lego certificates revoke --tls-skip-verify -s https://acme-srv --email "lego@example.com" --eab --eab.kid keyid_00 --eab.hmac V2VfbmVlZF9hbm90aGVyX3ZlcnkfX2xvbmdfaG1hY190b19jaGVja19lYWJfZm9yX2tleWlkXzAwX2FzX2xlZ29fZW5mb3JjZXNfYW5faG1hY19sb25nZXJfdGhhbl8yNTZfYml0cw --cert.name lego.acme.dynamop.de
     shell: bash
+    env:
+      REVOCATION_DELAY: ${{ inputs.REVOCATION_DELAY }}
 
   - name: "Check logs"
     uses: ./.github/actions/logs_assert
@@ -76,8 +86,11 @@ runs:
       sudo rm -rf lego/*
       docker run -i -v $PWD/lego:/.lego/ --rm --name lego --network acme.dynamop.de goacme/lego run --tls-skip-verify -s https://acme-srv -a --email "lego@example.com" --eab --eab.kid keyid_01 --eab.hmac YW5vdXRoZXJfdmVyeV9sb25nX2htYWNfZm9yX2tleWlkXzAxX3doaWNoIHdpbGxfYmUgdXNlZF9kdXJpbmcgcmVncmVzc2lvbg -d lego.acme.dynamop.de --http
       sudo openssl verify -CAfile cert-2.pem -untrusted cert-1.pem  lego/certificates/lego.acme.dynamop.de.crt
+      if [[ $REVOCATION_DELAY =~ ^[1-9][0-9]*$ ]]; then sleep "$REVOCATION_DELAY"; fi
       sudo docker run -i -v $PWD/lego:/.lego/ --rm --name lego --network acme.dynamop.de goacme/lego certificates revoke --tls-skip-verify -s https://acme-srv --email "lego@example.com" --eab --eab.kid keyid_00 --eab.hmac V2VfbmVlZF9hbm90aGVyX3ZlcnkfX2xvbmdfaG1hY190b19jaGVja19lYWJfZm9yX2tleWlkXzAwX2FzX2xlZ29fZW5mb3JjZXNfYW5faG1hY19sb25nZXJfdGhhbl8yNTZfYml0cw --cert.name lego.acme.dynamop.de
     shell: bash
+    env:
+      REVOCATION_DELAY: ${{ inputs.REVOCATION_DELAY }}
 
   - name: "Check logs"
     uses: ./.github/actions/logs_assert
@@ -105,5 +118,8 @@ runs:
       sudo rm -rf lego/*
       docker run -i -v $PWD/lego:/.lego/ --rm --name lego --network acme.dynamop.de goacme/lego run --tls-skip-verify -s https://acme-srv -a --email "lego@example.com" --eab --eab.kid keyid_03 --eab.hmac YW5kX2ZpbmFsbHlfdGhlX2xhc3RfaG1hY19rZXlfd2hpY2hfaXNfbG9uZ2VyX3RoYW5fMjU2X2JpdHNfYW5kX3Nob3VsZF93b3Jr -d lego.acme.dynamop.de --http
       sudo openssl verify -CAfile cert-2.pem -untrusted cert-1.pem  lego/certificates/lego.acme.dynamop.de.crt
+      if [[ $REVOCATION_DELAY =~ ^[1-9][0-9]*$ ]]; then sleep "$REVOCATION_DELAY"; fi
       sudo docker run -i -v $PWD/lego:/.lego/ --rm --name lego --network acme.dynamop.de goacme/lego certificates revoke --tls-skip-verify -s https://acme-srv --email "lego@example.com" --eab --eab.kid keyid_00 --eab.hmac V2VfbmVlZF9hbm90aGVyX3ZlcnkfX2xvbmdfaG1hY190b19jaGVja19lYWJfZm9yX2tleWlkXzAwX2FzX2xlZ29fZW5mb3JjZXNfYW5faG1hY19sb25nZXJfdGhhbl8yNTZfYml0cw --cert.name lego.acme.dynamop.de
     shell: bash
+    env:
+      REVOCATION_DELAY: ${{ inputs.REVOCATION_DELAY }}

@@ -116,6 +116,7 @@ jobs:
       - name: "Test enrollment"
         uses: ./.github/actions/acme_clients_enroll
         with:
+          REVOCATION_DELAY: "10"
           NAME_SPACE: acme.dynamop.de
           USE_CERTBOT: false
           TEST_ADL: "true"
@@ -174,6 +175,8 @@ jobs:
 
       - name: "EAB - Test enrollment"
         uses: ./.github/actions/wf_specific/digicert_ca_handler/enroll_eab
+        with:
+          REVOCATION_DELAY: "10"
 
       - name: "ACME Profile - Setup a2c with digicert_ca_handler"
         uses: ./.github/actions/setup_cahandler_cfg
@@ -206,6 +209,7 @@ jobs:
       - name: "ACME Profile - Test enrollment"
         uses: ./.github/actions/wf_specific/digicert_ca_handler/enroll_acmeprofile
         with:
+          REVOCATION_DELAY: "10"
           DEPLOYMENT_TYPE: "container"
 
       - name: "EAB ACME Profile - Setup a2c with digicert_ca_handler"
@@ -250,6 +254,7 @@ jobs:
       - name: "EAB ACME Profile - Test enrollment"
         uses: ./.github/actions/wf_specific/digicert_ca_handler/enroll_eab_acmeprofile
         with:
+          REVOCATION_DELAY: "10"
           DEPLOYMENT_TYPE: "container"
 
       - name: "Channel teardown"
@@ -332,6 +337,7 @@ jobs:
       - name: "Test enrollment"
         uses: ./.github/actions/acme_clients_enroll
         with:
+          REVOCATION_DELAY: "10"
           NAME_SPACE: acme.dynamop.de
           USE_CERTBOT: false
           TEST_ADL: "true"
@@ -388,6 +394,8 @@ jobs:
 
       - name: "EAB - Test enrollment"
         uses: ./.github/actions/wf_specific/digicert_ca_handler/enroll_eab
+        with:
+          REVOCATION_DELAY: "10"
 
       - name: "ACME Profile -  - Setup a2c with digicert_ca_handler"
         uses: ./.github/actions/setup_cahandler_cfg
@@ -424,6 +432,7 @@ jobs:
       - name: "ACME Profile - Test enrollment"
         uses: ./.github/actions/wf_specific/digicert_ca_handler/enroll_acmeprofile
         with:
+          REVOCATION_DELAY: "10"
           DEPLOYMENT_TYPE: "rpm"
 
       - name: "EAB ACME Profile - Setup a2c with digicert_ca_handler"
@@ -472,6 +481,7 @@ jobs:
       - name: "EAB ACME Profile - Test enrollment"
         uses: ./.github/actions/wf_specific/digicert_ca_handler/enroll_eab_acmeprofile
         with:
+          REVOCATION_DELAY: "10"
           DEPLOYMENT_TYPE: "rpm"
 
       - name: "Channel teardown"
@@ -553,6 +563,7 @@ jobs:
       - name: "Test enrollment"
         uses: ./.github/actions/acme_clients_enroll
         with:
+          REVOCATION_DELAY: "10"
           NAME_SPACE: acme.dynamop.de
           USE_CERTBOT: false
           TEST_ADL: "true"
@@ -602,6 +613,8 @@ jobs:
 
       - name: "EAB - Test enrollment"
         uses: ./.github/actions/wf_specific/digicert_ca_handler/enroll_eab
+        with:
+          REVOCATION_DELAY: "10"
 
       - name: "ACME Profile -  - Setup a2c with digicert_ca_handler"
         uses: ./.github/actions/setup_cahandler_cfg
@@ -639,6 +652,7 @@ jobs:
       - name: "ACME Profile - Test enrollment"
         uses: ./.github/actions/wf_specific/digicert_ca_handler/enroll_acmeprofile
         with:
+          REVOCATION_DELAY: "10"
           DEPLOYMENT_TYPE: "deb"
 
       - name: "EAB ACME Profile - Setup a2c with digicert_ca_handler"
@@ -688,6 +702,7 @@ jobs:
       - name: "EAB ACME Profile - Test enrollment"
         uses: ./.github/actions/wf_specific/digicert_ca_handler/enroll_eab_acmeprofile
         with:
+          REVOCATION_DELAY: "10"
           DEPLOYMENT_TYPE: "deb"
 
       - name: "Channel teardown"

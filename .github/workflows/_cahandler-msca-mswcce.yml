@@ -66,6 +66,7 @@ jobs:
           WES_HOST: ${{ env.WES_HOST }}
 
       - name: "Setup tunnel"
+        id: tunnel
         uses: ./.github/actions/wf_specific/ms_ca_handler/tunnel_setup
         with:
           SSH_USER: ${{ env.SSH_USER }}
@@ -97,7 +98,7 @@ jobs:
             header_info_list: ["HTTP_USER_AGENT"]
             allowed_header_values: ["WebServer-07-C", "WebServer-07-S"]
           OPTIONS: |
-            host: ${{ env.RUNNER_IP }}
+            host: ${{ steps.tunnel.outputs.tunnel_ip }}
             user: ${{ env.MSCA_USER }}
             password: ${{ env.MSCA_PASSWORD }}
             template: ${{ env.MSCA_TEMPLATE }}
@@ -141,7 +142,7 @@ jobs:
           ORDER_OPTIONS: |
             header_info_list: ["HTTP_USER_AGENT"]
           OPTIONS: |
-            host: ${{ env.RUNNER_IP }}
+            host: ${{ steps.tunnel.outputs.tunnel_ip }}
             user: ${{ env.MSCA_USER }}
             password: ${{ env.MSCA_PASSWORD }}
             template: ${{ env.MSCA_TEMPLATE }}
@@ -184,7 +185,7 @@ jobs:
           ORDER_OPTIONS: |
             profiles={"WebServer-07-C": "http://foo.bar/acmeca1", "WebServer-07-S": "http://foo.bar/acmeca2", "profile3": "http://foo.bar/profile3"}
           OPTIONS: |
-            host: ${{ env.RUNNER_IP }}
+            host: ${{ steps.tunnel.outputs.tunnel_ip }}
             user: ${{ env.MSCA_USER }}
             password: ${{ env.MSCA_PASSWORD }}
             template: ${{ env.MSCA_TEMPLATE }}
@@ -226,7 +227,7 @@ jobs:
             template: ${{ env.MSCA_TEMPLATE }}
             ca_name: ${{ env.MSCA_NAME }}
             target_domain: ${{ env.MSCA_ADS_DOMAIN }}
-            domain_controller: ${{ env.RUNNER_IP }}
+            domain_controller: ${{ steps.tunnel.outputs.tunnel_ip }}
             ca_bundle: volume/ca_certs.pem
             timeout: 20
             use_kerberos: True
@@ -260,7 +261,7 @@ jobs:
             template: ${{ env.MSCA_TEMPLATE }}
             ca_name: ${{ env.MSCA_NAME }}
             target_domain: ${{ env.MSCA_ADS_DOMAIN }}
-            domain_controller: ${{ env.RUNNER_IP }}
+            domain_controller: ${{ steps.tunnel.outputs.tunnel_ip }}
             ca_bundle: volume/ca_certs.pem
             timeout: 20
             use_kerberos: True
@@ -295,7 +296,7 @@ jobs:
             template: ${{ env.MSCA_TEMPLATE }}
             ca_name: ${{ env.MSCA_NAME }}
             target_domain: ${{ env.MSCA_ADS_DOMAIN }}
-            domain_controller: ${{ env.RUNNER_IP }}
+            domain_controller: ${{ steps.tunnel.outputs.tunnel_ip }}
             ca_bundle: volume/ca_certs.pem
             timeout: 20
             use_kerberos: True
@@ -375,6 +376,7 @@ jobs:
           CONTAINER_BUILD: false
 
       - name: "Setup tunnel"
+        id: tunnel
         uses: ./.github/actions/wf_specific/ms_ca_handler/tunnel_setup
         with:
           SSH_USER: ${{ env.SSH_USER }}
@@ -419,7 +421,7 @@ jobs:
             template: ${{ env.MSCA_TEMPLATE }}
             ca_name: ${{ env.MSCA_NAME }}
             target_domain: ${{ env.MSCA_ADS_DOMAIN }}
-            domain_controller: ${{ env.RUNNER_IP }}
+            domain_controller: ${{ steps.tunnel.outputs.tunnel_ip }}
             ca_bundle: volume/ca_certs.pem
             timeout: 20
             use_kerberos: True
@@ -478,7 +480,7 @@ jobs:
             template: ${{ env.MSCA_TEMPLATE }}
             ca_name: ${{ env.MSCA_NAME }}
             target_domain: ${{ env.MSCA_ADS_DOMAIN }}
-            domain_controller: ${{ env.RUNNER_IP }}
+            domain_controller: ${{ steps.tunnel.outputs.tunnel_ip }}
             ca_bundle: volume/ca_certs.pem
             timeout: 20
             use_kerberos: True
@@ -554,6 +556,7 @@ jobs:
           sudo systemctl restart dnsmasq || true
 
       - name: "Setup tunnel"
+        id: tunnel
         uses: ./.github/actions/wf_specific/ms_ca_handler/tunnel_setup
         with:
           SSH_USER: ${{ env.SSH_USER }}
@@ -584,7 +587,7 @@ jobs:
             header_info_list: ["HTTP_USER_AGENT"]
             allowed_header_values: ["WebServer-07-C", "WebServer-07-S"]
           OPTIONS: |
-            host: ${{ env.RUNNER_IP }}
+            host: ${{ steps.tunnel.outputs.tunnel_ip }}
             user: ${{ env.MSCA_USER }}
             password: ${{ env.MSCA_PASSWORD }}
             template: ${{ env.MSCA_TEMPLATE }}
@@ -626,7 +629,7 @@ jobs:
             template: ${{ env.MSCA_TEMPLATE }}
             ca_name: ${{ env.MSCA_NAME }}
             target_domain: ${{ env.MSCA_ADS_DOMAIN }}
-            domain_controller: ${{ env.RUNNER_IP }}
+            domain_controller: ${{ steps.tunnel.outputs.tunnel_ip }}
             ca_bundle: /opt/acme2certifier/volume/acme_ca/ca_certs.pem
             timeout: 20
             use_kerberos: True
@@ -660,7 +663,7 @@ jobs:
             template: ${{ env.MSCA_TEMPLATE }}
             ca_name: ${{ env.MSCA_NAME }}
             target_domain: ${{ env.MSCA_ADS_DOMAIN }}
-            domain_controller: ${{ env.RUNNER_IP }}
+            domain_controller: ${{ steps.tunnel.outputs.tunnel_ip }}
             ca_bundle: /opt/acme2certifier/volume/acme_ca/ca_certs.pem
             timeout: 20
             use_kerberos: True
@@ -698,7 +701,7 @@ jobs:
             template: ${{ env.MSCA_TEMPLATE }}
             ca_name: ${{ env.MSCA_NAME }}
             target_domain: ${{ env.MSCA_ADS_DOMAIN }}
-            domain_controller: ${{ env.RUNNER_IP }}
+            domain_controller: ${{ steps.tunnel.outputs.tunnel_ip }}
             ca_bundle: /opt/acme2certifier/volume/acme_ca/ca_certs.pem
             timeout: 20
             use_kerberos: True
@@ -772,6 +775,7 @@ jobs:
           sudo systemctl restart dnsmasq || true
 
       - name: "Setup tunnel"
+        id: tunnel
         uses: ./.github/actions/wf_specific/ms_ca_handler/tunnel_setup
         with:
           SSH_USER: ${{ env.SSH_USER }}
@@ -816,7 +820,7 @@ jobs:
             template: ${{ env.MSCA_TEMPLATE }}
             ca_name: ${{ env.MSCA_NAME }}
             target_domain: ${{ env.MSCA_ADS_DOMAIN }}
-            domain_controller: ${{ env.RUNNER_IP }}
+            domain_controller: ${{ steps.tunnel.outputs.tunnel_ip }}
             ca_bundle: /opt/acme2certifier/volume/acme_ca/ca_certs.pem
             timeout: 20
             use_kerberos: True
@@ -867,7 +871,7 @@ jobs:
             template: ${{ env.MSCA_TEMPLATE }}
             ca_name: ${{ env.MSCA_NAME }}
             target_domain: ${{ env.MSCA_ADS_DOMAIN }}
-            domain_controller: ${{ env.RUNNER_IP }}
+            domain_controller: ${{ steps.tunnel.outputs.tunnel_ip }}
             ca_bundle: /opt/acme2certifier/volume/acme_ca/ca_certs.pem
             timeout: 20
             use_kerberos: True
@@ -943,6 +947,7 @@ jobs:
           sudo systemctl restart dnsmasq || true
 
       - name: "Setup tunnel"
+        id: tunnel
         uses: ./.github/actions/wf_specific/ms_ca_handler/tunnel_setup
         with:
           SSH_USER: ${{ env.SSH_USER }}
@@ -974,7 +979,7 @@ jobs:
             header_info_list: ["HTTP_USER_AGENT"]
             allowed_header_values: ["WebServer-07-C", "WebServer-07-S"]
           OPTIONS: |
-            host: ${{ env.RUNNER_IP }}
+            host: ${{ steps.tunnel.outputs.tunnel_ip }}
             user: ${{ env.MSCA_USER }}
             password: ${{ env.MSCA_PASSWORD }}
             template: ${{ env.MSCA_TEMPLATE }}
@@ -1018,7 +1023,7 @@ jobs:
             template: ${{ env.MSCA_TEMPLATE }}
             ca_name: ${{ env.MSCA_NAME }}
             target_domain: ${{ env.MSCA_ADS_DOMAIN }}
-            domain_controller: ${{ env.RUNNER_IP }}
+            domain_controller: ${{ steps.tunnel.outputs.tunnel_ip }}
             ca_bundle: /var/www/acme2certifier/volume/acme_ca/ca_certs.pem
             timeout: 20
             use_kerberos: True
@@ -1052,7 +1057,7 @@ jobs:
             template: ${{ env.MSCA_TEMPLATE }}
             ca_name: ${{ env.MSCA_NAME }}
             target_domain: ${{ env.MSCA_ADS_DOMAIN }}
-            domain_controller: ${{ env.RUNNER_IP }}
+            domain_controller: ${{ steps.tunnel.outputs.tunnel_ip }}
             ca_bundle: /var/www/acme2certifier/volume/acme_ca/ca_certs.pem
             timeout: 20
             use_kerberos: True
@@ -1089,7 +1094,7 @@ jobs:
             template: ${{ env.MSCA_TEMPLATE }}
             ca_name: ${{ env.MSCA_NAME }}
             target_domain: ${{ env.MSCA_ADS_DOMAIN }}
-            domain_controller: ${{ env.RUNNER_IP }}
+            domain_controller: ${{ steps.tunnel.outputs.tunnel_ip }}
             ca_bundle: /var/www/acme2certifier/volume/acme_ca/ca_certs.pem
             timeout: 20
             use_kerberos: True

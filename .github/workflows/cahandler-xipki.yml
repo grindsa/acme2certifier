@@ -180,9 +180,9 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$GITHUB_WORKSPACE/artifact"
-          for container in xipki xipki-ca; do
-            # Filter both streams before staging anything for the teardown archive.
-            if ! docker logs --timestamps --tail 2000 "$container" 2>&1 | awk '
+          # Filter both console and application logs before staging any output.
+          filter_diagnostics() {
+            awk '
               {
                 line = tolower($0)
                 if (line ~ /-----begin /) pem = 1
@@ -190,13 +190,29 @@ jobs:
                   if (line ~ /-----end /) pem = 0
                   next
                 }
-                if (line !~ /warn|error|exception|caused by|fail|reject|invalid|badcert|enroll-cert|not permitted|not allowed/) next
+                if (line !~ /warn|error|exception|caused by|fail|reject|invalid|badcert|bad.request|enroll-cert|not permitted|not allowed|not accepted|not supported/) next
                 if (line ~ /password|passwd|pwd|secret|token|authorization|bearer |cookie|api[_ -]?key|private[_ -]?key|credential|database_url|jdbc:|:\/\/[^ \/]*@/) next
-                gsub(/[[:alnum:]_+\/=-]{40,}/, "[redacted]")
                 print
               }
-            ' > "$GITHUB_WORKSPACE/artifact/$container.log"; then
+            ' | sed -E 's|[[:alnum:]_+/=-]{40,}|[redacted]|g'
+          }
+          for container in xipki xipki-ca; do
+            if ! docker logs --timestamps --tail 2000 "$container" 2>&1 |
+              filter_diagnostics > "$GITHUB_WORKSPACE/artifact/$container.log"; then
               echo "::warning::Could not collect logs from $container"
+            fi
+            # XiPKI writes CA and REST errors to Tomcat files, independently of stdout.
+            if ! docker exec "$container" sh -c '
+              cd /usr/local/tomcat/logs || exit 1
+              status=1
+              for file in ./*.log; do
+                [ -f "$file" ] && [ -r "$file" ] || continue
+                tail -n 2000 "$file" || exit 1
+                status=0
+              done
+              exit "$status"
+            ' 2>&1 | filter_diagnostics > "$GITHUB_WORKSPACE/artifact/$container-application.log"; then
+              echo "::warning::Could not collect application logs from $container"
             fi
           done
 
