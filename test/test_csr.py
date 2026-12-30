@@ -25,6 +25,7 @@ from acme2certifier.acme_srv.helpers.csr import (
     csr_san_byte_get,
     csr_san_get,
     csr_subject_get,
+    csr_unbound_content_get,
     csr_unbound_san_types,
     san_general_names_acme_bound,
 )
@@ -907,3 +908,142 @@ class TestCsr:
             warn_p256_csr_public_key(logger, "", "order1")
             warn_p256_csr_public_key(logger, None, "order1")
         mock_warning.assert_not_called()
+
+    def _csr_content_b64(
+        self,
+        extensions: Any = (),
+        attributes: Any = (),
+    ) -> str:
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+
+        builder = (
+            x509.CertificateSigningRequestBuilder()
+            .subject_name(
+                x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "ok.example")])
+            )
+            .add_extension(
+                x509.SubjectAlternativeName([x509.DNSName("ok.example")]),
+                critical=False,
+            )
+        )
+        for extension in extensions:
+            if isinstance(extension, tuple):
+                extension = x509.UnrecognizedExtension(
+                    x509.ObjectIdentifier(extension[0]), extension[1]
+                )
+            builder = builder.add_extension(extension, critical=False)
+        for oid, value in attributes:
+            builder = builder.add_attribute(x509.ObjectIdentifier(oid), value)
+        csr_obj = builder.sign(ec.generate_private_key(ec.SECP384R1()), hashes.SHA256())
+        return base64.b64encode(
+            csr_obj.public_bytes(serialization.Encoding.DER)
+        ).decode()
+
+    def test_055_csr_unbound_content_get_reports_unbound_content(
+        self, logger: logging.Logger
+    ) -> None:
+        """csr_unbound_content_get lists attributes and extensions outside binding"""
+        assert [
+            "extension:1.3.6.1.4.1.311.25.2",
+            "extension:1.3.6.1.4.1.311.20.2",
+        ] == csr_unbound_content_get(
+            logger,
+            self._csr_content_b64(
+                extensions=[
+                    ("1.3.6.1.4.1.311.25.2", b"\x30\x00"),
+                    ("1.3.6.1.4.1.311.20.2", b"\x1e\x02\x00\x41"),
+                ]
+            ),
+        )
+        assert ["attribute:1.3.6.1.4.1.311.13.2.1"] == csr_unbound_content_get(
+            logger,
+            self._csr_content_b64(attributes=[("1.3.6.1.4.1.311.13.2.1", b"foo")]),
+        )
+        assert ["attribute:1.2.840.113549.1.9.2"] == csr_unbound_content_get(
+            logger,
+            self._csr_content_b64(attributes=[("1.2.840.113549.1.9.2", b"foo")]),
+        )
+        csr = self._csr_content_b64(extensions=[("1.3.6.1.5.5.7.1.26", b"\x30\x00")])
+        assert ["extension:1.3.6.1.5.5.7.1.26"] == csr_unbound_content_get(logger, csr)
+        assert [] == csr_unbound_content_get(logger, csr, tnauthlist=True)
+
+    def test_056_csr_unbound_content_get_empty_for_bound_content(
+        self, logger: logging.Logger
+    ) -> None:
+        """csr_unbound_content_get is empty for what ordinary ACME clients send"""
+        from cryptography import x509
+        from cryptography.hazmat.primitives.asymmetric import ec
+
+        key = ec.generate_private_key(ec.SECP384R1())
+        assert [] == csr_unbound_content_get(logger, self._csr_b64(key))
+        assert [] == csr_unbound_content_get(logger, self._csr_content_b64())
+        csr = self._csr_content_b64(
+            extensions=[
+                x509.BasicConstraints(ca=False, path_length=None),
+                x509.KeyUsage(
+                    digital_signature=True,
+                    content_commitment=False,
+                    key_encipherment=True,
+                    data_encipherment=False,
+                    key_agreement=False,
+                    key_cert_sign=False,
+                    crl_sign=False,
+                    encipher_only=False,
+                    decipher_only=False,
+                ),
+                x509.ExtendedKeyUsage([x509.ExtendedKeyUsageOID.SERVER_AUTH]),
+                x509.SubjectKeyIdentifier.from_public_key(key.public_key()),
+                x509.TLSFeature([x509.TLSFeatureType.status_request]),
+            ],
+            attributes=[
+                ("1.2.840.113549.1.9.7", b"challenge"),
+                ("1.3.6.1.4.1.311.13.2.3", b"10.0.20348.2"),
+            ],
+        )
+        assert [] == csr_unbound_content_get(logger, csr)
+
+    def test_057_csr_unbound_content_get_second_extension_request(
+        self, logger: logging.Logger
+    ) -> None:
+        """csr_unbound_content_get reports a second extension request"""
+        from cryptography import x509
+
+        csr_obj = MagicMock()
+        csr_obj.attributes = [
+            MagicMock(oid=x509.ObjectIdentifier(oid))
+            for oid in (
+                "1.2.840.113549.1.9.7",
+                "1.2.840.113549.1.9.14",
+                "1.3.6.1.4.1.311.2.1.14",
+                "1.2.840.113549.1.9.14",
+            )
+        ]
+        csr_obj.extensions = []
+        with patch(
+            "acme2certifier.acme_srv.helpers.csr.csr_load", return_value=csr_obj
+        ):
+            assert [
+                "attribute:1.3.6.1.4.1.311.2.1.14",
+                "attribute:1.2.840.113549.1.9.14",
+            ] == csr_unbound_content_get(logger, "csr")
+
+        csr = self._csr_content_b64(attributes=[("1.3.6.1.4.1.311.2.1.14", b"foo")])
+        try:
+            unbound = csr_unbound_content_get(logger, csr)
+        except ValueError:
+            unbound = ["unreadable"]
+        assert unbound
+
+    def test_058_csr_unbound_content_get_raises_on_unparseable_input(
+        self, logger: logging.Logger
+    ) -> None:
+        """csr_unbound_content_get does not hide parse errors (fail closed)"""
+        for csr in ("not-a-csr", "", None):
+            with pytest.raises(Exception):
+                csr_unbound_content_get(logger, csr)
+        csr = self._csr_content_b64(extensions=[("2.5.29.15", b"\x05\x00")])
+        assert "ok.example" == csr_cn_get(logger, csr)
+        with pytest.raises(Exception):
+            csr_unbound_content_get(logger, csr)

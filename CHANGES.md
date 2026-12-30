@@ -4,6 +4,12 @@
 
 This is a high-level summary of the most important changes. For a full list of changes, see the [git commit log](https://github.com/grindsa/acme2certifier/commits) and pick the appropriate release branch.
 
+## Changes in 0.47.4
+
+**Bug Fixes and Improvements**:
+
+- Security: finalize rejects CSR extensions and attributes the order did not authorize. Reported by Haobo Huang and Rongen Wang (NitroHex Security LLC) and by Ievgen Bondarenko ([ibondarenko1](https://github.com/ibondarenko1)).
+
 ## Changes in 0.47.3
 
 **Bug Fixes and Improvements**:

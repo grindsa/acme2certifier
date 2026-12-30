@@ -25,6 +25,7 @@ from acme2certifier.acme_srv.helper import (
     csr_extensions_get,
     csr_extra_cn_get,
     csr_subject_email_get,
+    csr_unbound_content_get,
     csr_unbound_san_types,
     san_list_to_bound_names,
     date_to_uts_utc,
@@ -1023,6 +1024,35 @@ class Certificate(object):
         )
         return result
 
+    def _csr_content_unbound(self, csr: str, tnauthlist: bool = False) -> bool:
+        """True when the CSR has request attributes or extensions outside binding.
+
+        Names are all an order authorizes, while a CA handler forwarding the
+        CSR unchanged hands the whole request to the CA (AD CS: account SID
+        or template extension, request attributes such as "SAN:dns=...").
+        Attributes or extensions which cannot be parsed are a reason to
+        reject the CSR too (fail closed).
+        """
+        self.logger.debug("Certificate._csr_content_unbound()")
+        try:
+            unbound_content = csr_unbound_content_get(
+                self.logger, csr, tnauthlist=tnauthlist
+            )
+        except Exception as err_:
+            self.logger.warning(
+                "Error while reading CSR attributes and extensions: %s", err_
+            )
+            return True
+
+        result = bool(unbound_content)
+        if result:
+            self.logger.warning(
+                "CSR contains attributes or extensions not covered by ACME binding: %s",
+                unbound_content,
+            )
+        self.logger.debug("Certificate._csr_content_unbound() ended with %s", result)
+        return result
+
     def _load_and_validate_identifiers(
         self, identifier_dic: Dict[str, str], csr: str
     ) -> List[str]:
@@ -1049,6 +1079,10 @@ class Certificate(object):
         elif self._csr_extensions_unreadable(csr):
             identifier_status = [False]
         elif self._csr_subject_email_unbound(csr, identifiers):
+            identifier_status = [False]
+        elif self._csr_content_unbound(
+            csr, bool(self.config.tnauthlist_support and tnauthlist_identifer_in)
+        ):
             identifier_status = [False]
         elif self.config.tnauthlist_support and tnauthlist_identifer_in:
             # get list of certextensions in base64 format
