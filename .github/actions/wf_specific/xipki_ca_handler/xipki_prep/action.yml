@@ -231,8 +231,9 @@ runs:
       set -euo pipefail
       # The temporary MySQL initialization server accepts socket connections only.
       mysql_tcp() {
+        local query="$1"
         docker exec xipki-mysql mysql -uroot -p123456 --protocol=TCP -h 127.0.0.1 \
-          --connect-timeout=3 --batch --skip-column-names -e "$1"
+          --connect-timeout=3 --batch --skip-column-names -e "$query"
       }
       for i in $(seq 1 60); do
         if [[ "$(mysql_tcp 'SELECT 1' 2>/dev/null)" == 1 ]]; then

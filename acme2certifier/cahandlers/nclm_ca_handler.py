@@ -991,6 +991,25 @@ class CAhandler(object):
             str(self.template_info_dic["id"]),
         )
 
+    def _enroll_with_profile(self, csr: str) -> Tuple[str, str, str, str]:
+        """Resolve the CA and template after applying the EAB profile."""
+        ca_id = self._ca_policylink_id_lookup()
+
+        if (
+            ca_id
+            and self.template_info_dic["name"]
+            and not self.template_info_dic["id"]
+        ):
+            self._template_id_lookup(ca_id)
+            if not self.template_info_dic["id"]:
+                self.logger.error(
+                    "Enrollment aborted: could not resolve NCLM template %s",
+                    self.template_name,
+                )
+                return "Template ID lookup failed", None, None, None
+
+        return self._enroll(csr, ca_id)
+
     def enroll(self, csr: str) -> Tuple[str, str, str, str]:
         """enroll certificate from NCLM"""
         self.logger.debug("CAhandler.enroll()")
@@ -1012,23 +1031,7 @@ class CAhandler(object):
                         error,
                     )
                 elif self.container_info_dic["id"]:
-                    # templating after the profile so ca_name/template_name apply
-                    ca_id = self._ca_policylink_id_lookup()
-
-                    if (
-                        ca_id
-                        and self.template_info_dic["name"]
-                        and not self.template_info_dic["id"]
-                    ):
-                        self._template_id_lookup(ca_id)
-                        if not self.template_info_dic["id"]:
-                            self.logger.error(
-                                "Enrollment aborted: could not resolve NCLM template %s",
-                                self.template_name,
-                            )
-                            return "Template ID lookup failed", None, None, None
-
-                    error, cert_bundle, cert_raw, cert_id = self._enroll(csr, ca_id)
+                    error, cert_bundle, cert_raw, cert_id = self._enroll_with_profile(csr)
                 else:
                     error = f'ID lookup for container"{self.container_info_dic["name"]}" failed.'
             else:
