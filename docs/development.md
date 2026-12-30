@@ -226,6 +226,7 @@ Live container coverage is the composite action `.github/actions/wf_specific/err
 
 - Strict (default): missing order identifier → `badCSR`; extra CSR SAN → `badCSR`
 - `csr_binding_strict: False`: subset CSR still enrolls
+- CSR request attributes and extensions the order did not authorize are rejected with `badCSR`
 - Email SAN smuggling is covered by unit tests (needs `email_identifier_support` plus mailbox config)
 
 ## Related
