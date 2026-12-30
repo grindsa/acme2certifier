@@ -47,6 +47,12 @@ This is a high-level summary of the most important changes. For a full list of c
 - Vault sends an explicitly configured `cert_validity_days` as `ttl` on both signing endpoints. Omitting it keeps the Vault role default. Invalid or non-positive values block enrollment.
 - [MS CertSrv](docs/mscertsrv.md) caches available templates separately for each CA endpoint, authentication method and account.
 
+## Changes in 0.47.4
+
+**Bug Fixes and Improvements**:
+
+- Security: finalize rejects CSR extensions and attributes the order did not authorize. Reported by Haobo Huang and Rongen Wang (NitroHex Security LLC) and by Ievgen Bondarenko ([ibondarenko1](https://github.com/ibondarenko1)).
+
 ## Changes in 0.47.3
 
 **Bug Fixes and Improvements**:

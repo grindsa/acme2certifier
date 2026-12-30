@@ -230,7 +230,7 @@ Live container coverage is the composite action `.github/actions/wf_specific/err
 - `csr_binding_strict: False`: subset CSR still enrolls
 - More than one subject Common Name, or a subject that cannot be parsed, is rejected with `badCSR` in strict mode, legacy mode, and for TNAuthList orders
 - With `csr_subject_strict: True` (default), a CSR with `O=` is rejected with `badCSR`. `csr_subject_strict: False` lets that CSR enroll. An EAB `subject` profile skip is covered by unit tests
-- Email SAN smuggling is covered by unit tests (needs `email_identifier_support` plus mailbox config)
+- CSR request attributes and extensions the order did not authorize are rejected with `badCSR`
 - Email SAN smuggling is covered by unit tests (needs `email_identifier_support` plus mailbox config)
 
 ## Related
