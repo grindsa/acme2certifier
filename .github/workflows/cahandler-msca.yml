@@ -51,7 +51,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     # Shared Windows MSCA AWS host; keep in sync with instance_stop skip logic.
-    if: ${{ github.repository == 'grindsa/acme2certifier' && (inputs.branch == 'master' || inputs.branch == 'devel' || contains(inputs.branch, 'wf_pip') || contains(inputs.branch, 'msca')) }}
+    if: ${{ github.repository == 'grindsa/acme2certifier' && (inputs.branch == 'master' || inputs.branch == 'devel' || contains(inputs.branch, 'wf_devel') || contains(inputs.branch, 'msca')) }}
     outputs:
       # Live EC2 public IP captured after start; prefer over DNS (often stale post stop/start).
       public_ip: ${{ steps.wait_ip.outputs.public_ip }}
