@@ -15,6 +15,8 @@ This is a high-level summary of the most important changes. For a full list of c
 
 **Bug Fixes and Improvements**:
 
+Several fixes in this release were identified through [Anthropic's open-source security scanner initiative](https://red.anthropic.com/oss-scanner/), which is why this section is longer than usual.
+
 - Account keyChange now updates the stored `alg` together with `jwk`, so rollovers across algorithms (RSA↔EC↔ML-DSA) keep verifying. See [`docs/ml-dsa.md`](docs/ml-dsa.md).
 - Security: the OpenSSL handler's `/trigger` path keeps only the first certificate from the payload. Further PEM certificates in the request are not added to the bundle. Reported by Ahmed Mohamed Sabri ([Amsamms](https://github.com/Amsamms)) in [#432](https://github.com/grindsa/acme2certifier/pull/432).
 - Security: an empty `ca_bundle` now loads as system trust (`True`). TLS verification is switched off only by an explicit `False`.

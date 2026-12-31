@@ -8,9 +8,9 @@
 
 | Version | Supported          |
 | ------- | ------------------ |
+| 0.48.x  | :white_check_mark: |
 | 0.47.x  | :white_check_mark: |
-| 0.46.x  | :white_check_mark: |
-| \< 0.45 | :x:  |
+| \< 0.47 | :x:  |
 
 ## Reporting a Vulnerability
 
