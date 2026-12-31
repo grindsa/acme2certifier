@@ -26,10 +26,12 @@ runs:
         sudo systemctl disable --now systemd-resolved || true
         sudo systemctl stop dnsmasq || true
 
-        # systemd-resolved can still hold :53 briefly after stop; wait it out.
+        # Ignore DNS listeners on other loopback addresses such as 127.0.0.100.
         for _ in $(seq 1 20); do
-          if ! ss -H -lntup 2>/dev/null | grep -qE ':53\b' \
-            && ! ss -H -lnup 2>/dev/null | grep -qE ':53\b'; then
+          if ! ss -4 -H -lntu 'sport = :53' | awk -v runner="${RUNNER_IP}:53" '
+            $5 == "0.0.0.0:53" || $5 == "127.0.0.1:53" || $5 == runner { busy = 1 }
+            END { exit !busy }
+          '; then
             break
           fi
           sleep 0.5
@@ -40,6 +42,8 @@ runs:
         sudo chmod -R 777 dnsmasq/dnsmasq.conf
         sudo sed -i "s/RUNNER_IP/${RUNNER_IP}/g" dnsmasq/dnsmasq.conf
         {
+          echo "bind-interfaces"
+          echo "listen-address=127.0.0.1,${RUNNER_IP}"
           echo "address=/${MSCA_FQDN}/${RUNNER_IP}"
           echo "address=/${MSCA_ADS_DOMAIN}/${RUNNER_IP}"
           if [[ -n "${WES_HOST}" ]]; then
