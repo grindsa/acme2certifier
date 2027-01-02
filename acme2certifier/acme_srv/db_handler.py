@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
 """Selectable DB handler loader.
 
-Resolves the active database backend and re-exports ``DBstore`` / ``initialize``
-so callers can keep importing ``acme2certifier.acme_srv.db_handler``.
+Resolves the active database backend and re-exports ``DBstore`` / ``initialize`` /
+``close_thread_connections`` so callers can keep importing
+``acme2certifier.acme_srv.db_handler``.
 
 Precedence (cfg wins over env, matching CAhandler password loading):
 
@@ -77,3 +78,7 @@ _handler_module = importlib.import_module(_handler_module_path)
 # Light ``acme.db.*`` spans on public DBstore methods (NoOp unless OTEL on).
 DBstore = instrument_dbstore_class(_handler_module.DBstore)
 initialize = getattr(_handler_module, "initialize", lambda: None)
+# Per-thread connection cleanup; handlers that hold none fall back to a no-op.
+close_thread_connections = getattr(
+    _handler_module, "close_thread_connections", lambda: None
+)

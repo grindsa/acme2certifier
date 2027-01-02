@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import sys
 from collections.abc import Callable
@@ -186,11 +187,11 @@ class TestCrypto:
         message = '{"payload": "eyJlIjogIkFRQUIiLCAia3R5IjogIlJTQSIsICJuIjogIm5kN3ZWUTNraW4zS3BKdTd6RUZNTlVPb0ZIQmVDUWRFRTUyOF9iOHo2djNDNnYtQS0zeUdBcTFWTjZmRTluUXdYSmNlZ2ZNdm1MczlCVVllVjZ2M1FzdGhkVFRCdW5FS1l0TVVZUVRmNkpwaHNEb1pHTkt1dnpCY2ZxSlN2TXpCNHdwa3hORm1Pa2M1QVhwRzhnQWJiTTRuS3JDQkdCQ21lZ2RJUEc3U0g3Mk9tejN6YjIwemZfZlo4dHVoUzk1eUJKdndKRjhZRGtCdDViWUV5ZnQ4aVoyWVFGVmRZZW5FMDhKOGRBUGNVQy1HYld6NmJXUm9Xc0xOT21VNkVjSndsSV9tRXRqazA5aTNlVEhOa2Vna3NrZUJOeXhlSkdtaVRtMHRtS1MwOEVvY0VQTDA1UktxSm9XNnhVcHNITDcwSzdzUVRaUDBHSUY1VXBwSkZXMnlVdyJ9", "protected": "eyJ1cmwiOiAiaHR0cDovL2FjbWUtc3J2LmJhci5sb2NhbC9hY21lL25ld2FjY291bnQiLCAiYWxnIjogIkhTMjU2IiwgImtpZCI6ICJiYXIifQ", "signature": "VXYLfPuoClsn_rhPPV8qjspZV1Q7HyX8rXv6odWYnLI"}'
         py_ver = sys.version_info[:2]
         if py_ver < (3, 9):
-            error = "type object argument after ** must be a mapping, not str"
+            error = "import_key() argument after ** must be a mapping, not str"
         elif py_ver >= (3, 15):
             error = "Value after ** must be a mapping, not str"
         else:
-            error = "jwcrypto.jwk.JWK() argument after ** must be a mapping, not str"
+            error = "jwcrypto.jwk.JWK.import_key() argument after ** must be a mapping, not str"
         with capture_logs("test_a2c", level="INFO") as lcm:
             assert (False, error) == signature_check(logger, message, mkey)
         assert "ERROR:test_a2c:No jwkey extracted" in lcm.output
@@ -395,3 +396,88 @@ class TestCrypto:
             assert crypto_mod._AKP_SUPPORTED is False
         finally:
             crypto_mod._AKP_SUPPORTED = None
+
+
+def test_195_helper_signature_check(
+    logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
+) -> None:
+    """failed validation jwk requesting a key generation, no key gets generated"""
+    mkey = {"generate": "RSA", "size": 2048}
+    message = '{"protected": "eyJub25jZSI6ICI3N2M3MmViMDE5NDc0YzBjOWIzODk5MmU4ZjRkMDIzYSIsICJ1cmwiOiAiaHR0cDovL2xhcHRvcC5uY2xtLXNhbWJhLmxvY2FsL2FjbWUvYWNjdC8xIiwgImFsZyI6ICJSUzI1NiIsICJraWQiOiAiaHR0cDovL2xhcHRvcC5uY2xtLXNhbWJhLmxvY2FsL2FjbWUvYWNjdC8xIn0","payload": "eyJzdGF0dXMiOiJkZWFjdGl2YXRlZCJ9","signature": "QYbMYZ1Dk8dHKqOwWBQHvWdnGD7donGZObb2Ry_Y5PsHpcTrj8Y2CM57SNVAR9V0ePg4vhK3-IbwYAKbhZV8jF7E-ylZaYm4PSQcumKLI55qvDiEvDiZ0gmjf_GAcsC40TwBa11lzR1u0dQYxOlQ_y9ak6705c5bM_V4_ttQeslJXCfVIQoV-sZS0Z6tJfy5dPVDR7JYG77bZbD3K-HCCaVbT7ilqcf00rA16lvw13zZnIgbcZsbW-eJ2BM_QxE24PGqc_vMfAxIiUG0VY7DqrKumLs91lHHTEie8I-CapH6AetsBhGtRcB6EL_Rn6qGQZK9YBpvoXANv_qF2-zQkQ"}'
+    with patch("jwcrypto.jwk.JWK.generate_key") as mock_generate:
+        with capture_logs("test_a2c", level="INFO") as lcm:
+            ok, detail = signature_check(logger, message, mkey)
+    assert not ok
+    assert detail.startswith('Unknown type "None", valid types are:'), detail
+    assert not mock_generate.called
+    assert "ERROR:test_a2c:No jwkey extracted" in lcm.output
+
+
+def test_253_jwk_thumbprint_get(
+    logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
+) -> None:
+    """test jwk_thumbprint_get with pubkey requesting a key generation"""
+    pub_key = {"generate": "RSA", "size": 2048}
+    with patch("jwcrypto.jwk.JWK.generate_key") as mock_generate:
+        with capture_logs("test_a2c", level="INFO") as lcm:
+            assert not jwk_thumbprint_get(logger, pub_key)
+    assert not mock_generate.called
+    assert any(
+        "Could not get the JWKEY thumbprint from public key" in line
+        for line in lcm.output
+    )
+
+
+def test_042_signature_check_undeserializable_message(
+    logger: logging.Logger
+) -> None:
+    """undeserializable message (signature missing) is reported, not raised"""
+    mkey = '{"k": "ZndUSkZvVldvMEFiRzQ5VWNCdERtNkNBNnBTcTl4czNKVEVxdUZiaEdpZXZNUVJBVmRuSFREcDJYX2s3X0NxTA", "kty": "oct"}'
+    message = '{"payload": "eyJmb28iOiAiYmFyIn0", "protected": "eyJ1cmwiOiAiaHR0cDovL2FjbWUtc3J2LmJhci5sb2NhbC9hY21lL25ld2FjY291bnQiLCAiYWxnIjogIkhTMjU2IiwgImtpZCI6ICJiYXIifQ"}'
+    ok, detail = signature_check(logger, message, mkey, json_=True)
+    assert not ok
+    assert "Invalid format" in detail, detail
+
+
+def test_043_signature_check_mac_account_key_rejected(
+    logger: logging.Logger,
+    capture_logs: Callable[..., AbstractContextManager[Any]],
+) -> None:
+    """symmetric key is refused unless it signs an external account binding"""
+    mkey = {
+        "k": "ZndUSkZvVldvMEFiRzQ5VWNCdERtNkNBNnBTcTl4czNKVEVxdUZiaEdpZXZNUVJBVmRuSFREcDJYX2s3X0NxTA",
+        "kty": "oct",
+    }
+    message = '{"payload": "eyJlIjogIkFRQUIiLCAia3R5IjogIlJTQSIsICJuIjogIm5kN3ZWUTNraW4zS3BKdTd6RUZNTlVPb0ZIQmVDUWRFRTUyOF9iOHo2djNDNnYtQS0zeUdBcTFWTjZmRTluUXdYSmNlZ2ZNdm1MczlCVVllVjZ2M1FzdGhkVFRCdW5FS1l0TVVZUVRmNkpwaHNEb1pHTkt1dnpCY2ZxSlN2TXpCNHdwa3hORm1Pa2M1QVhwRzhnQWJiTTRuS3JDQkdCQ21lZ2RJUEc3U0g3Mk9tejN6YjIwemZfZlo4dHVoUzk1eUJKdndKRjhZRGtCdDViWUV5ZnQ4aVoyWVFGVmRZZW5FMDhKOGRBUGNVQy1HYld6NmJXUm9Xc0xOT21VNkVjSndsSV9tRXRqazA5aTNlVEhOa2Vna3NrZUJOeXhlSkdtaVRtMHRtS1MwOEVvY0VQTDA1UktxSm9XNnhVcHNITDcwSzdzUVRaUDBHSUY1VXBwSkZXMnlVdyJ9", "protected": "eyJ1cmwiOiAiaHR0cDovL2FjbWUtc3J2LmJhci5sb2NhbC9hY21lL25ld2FjY291bnQiLCAiYWxnIjogIkhTMjU2IiwgImtpZCI6ICJiYXIifQ", "signature": "VXYLfPuoClsn_rhPPV8qjspZV1Q7HyX8rXv6odWYnLI"}'
+    assert (True, None) == signature_check(
+        logger, message, json.dumps(mkey), json_=True
+    )
+    with capture_logs("test_a2c", level="INFO") as lcm:
+        ok, detail = signature_check(logger, message, mkey)
+    assert not ok
+    assert "Algorithm not allowed" in detail, detail
+    assert any("Message verification failed" in line for line in lcm.output)
+
+
+def test_044_decode_message_normalization_recursion_error(
+    logger: logging.Logger
+) -> None:
+    """A normalization failure must discard all partially decoded fields."""
+    message = json.dumps(
+        {
+            "protected": b64_url_encode(logger, '{"alg":"RS256"}').decode(),
+            "payload": b64_url_encode(logger, '{"Key":"value"}').decode(),
+            "signature": b64_url_encode(logger, "signature").decode(),
+        }
+    )
+    with patch(
+        "acme2certifier.acme_srv.helpers.crypto.dkeys_lower",
+        side_effect=RecursionError("nested payload"),
+    ):
+        assert decode_message(logger, message) == (
+            False,
+            "nested payload",
+            {},
+            {},
+            None,
+        )

@@ -114,12 +114,12 @@ class TestACMEHandler(unittest.TestCase):
     def test_005_message_check_invalid_eab_credentials(
         self, mock_decode, mock_nonce_check, mock_aname, mock_sig, mock_eabchk
     ):
-        """message check failed bcs signature_check_failed"""
+        """message check failed bcs eab credentials are invalid"""
         mock_decode.return_value = (True, None, "protected", "payload", "signature")
         mock_nonce_check.return_value = (200, None, None)
         mock_aname.return_value = "account_name"
         mock_eabchk.return_value = None
-        mock_sig.return_value = (False, "error", "detail")
+        mock_sig.return_value = (True, None, None)
         message = '{"foo" : "bar"}'
         self.message.config.eabkid_check_disable = False
         self.assertEqual(
@@ -959,10 +959,10 @@ class TestACMEHandler(unittest.TestCase):
 
     def test_052_reject_mixed_kid_and_jwk_helper(self):
         """Helper returns None when only one of kid/jwk is present"""
-        self.assertIsNone(self.message._reject_mixed_kid_and_jwk({"kid": "x"}))
-        self.assertIsNone(self.message._reject_mixed_kid_and_jwk({"jwk": {}}))
-        self.assertIsNone(self.message._reject_mixed_kid_and_jwk({}))
-        rejected = self.message._reject_mixed_kid_and_jwk({"kid": "x", "jwk": {}})
+        self.assertIsNone(self.message._reject_invalid_key_headers({"kid": "x"}))
+        self.assertIsNone(self.message._reject_invalid_key_headers({"jwk": {}}))
+        self.assertIsNone(self.message._reject_invalid_key_headers({}))
+        rejected = self.message._reject_invalid_key_headers({"kid": "x", "jwk": {}})
         self.assertEqual(400, rejected[0])
 
     @patch("acme2certifier.acme_srv.message.decode_message")
@@ -1181,13 +1181,13 @@ class TestACMEHandler(unittest.TestCase):
         )
 
     def test_065_eab_mac_key_exists_exception(self):
-        """Test _eab_mac_key_exists handles exception and returns False"""
+        """Test _eab_mac_key_exists handles exception and returns None"""
         self.message.config.eab_handler = MagicMock()
         # Simulate eab_handler raising an exception when called
         self.message.config.eab_handler.side_effect = Exception("handler error")
         with self.assertLogs("test_a2c", level="ERROR") as lcm:
             result = self.message._eab_mac_key_exists("dummy_kid")
-        self.assertFalse(result)
+        self.assertIsNone(result)
         self.assertIn("ERROR:test_a2c:EAB handler error: handler error", lcm.output)
 
     def test_066_handle_missing_eab_credentials_db_error(self):
@@ -1255,6 +1255,196 @@ class TestACMEHandler(unittest.TestCase):
         self.assertEqual("urn:ietf:params:acme:error:malformed", err["data"]["type"])
         self.assertIn("bad", err["data"]["detail"])
         self.assertNotIn("Replay-Nonce", err.get("header", {}))
+
+    def test_073_handle_missing_eab_credentials_jwk_marker(self):
+        """jwk is a unique column - each account needs a marker of its own"""
+        self.message.repo = MagicMock()
+        self.message.config.invalid_eabkid_deactivate = True
+        with patch("acme2certifier.acme_srv.message.uts_now", return_value=1543640400):
+            self.message._handle_missing_eab_credentials("account1", "eab_kid")
+            self.message._handle_missing_eab_credentials("account2", "eab_kid")
+        jwk_list = [
+            call.args[0]["jwk"]
+            for call in self.message.repo.account_update.call_args_list
+        ]
+        self.assertEqual(
+            [
+                "DEACTIVATED invalid_eabkid_deactivate account1 2018-12-01T05:00:00Z",
+                "DEACTIVATED invalid_eabkid_deactivate account2 2018-12-01T05:00:00Z",
+            ],
+            jwk_list,
+        )
+
+    def test_071_invalid_eab_check_lookup_failed(self):
+        """test _invalid_eab_check - no deactivation if the store lookup failed"""
+        self.message.repo = MagicMock()
+        self.message.repo.account_lookup.side_effect = None
+        self.message.repo.account_lookup.return_value = {"eab_kid": "eab_kid"}
+        eab_handler_module = importlib.import_module(
+            "acme2certifier.share.skeletons.eab_handler.skeleton_eab_handler"
+        )
+        self.message.config.eab_handler = eab_handler_module.EABhandler
+        self.message.config.invalid_eabkid_deactivate = True
+        with patch.object(
+            eab_handler_module.EABhandler,
+            "mac_key_get",
+            side_effect=Exception("store down"),
+        ):
+            with self.assertLogs("test_a2c", level="INFO") as lcm:
+                self.assertFalse(
+                    self.message._check_and_handle_invalid_eab_credentials(
+                        "account_name"
+                    )
+                )
+        self.assertIn("ERROR:test_a2c:EAB handler error: store down", lcm.output)
+        self.assertIn(
+            "ERROR:test_a2c:EAB credentials: eab_kid could not be verified as eab-credential store lookup failed.",
+            lcm.output,
+        )
+        self.assertFalse(self.message.repo.account_update.called)
+
+    @patch(
+        "acme2certifier.acme_srv.message.Message._check_and_handle_invalid_eab_credentials"
+    )
+    @patch("acme2certifier.acme_srv.signature.Signature.check")
+    @patch("acme2certifier.acme_srv.message.Message._extract_account_name_from_content")
+    @patch("acme2certifier.acme_srv.nonce.Nonce.check")
+    @patch("acme2certifier.acme_srv.message.decode_message")
+    def test_072_failed_signature_skips_eab_check(
+        self, mock_decode, mock_nonce_check, mock_aname, mock_sig, mock_eabchk
+    ):
+        """unsigned request must not reach the EAB deactivation path"""
+        mock_decode.return_value = (True, None, "protected", "payload", "signature")
+        mock_nonce_check.return_value = (200, None, None)
+        mock_aname.return_value = "account_name"
+        mock_sig.return_value = (False, "error", "detail")
+        mock_eabchk.return_value = None
+        self.message.config.eabkid_check_disable = False
+        self.assertEqual(
+            (403, "error", "detail", "protected", "payload", "account_name"),
+            self.message.check('{"foo" : "bar"}'),
+        )
+        mock_eabchk.assert_not_called()
+
+    @patch(
+        "acme2certifier.acme_srv.message.Message._check_and_handle_invalid_eab_credentials"
+    )
+    @patch("acme2certifier.acme_srv.signature.Signature.check")
+    @patch("acme2certifier.acme_srv.message.Message._extract_account_name_from_content")
+    @patch("acme2certifier.acme_srv.nonce.Nonce.check")
+    @patch("acme2certifier.acme_srv.message.decode_message")
+    def test_073_valid_signature_still_runs_eab_check(
+        self, mock_decode, mock_nonce_check, mock_aname, mock_sig, mock_eabchk
+    ):
+        """owner request with a missing kid still hits the EAB check"""
+        mock_decode.return_value = (True, None, "protected", "payload", "signature")
+        mock_nonce_check.return_value = (200, None, None)
+        mock_aname.return_value = "account_name"
+        mock_sig.return_value = (True, None, None)
+        mock_eabchk.return_value = None
+        self.message.config.eabkid_check_disable = False
+        self.assertEqual(
+            (
+                403,
+                "urn:ietf:params:acme:error:unauthorized",
+                "invalid eab credentials",
+                "protected",
+                "payload",
+                None,
+            ),
+            self.message.check('{"foo" : "bar"}'),
+        )
+        mock_eabchk.assert_called_once_with("account_name")
+
+    def test_074_invalid_eab_check_no_handler(self):
+        """kid-bound account is refused without deactivation if no EAB handler is loaded"""
+        self.message.repo = MagicMock()
+        self.message.repo.account_lookup.side_effect = None
+        self.message.repo.account_lookup.return_value = {"eab_kid": "eab_kid"}
+        self.message.config.eab_handler = None
+        self.message.config.invalid_eabkid_deactivate = True
+        for strict_mode in (True, False):
+            self.message.config.eab_strict_mode = strict_mode
+            with self.assertLogs("test_a2c", level="INFO") as lcm:
+                self.assertFalse(
+                    self.message._check_and_handle_invalid_eab_credentials(
+                        "account_name"
+                    )
+                )
+            self.assertIn(
+                "ERROR:test_a2c:EAB credentials of account account_name cannot be verified: no EAB handler loaded",
+                lcm.output,
+            )
+        self.assertFalse(self.message.repo.account_update.called)
+
+    @patch("acme2certifier.acme_srv.message.eab_handler_load")
+    @patch("acme2certifier.acme_srv.signature.Signature.check")
+    @patch("acme2certifier.acme_srv.nonce.Nonce.check")
+    @patch("acme2certifier.acme_srv.message.decode_message")
+    def test_075_message_check_eab_handler_not_loaded(
+        self, mock_decode, mock_nonce_check, mock_sig, mock_eab
+    ):
+        """message_check rejects an account with eab_kid if the configured handler failed to load"""
+        from acme2certifier.acme_srv.message import Message
+
+        parser = configparser.ConfigParser()
+        parser["EABhandler"] = {"eab_handler_module": "eab_handler_module"}
+        mock_eab.return_value = None
+        mock_decode.return_value = (
+            True,
+            None,
+            {"kid": "http://tester.local/acme/acct/account_name"},
+            "payload",
+            "signature",
+        )
+        mock_nonce_check.return_value = (200, None, None)
+        mock_sig.return_value = (True, None, None)
+        with self.assertLogs("test_a2c", level="INFO"):
+            message = Message(
+                False, "http://tester.local", self.logger, config_dic=parser
+            )
+        message.repo = MagicMock()
+        message.repo.account_lookup.return_value = {"eab_kid": "eab_kid"}
+        with self.assertLogs("test_a2c", level="INFO"):
+            self.assertEqual(
+                (
+                    403,
+                    "urn:ietf:params:acme:error:unauthorized",
+                    "invalid eab credentials",
+                    {"kid": "http://tester.local/acme/acct/account_name"},
+                    "payload",
+                    None,
+                ),
+                message.check('{"foo" : "bar"}'),
+            )
+        self.assertFalse(message.repo.account_update.called)
+
+    @patch("acme2certifier.acme_srv.message.decode_message")
+    def test_076_malformed_protected_headers(self, mock_decode: MagicMock) -> None:
+        """Reject invalid URL and kid values before checking the nonce."""
+        target = "http://tester.local/acme/acct/1"
+        for field, value in (
+            ("url", "https://["),
+            ("url", 1),
+            ("kid", 1),
+            ("kid", None),
+        ):
+            with self.subTest(field=field, value=value):
+                protected = {"url": target, "kid": target, field: value}
+                mock_decode.return_value = (True, None, protected, {}, "sig")
+                with patch.object(self.message.nonce, "check") as nonce:
+                    result = self.message.check("{}", request_url=target)
+                    nonce.assert_not_called()
+                self.assertEqual(
+                    (400, "urn:ietf:params:acme:error:malformed"), result[:2]
+                )
+
+    @patch("acme2certifier.acme_srv.message.decode_message")
+    def test_077_cli_rejects_non_string_kid(self, mock_decode: MagicMock) -> None:
+        """CLI requests must reject invalid kid types before account extraction."""
+        mock_decode.return_value = (True, None, {"kid": ["account"]}, {}, "sig")
+        result = self.message.cli_check("{}")
+        self.assertEqual((400, "urn:ietf:params:acme:error:malformed"), result[:2])
 
 
 class TestAccountRepository(unittest.TestCase):

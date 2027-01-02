@@ -22,6 +22,8 @@ from acme2certifier.acme_srv.helpers.network import (
     fqdn_resolve,
     get_url,
     header_info_get,
+    normalize_request_url,
+    protected_url_matches_request,
     proxy_check,
     proxystring_convert,
     request_operation,
@@ -623,7 +625,7 @@ def test_185_helper_fqdn_resolve(
     mock_resolve.return_value.resolve.side_effect = Mock(
         side_effect=dns.resolver.NoNameservers
     )
-    err_msg = "A: DNS resolution error: All nameservers failed to answer the query.; AAAA: DNS resolution error: All nameservers failed to answer the query."
+    err_msg = "A: DNS resolution error: NoNameservers; AAAA: DNS resolution error: NoNameservers"
     assert (None, True, err_msg) == fqdn_resolve(logger, "foo.bar.local")
 
 
@@ -636,7 +638,7 @@ def test_186_helper_fqdn_resolve(
     assert (
         None,
         True,
-        "A: DNS resolution error: foo; AAAA: DNS resolution error: foo",
+        "A: DNS resolution error: Exception; AAAA: DNS resolution error: Exception",
     ) == fqdn_resolve(logger, "foo.bar.local")
 
 
@@ -815,32 +817,38 @@ def test_259_servercert_get(
 def test_260_txt_get(
     mock_resolve: MagicMock, mock_res: MagicMock, logger: logging.Logger
 ) -> None:
-    """successful dns-query returning one txt record"""
+    """successful dns-query returning one txt record from a custom dns server"""
     resp_obj = Mock()
-    resp_obj.strings = ["foo", "bar"]
-    mock_resolve.return_value = [resp_obj]
-    assert ["foo"] == txt_get(logger, "foo", "10.0.0.1")
-    assert mock_res.called
+    resp_obj.strings = (b"foo", b"bar")
+    mock_res.return_value.resolve.return_value = [resp_obj]
+    default_resolver = dns.resolver.default_resolver
+    assert [b"foobar"] == txt_get(logger, "foo", ["10.0.0.1"])
+    mock_res.assert_called_once_with(configure=False)
+    assert ["10.0.0.1"] == mock_res.return_value.nameservers
+    mock_res.return_value.resolve.assert_called_once_with("foo", "TXT")
+    # neither query through nor swap the resolver shared by the process
+    assert not mock_resolve.called
+    assert dns.resolver.default_resolver is default_resolver
 
 
 @patch("dns.resolver.resolve")
 def test_261_txt_get(mock_resolve: MagicMock, logger: logging.Logger) -> None:
     """successful dns-query returning one txt record"""
     resp_obj = Mock()
-    resp_obj.strings = ["foo", "bar"]
+    resp_obj.strings = (b"foo", b"bar")
     mock_resolve.return_value = [resp_obj]
-    assert ["foo"] == txt_get(logger, "foo")
+    assert [b"foobar"] == txt_get(logger, "foo")
 
 
 @patch("dns.resolver.resolve")
 def test_262_txt_get(mock_resolve: MagicMock, logger: logging.Logger) -> None:
     """successful dns-query returning one txt record"""
     resp_obj1 = Mock()
-    resp_obj1.strings = ["foo1", "bar1"]
+    resp_obj1.strings = (b"foo1", b"bar1")
     resp_obj2 = Mock()
-    resp_obj2.strings = ["foo2", "bar2"]
+    resp_obj2.strings = (b"foo2", b"bar2")
     mock_resolve.return_value = [resp_obj1, resp_obj2]
-    assert ["foo1", "foo2"] == txt_get(logger, "foo")
+    assert [b"foo1bar1", b"foo2bar2"] == txt_get(logger, "foo")
 
 
 @patch("dns.resolver.resolve")
@@ -1364,7 +1372,8 @@ def test_555_fqdn_resolve_generic_error(logger: logging.Logger) -> None:
     expected_result = None
     assert result == expected_result
     assert invalid
-    assert "DNS resolution error: Connection refused" in error_msg
+    assert "DNS resolution error: Exception" in error_msg
+    assert "Connection refused" not in error_msg
 
 
 def test_556_fqdn_resolve_mixed_errors_catch_all(logger: logging.Logger) -> None:
@@ -2026,7 +2035,7 @@ def _http01_mock_response(
     is_redirect: bool = False,
     headers: Optional[Dict[str, str]] = None,
 ) -> Mock:
-    """Build a streamed HTTP-01 response mock for requests.get."""
+    """Build a streamed HTTP-01 response mock for HTTP-01 Session.get."""
     resp = Mock()
     resp.status_code = status_code
     resp.reason = reason
@@ -2040,7 +2049,7 @@ def _http01_mock_response(
     return resp
 
 
-@patch("acme2certifier.acme_srv.helpers.network.requests.get")
+@patch("acme2certifier.acme_srv.helpers.network.requests.Session.get")
 def test_632_url_get_dns_pinned_success(
     mock_get: MagicMock, logger: logging.Logger
 ) -> None:
@@ -2068,7 +2077,7 @@ def test_632_url_get_dns_pinned_success(
     assert kwargs["stream"] is True
 
 
-@patch("acme2certifier.acme_srv.helpers.network.requests.get")
+@patch("acme2certifier.acme_srv.helpers.network.requests.Session.get")
 def test_633_url_get_dns_pinned_ipv6_host_and_peer(
     mock_get: MagicMock, logger: logging.Logger
 ) -> None:
@@ -2149,10 +2158,8 @@ def test_636_http01_redirect_target_validate_allows_ip_when_enabled(
 
 
 @patch("acme2certifier.acme_srv.helpers.network.fqdn_resolve")
-@patch("acme2certifier.acme_srv.helpers.network.requests.Session")
-@patch("acme2certifier.acme_srv.helpers.network.requests.get")
+@patch("acme2certifier.acme_srv.helpers.network._Http01Session")
 def test_637_url_get_dns_pinned_follows_https_redirect(
-    mock_get: MagicMock,
     mock_session_cls: MagicMock,
     mock_resolve: MagicMock,
     logger: logging.Logger,
@@ -2161,6 +2168,7 @@ def test_637_url_get_dns_pinned_follows_https_redirect(
     from acme2certifier.acme_srv.helpers.network import (
         url_get_dns_pinned,
         _HostHeaderSSLAdapter,
+        _Http01DeadlineAdapter,
     )
 
     mock_resolve.return_value = (["1.1.1.1"], False, None)
@@ -2172,9 +2180,8 @@ def test_637_url_get_dns_pinned_follows_https_redirect(
         headers={"Location": "https://challenge.example.com/tok"},
     )
     final = _http01_mock_response(body=b"token.thumb")
-    mock_get.return_value = redirect
     session = Mock()
-    session.get.return_value = final
+    session.get.side_effect = [redirect, final]
     mock_session_cls.return_value = session
 
     result, status, err = url_get_dns_pinned(
@@ -2190,21 +2197,27 @@ def test_637_url_get_dns_pinned_follows_https_redirect(
     assert "token.thumb" == result
     assert 200 == status
     assert err is None
-    assert 1 == mock_get.call_count
-    assert mock_get.call_args.args[0] == "http://8.8.8.8/tok"
-    assert mock_get.call_args.kwargs["allow_redirects"] is False
-    assert mock_get.call_args.kwargs["stream"] is True
+    assert 2 == session.get.call_count
+    first_get = session.get.call_args_list[0]
+    assert first_get.args[0] == "http://8.8.8.8/tok"
+    assert first_get.kwargs["allow_redirects"] is False
+    assert first_get.kwargs["stream"] is True
     redirect.close.assert_called()
-    session.mount.assert_called_once()
+    assert 2 == session.mount.call_count
+    first_mount = session.mount.call_args_list[0]
+    assert first_mount.args[0] == "http://"
+    assert isinstance(first_mount.args[1], _Http01DeadlineAdapter)
+    assert not isinstance(first_mount.args[1], _HostHeaderSSLAdapter)
     assert session.mount.call_args.args[0] == "https://"
     assert isinstance(session.mount.call_args.args[1], _HostHeaderSSLAdapter)
+    assert 2 == session.close.call_count
     assert session.get.call_args.args[0] == "https://1.1.1.1/tok"
     assert session.get.call_args.kwargs["headers"]["Host"] == "challenge.example.com"
     assert session.get.call_args.kwargs["allow_redirects"] is False
     assert session.get.call_args.kwargs["stream"] is True
 
 
-@patch("acme2certifier.acme_srv.helpers.network.requests.get")
+@patch("acme2certifier.acme_srv.helpers.network.requests.Session.get")
 def test_638_url_get_dns_pinned_rejects_metadata_redirect(
     mock_get: MagicMock, logger: logging.Logger
 ) -> None:
@@ -2238,10 +2251,8 @@ def test_638_url_get_dns_pinned_rejects_metadata_redirect(
 
 
 @patch("acme2certifier.acme_srv.helpers.network.fqdn_resolve")
-@patch("acme2certifier.acme_srv.helpers.network.requests.Session")
-@patch("acme2certifier.acme_srv.helpers.network.requests.get")
+@patch("acme2certifier.acme_srv.helpers.network._Http01Session")
 def test_639_url_get_dns_pinned_enforces_max_redirects(
-    mock_get: MagicMock,
     mock_session_cls: MagicMock,
     mock_resolve: MagicMock,
     logger: logging.Logger,
@@ -2260,9 +2271,9 @@ def test_639_url_get_dns_pinned_enforces_max_redirects(
             headers={"Location": location},
         )
 
-    mock_get.return_value = _redirect_resp("https://a.example.com/1")
     session = Mock()
     session.get.side_effect = [
+        _redirect_resp("https://a.example.com/1"),
         _redirect_resp("https://b.example.com/2"),
         _redirect_resp("https://c.example.com/3"),
     ]
@@ -2279,8 +2290,7 @@ def test_639_url_get_dns_pinned_enforces_max_redirects(
     assert result is None
     assert 500 == status
     assert "redirect limit exceeded" in err
-    assert 1 == mock_get.call_count
-    assert 2 == session.get.call_count
+    assert 3 == session.get.call_count
 
 
 def test_645_http01_sni_hostname_from_host_header() -> None:
@@ -2344,7 +2354,7 @@ def test_648_http01_redirect_dns_failure(
     assert "NXDOMAIN" in err
 
 
-@patch("acme2certifier.acme_srv.helpers.network.requests.get")
+@patch("acme2certifier.acme_srv.helpers.network.requests.Session.get")
 def test_649_url_get_http01_restrict_redirects_proxy_and_query(
     mock_get: MagicMock, logger: logging.Logger
 ) -> None:
@@ -2384,7 +2394,7 @@ def test_649_url_get_http01_restrict_redirects_proxy_and_query(
     assert mock_get.call_args.args[0] == "http://8.8.8.8/tok?x=1"
 
 
-@patch("acme2certifier.acme_srv.helpers.network.requests.get")
+@patch("acme2certifier.acme_srv.helpers.network.requests.Session.get")
 def test_650_url_get_dns_pinned_missing_location_and_hostname(
     mock_get: MagicMock, logger: logging.Logger
 ) -> None:
@@ -2463,9 +2473,10 @@ def test_651_http01_fetch_via_hostname_custom_dns_and_failure(
     assert status == 200
     assert err is None
     assert _dns_connect_tls.use_custom_dns is False
+    assert mock_single.call_args.kwargs["deadline"] == deadline
 
 
-@patch("acme2certifier.acme_srv.helpers.network.requests.get")
+@patch("acme2certifier.acme_srv.helpers.network.requests.Session.get")
 def test_652_http01_rejects_oversized_body(
     mock_get: MagicMock, logger: logging.Logger
 ) -> None:
@@ -2489,7 +2500,7 @@ def test_652_http01_rejects_oversized_body(
     assert f"exceeds {HTTP01_MAX_RESPONSE_BYTES} bytes" in err
 
 
-@patch("acme2certifier.acme_srv.helpers.network.requests.get")
+@patch("acme2certifier.acme_srv.helpers.network.requests.Session.get")
 def test_653_http01_rejects_content_length_over_cap(
     mock_get: MagicMock, logger: logging.Logger
 ) -> None:
@@ -2517,7 +2528,7 @@ def test_653_http01_rejects_content_length_over_cap(
     resp.iter_content.assert_not_called()
 
 
-@patch("acme2certifier.acme_srv.helpers.network.requests.get")
+@patch("acme2certifier.acme_srv.helpers.network.requests.Session.get")
 def test_654_http01_rejects_compressed_encoding(
     mock_get: MagicMock, logger: logging.Logger
 ) -> None:
@@ -2541,7 +2552,7 @@ def test_654_http01_rejects_compressed_encoding(
 
 
 @patch("acme2certifier.acme_srv.helpers.network.time.monotonic")
-@patch("acme2certifier.acme_srv.helpers.network.requests.get")
+@patch("acme2certifier.acme_srv.helpers.network.requests.Session.get")
 def test_655_http01_shared_wall_clock_timeout(
     mock_get: MagicMock, mock_mono: MagicMock, logger: logging.Logger
 ) -> None:
@@ -2822,3 +2833,925 @@ def test_708_http01_body_header_reject_valid_content_length_under_cap(
     assert (
         _http01_body_header_reject(logger, _Resp(), HTTP01_MAX_RESPONSE_BYTES) is None
     )
+
+
+def test_267_http01_deadline_reader_uses_remaining_budget() -> None:
+    """Each socket read is capped by the time left and refused past the deadline"""
+    import socket
+    import time
+
+    from acme2certifier.acme_srv.helpers.network import _Http01DeadlineReader
+
+    sock = Mock()
+    sock.gettimeout.return_value = 300
+    raw = Mock()
+    raw.readinto.return_value = 1
+    raw.fileno.return_value = 7
+    reader = _Http01DeadlineReader(sock, raw, time.monotonic() + 60)
+    assert reader.readable()
+    assert 7 == reader.fileno()
+    assert 1 == reader.readinto(bytearray(1))
+    assert 0 < sock.settimeout.call_args.args[0] <= 60
+
+    # a socket timeout already below the remaining budget is left alone
+    sock.reset_mock()
+    sock.gettimeout.return_value = 0.5
+    assert 1 == reader.readinto(bytearray(1))
+    sock.settimeout.assert_not_called()
+
+    expired = _Http01DeadlineReader(sock, raw, time.monotonic() - 1)
+    with pytest.raises(socket.timeout):
+        expired.readinto(bytearray(1))
+    assert 2 == raw.readinto.call_count
+    expired.close()
+    raw.close.assert_called_once()
+
+
+def test_268_http01_deadline_adapter_derives_connection_class() -> None:
+    """Pool connection class is replaced exactly once and only if a deadline is set"""
+    from urllib3.connection import HTTPConnection
+
+    from acme2certifier.acme_srv.helpers.network import (
+        _HostHeaderSSLAdapter,
+        _Http01DeadlineAdapter,
+    )
+
+    pool = Mock(ConnectionCls=HTTPConnection)
+    assert _Http01DeadlineAdapter()._http01_deadline_apply(pool) is pool
+    assert pool.ConnectionCls is HTTPConnection
+
+    adapter = _HostHeaderSSLAdapter(123.0)
+    assert adapter._http01_deadline_apply(pool) is pool
+    derived = pool.ConnectionCls
+    assert issubclass(derived, HTTPConnection) and derived is not HTTPConnection
+    assert 123.0 == derived.http01_deadline
+    assert derived.response_class is not HTTPConnection.response_class
+    adapter._http01_deadline_apply(pool)
+    assert pool.ConnectionCls is derived
+
+    # the pool hook of current requests and the one of older releases both apply it
+    for hook in ("get_connection_with_tls_context", "get_connection"):
+        pool = Mock(ConnectionCls=HTTPConnection)
+        with patch(f"requests.adapters.HTTPAdapter.{hook}", return_value=pool):
+            assert getattr(adapter, hook)("http://example.com/tok") is pool
+        assert 123.0 == pool.ConnectionCls.http01_deadline
+
+
+def _http01_dripping_server(head: bytes) -> Any:
+    """Loopback peer that sends *head* and then a byte each 0.1 s, 3 s in all."""
+    import socket
+    import threading
+    import time
+
+    listener = socket.create_server(("127.0.0.1", 0))
+
+    def _serve() -> None:
+        try:
+            conn, _addr = listener.accept()
+            with conn:
+                conn.recv(4096)
+                conn.sendall(head)
+                for _ in range(30):
+                    time.sleep(0.1)
+                    conn.sendall(b"a")
+        except OSError:
+            pass
+
+    threading.Thread(target=_serve, daemon=True).start()
+    return listener
+
+
+@pytest.mark.parametrize(
+    "head, in_header",
+    [
+        (b"HTTP/1.1 200 OK\r\nX-Drip: a", True),
+        (b"HTTP/1.1 200 OK\r\nContent-Length: 5000\r\n\r\n", False),
+    ],
+    ids=["header", "body"],
+)
+def test_269_http01_single_get_deadline_bounds_dripping_peer(
+    head: bytes, in_header: bool, logger: logging.Logger
+) -> None:
+    """A peer trickling header or body bytes is cut off when the deadline passes"""
+    import time
+
+    from acme2certifier.acme_srv.helpers.network import (
+        _http01_read_body_capped,
+        _http01_single_get,
+    )
+
+    listener = _http01_dripping_server(head)
+    started = time.monotonic()
+    try:
+        with patch.dict("os.environ", {"no_proxy": "127.0.0.1"}):
+            req, status, err = _http01_single_get(
+                logger,
+                f"http://127.0.0.1:{listener.getsockname()[1]}/tok",
+                {"Connection": "close", "Host": "example.com"},
+                verify=False,
+                timeout=0.5,
+                proxies={},
+            )
+            if in_header:
+                assert req is None
+                assert 500 == status
+                assert "Read timeout" in err
+            else:
+                assert 200 == status
+                body, err = _http01_read_body_capped(logger, req)
+                assert body is None
+                assert "read failed" in err
+    finally:
+        listener.close()
+    assert time.monotonic() - started < 2
+
+
+@patch("acme2certifier.acme_srv.helpers.network._http01_single_get")
+def test_270_http01_fetch_via_pins_passes_shared_deadline(
+    mock_single: MagicMock, logger: logging.Logger
+) -> None:
+    """Fetch via pinned IPs forwards the shared deadline to the single GET"""
+    import time
+    from urllib.parse import urlparse
+
+    from acme2certifier.acme_srv.helpers.network import _http01_fetch_via_pins
+
+    ok = Mock()
+    ok.reason = "OK"
+    mock_single.return_value = (ok, 200, None)
+    deadline = time.monotonic() + 5
+    req, status, err = _http01_fetch_via_pins(
+        logger,
+        urlparse("http://example.com/tok"),
+        ["8.8.8.8"],
+        {"Host": "example.com"},
+        verify=False,
+        timeout=5,
+        deadline=deadline,
+    )
+    assert req is ok
+    assert 200 == status
+    assert err is None
+    assert mock_single.call_args.kwargs["deadline"] == deadline
+    assert 0 < mock_single.call_args.kwargs["timeout"] <= 5
+
+
+def test_271_http01_single_get_leaves_redirect_body_unread(
+    logger: logging.Logger,
+) -> None:
+    """A redirect response comes back with its body still unread by requests"""
+    import io
+
+    from requests.adapters import HTTPAdapter
+    from urllib3 import HTTPResponse
+
+    from acme2certifier.acme_srv.helpers.network import _http01_single_get
+
+    body = io.BytesIO(b"x" * 4096)
+    raw = HTTPResponse(
+        body=body,
+        status=302,
+        headers={
+            "Location": "http://example.com/next",
+            "Content-Encoding": "gzip",
+            "Content-Length": "4096",
+        },
+        preload_content=False,
+    )
+
+    def _send(adapter: Any, request: Any, **_kwargs: Any) -> Any:
+        return adapter.build_response(request, raw)
+
+    with patch.object(HTTPAdapter, "send", autospec=True, side_effect=_send):
+        req, status, err = _http01_single_get(
+            logger,
+            "http://192.0.2.1/tok",
+            {"Host": "example.com"},
+            verify=False,
+            timeout=5,
+            proxies={},
+        )
+
+    assert err is None
+    assert 302 == status
+    assert req.is_redirect
+    assert "http://example.com/next" == req.headers["Location"]
+    assert 0 == body.tell()
+    assert req.next is None
+    req.close()
+
+
+def test_272_http01_capped_reader_limits_wire_bytes() -> None:
+    """No more than HTTP01_MAX_WIRE_BYTES are taken from the peer of one reply"""
+    import http.client
+    import io
+
+    from acme2certifier.acme_srv.helpers.network import (
+        HTTP01_MAX_RESPONSE_BYTES,
+        HTTP01_MAX_WIRE_BYTES,
+        _Http01CappedReader,
+    )
+
+    # the largest permitted body must fit together with ordinary headers
+    assert HTTP01_MAX_WIRE_BYTES >= HTTP01_MAX_RESPONSE_BYTES + 32 * 1024
+
+    data = b"x" * (HTTP01_MAX_WIRE_BYTES + 1)
+    # exactly the limit passes through unchanged
+    raw = io.BytesIO(data[:-1])
+    reader = io.BufferedReader(_Http01CappedReader(raw, HTTP01_MAX_WIRE_BYTES))
+    assert data[:-1] == reader.read()
+    assert b"" == reader.read()
+    reader.close()
+    assert raw.closed
+
+    # a single byte beyond the limit fails, whichever read call is used
+    for read in (
+        lambda fp: fp.read(),
+        lambda fp: fp.read(len(data)),
+        lambda fp: fp.readline(),
+        lambda fp: [fp.read1(4096) for _ in range(len(data) // 4096 + 1)],
+    ):
+        reader = io.BufferedReader(
+            _Http01CappedReader(io.BytesIO(data), HTTP01_MAX_WIRE_BYTES)
+        )
+        with pytest.raises(http.client.HTTPException) as err:
+            read(reader)
+        assert f"exceeds {HTTP01_MAX_WIRE_BYTES} bytes" in str(err.value)
+
+    with open(__file__, "rb") as this_file:
+        assert this_file.fileno() == _Http01CappedReader(this_file, 1).fileno()
+
+
+def test_273_http01_deadline_response_caps_wire_bytes() -> None:
+    """Deadline adapters install a response class that enforces the wire cap"""
+    import socket
+    import threading
+    import time
+    import warnings
+
+    from urllib3.connection import HTTPConnection
+
+    from acme2certifier.acme_srv.helpers.network import (
+        HTTP01_MAX_WIRE_BYTES,
+        _HostHeaderSSLAdapter,
+        _Http01DeadlineAdapter,
+        _Http01Session,
+    )
+
+    deadline = time.monotonic() + 5
+    adapters = (
+        _Http01DeadlineAdapter(deadline),
+        _HostHeaderSSLAdapter(deadline),
+    )
+    request = requests.Request("GET", "http://192.0.2.1/tok").prepare()
+    for adapter in adapters:
+        pool = adapter.get_connection_with_tls_context(request, False)
+        response_cls = pool.ConnectionCls.response_class
+        assert issubclass(pool.ConnectionCls, HTTPConnection)
+        assert response_cls is not HTTPConnection.response_class
+        cached = adapter.get_connection_with_tls_context(request, False)
+        assert cached.ConnectionCls is pool.ConnectionCls
+
+        def _serve(payload: bytes) -> Any:
+            left, right = socket.socketpair()
+
+            def _send() -> None:
+                try:
+                    right.sendall(payload)
+                finally:
+                    right.close()
+
+            thread = threading.Thread(target=_send, daemon=True)
+            thread.start()
+            return left, thread
+
+        left, thread = _serve(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+        try:
+            resp = response_cls(left, method="GET")
+            resp.begin()
+            assert b"ok" == resp.read()
+            resp.close()
+        finally:
+            left.close()
+            thread.join(5)
+
+        left, thread = _serve(
+            b"HTTP/1.1 200 OK\r\nX: "
+            + b"a" * (HTTP01_MAX_WIRE_BYTES + 1)
+            + b"\r\n\r\n"
+        )
+        try:
+            resp = response_cls(left, method="GET")
+            with pytest.raises(Exception) as err:
+                resp.begin()
+            assert f"exceeds {HTTP01_MAX_WIRE_BYTES} bytes" in str(err.value)
+            resp.close()
+        finally:
+            left.close()
+            thread.join(5)
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            old_pool = adapter.get_connection("http://192.0.2.1/tok", {})
+        assert old_pool.ConnectionCls.response_class is not HTTPConnection.response_class
+        assert hasattr(old_pool.ConnectionCls, "http01_deadline")
+
+    with _Http01Session() as session:
+        assert session.get_redirect_target(Mock(is_redirect=True)) is None
+
+    with requests.Session() as session:
+        pool = session.get_adapter(request.url).get_connection_with_tls_context(
+            request, False
+        )
+        assert pool.ConnectionCls.response_class is HTTPConnection.response_class
+
+
+
+def _http01_serve_once(reply: bytes) -> Any:
+    """Answer one HTTP request on a loopback port with *reply*."""
+    import socket
+    import threading
+
+    listener = socket.create_server(("127.0.0.1", 0))
+
+    def _answer() -> None:
+        conn, _addr = listener.accept()
+        with listener, conn:
+            conn.recv(65536)
+            try:
+                conn.sendall(reply)
+            except OSError:
+                # the client hung up before it had read everything
+                pass
+
+    thread = threading.Thread(target=_answer, daemon=True)
+    thread.start()
+    return listener.getsockname()[1], thread
+
+
+def test_274_http01_single_get_caps_header_section(logger: logging.Logger) -> None:
+    """A reply with an oversized header section is not parsed at all"""
+    from http.cookiejar import CookieJar
+
+    from acme2certifier.acme_srv.helpers.network import (
+        HTTP01_MAX_WIRE_BYTES,
+        _http01_read_body_capped,
+        _http01_single_get,
+    )
+
+    def _get(reply: bytes) -> Any:
+        port, thread = _http01_serve_once(reply)
+        result = _http01_single_get(
+            logger,
+            f"http://127.0.0.1:{port}/tok",
+            {"Host": "example.com", "Connection": "close"},
+            verify=False,
+            timeout=5,
+            proxies={},
+        )
+        thread.join(5)
+        return result
+
+    # well-formed replies of ordinary size still validate
+    for reply in (
+        b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\ntoken.thumb",
+        b"HTTP/1.1 200 OK\r\n\r\ntoken.thumb",
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+        b"5\r\ntoken\r\n6\r\n.thumb\r\n0\r\n\r\n",
+        b"HTTP/1.1 200 OK\r\nX: " + b"a" * 32768 + b"\r\n\r\ntoken.thumb",
+    ):
+        req, status, err = _get(reply)
+        assert err is None
+        assert 200 == status
+        assert ("token.thumb", None) == _http01_read_body_capped(logger, req)
+
+    # 6.4 MB of headers in 98 lines, which http.client lets through; the bare
+    # CRs make the header parser turn each line into 3400 cookies
+    cookies = b"\r".join(b"Set-Cookie:%06d=" % number for number in range(3400))
+    header_lines = (cookies + b"\r\n") * 98
+    assert len(header_lines) > 90 * HTTP01_MAX_WIRE_BYTES
+    with patch.object(CookieJar, "extract_cookies") as mock_extract:
+        req, status, err = _get(
+            b"HTTP/1.1 200 OK\r\n" + header_lines + b"\r\ntoken.thumb"
+        )
+    assert req is None
+    assert 500 == status
+    assert err is not None
+    mock_extract.assert_not_called()
+
+    # chunk framing and trailers are counted like the body itself
+    req, status, err = _get(
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+        b"5\r\ntoken\r\n0\r\n" + b"Trailer: x\r\n" * 8192 + b"\r\n"
+    )
+    if req is None:
+        assert 500 == status
+        assert err is not None
+        assert f"exceeds {HTTP01_MAX_WIRE_BYTES} bytes" in err or "Connection" in err
+    else:
+        assert err is None
+        body, err = _http01_read_body_capped(logger, req)
+        assert body is None
+        assert "HTTP-01 response read failed" in err
+        assert f"exceeds {HTTP01_MAX_WIRE_BYTES} bytes" in err
+
+    # chunk size -1 must not read the rest of the connection in one piece
+    req, status, err = _get(
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+        b"-1\r\n" + b"A" * (HTTP01_MAX_WIRE_BYTES + 1024)
+    )
+    if req is None:
+        assert 500 == status
+        assert err is not None
+        assert f"exceeds {HTTP01_MAX_WIRE_BYTES} bytes" in err or "Connection" in err
+    else:
+        body, err = _http01_read_body_capped(logger, req)
+        assert body is None
+        assert err is not None
+        assert f"exceeds {HTTP01_MAX_WIRE_BYTES} bytes" in err
+
+
+def test_275_header_info_get_bound_to_enrollment_certificate(
+    logger: logging.Logger,
+) -> None:
+    """header_info_get() uses the certificate in enrollment, not its CSR"""
+    from acme2certifier.acme_srv.helpers.config import (
+        enrollment_certificate_reset,
+        enrollment_certificate_set,
+    )
+
+    models_mock = MagicMock()
+    dbstore = models_mock.DBstore.return_value
+    dbstore.certificates_search.return_value = [{"header_info": "foreign"}]
+    dbstore.certificate_lookup.return_value = {"header_info": "own"}
+    with patch.dict("sys.modules", {"acme2certifier.acme_srv.db_handler": models_mock}):
+        token = enrollment_certificate_set("certname", logger)
+        try:
+            assert [{"header_info": "own"}] == header_info_get(logger, "csr")
+            dbstore.certificate_lookup.assert_called_with(
+                "name", "certname", ("id", "name", "header_info")
+            )
+            dbstore.certificates_search.assert_not_called()
+            # any other search field goes to the database unchanged
+            assert [{"header_info": "foreign"}] == header_info_get(
+                logger, "cert_raw", field_name="cert_raw"
+            )
+        finally:
+            enrollment_certificate_reset(token, logger)
+        assert [{"header_info": "foreign"}] == header_info_get(logger, "csr")
+
+
+def _serve(handler_cls):
+    """Start a loopback HTTP server and return it with its base URL."""
+    import threading
+    from http.server import HTTPServer
+
+    server = HTTPServer(("127.0.0.1", 0), handler_cls)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, f"http://127.0.0.1:{server.server_port}"
+
+
+def test_276_request_operation_refuses_cross_origin_redirect(
+    logger: logging.Logger,
+) -> None:
+    """A CA 302 to another origin must not be followed."""
+    from http.server import BaseHTTPRequestHandler
+
+    internal_hits = []
+
+    class Internal(BaseHTTPRequestHandler):
+        def do_GET(self):
+            internal_hits.append(self.path)
+            body = b'{"db_password": "secret"}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args):
+            return
+
+    internal, internal_url = _serve(Internal)
+
+    class CA(BaseHTTPRequestHandler):
+        def do_PUT(self):
+            self.send_response(302)
+            self.send_header("Location", f"{internal_url}/config.json")
+            self.end_headers()
+
+        def log_message(self, *_args):
+            return
+
+    ca, ca_url = _serve(CA)
+    try:
+        code, content = request_operation(
+            logger, url=f"{ca_url}/revoke", method="put", payload={}, verify=False
+        )
+        assert internal_hits == []
+        assert code == 500
+        assert "Redirect to another origin refused" in str(content)
+    finally:
+        ca.shutdown()
+        internal.shutdown()
+
+
+def test_277_request_operation_follows_same_origin_redirect(
+    logger: logging.Logger,
+) -> None:
+    """A same-origin CA redirect is still followed."""
+    from http.server import BaseHTTPRequestHandler
+
+    class CA(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/start":
+                self.send_response(302)
+                self.send_header("Location", "/final")
+                self.end_headers()
+                return
+            body = b'{"ok": true}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args):
+            return
+
+    ca, ca_url = _serve(CA)
+    try:
+        assert (200, {"ok": True}) == request_operation(
+            logger, url=f"{ca_url}/start", method="get", verify=False
+        )
+    finally:
+        ca.shutdown()
+
+
+def test_278_request_operation_unfollowed_redirect_is_error(
+    logger: logging.Logger,
+    capture_logs: Callable[..., AbstractContextManager[Any]],
+) -> None:
+    """A 3xx that is not followed is reported as an error, not parsed as JSON."""
+    from http.server import BaseHTTPRequestHandler
+
+    class CA(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(302)
+            self.end_headers()
+
+        def log_message(self, *_args):
+            return
+
+    ca, ca_url = _serve(CA)
+    try:
+        with capture_logs("test_a2c", level="INFO") as lcm:
+            assert (302, "Redirect refused") == request_operation(
+                logger, url=f"{ca_url}/gone", method="get", verify=False
+            )
+        assert (
+            "ERROR:test_a2c:Request_operation refused to follow a redirect (302) to None"
+            in lcm.output
+        )
+    finally:
+        ca.shutdown()
+
+
+def test_280_url_get_with_default_dns_fallback_is_thread_local(
+    logger: logging.Logger,
+) -> None:
+    """Two overlapping IPv4 fallbacks do not leave urllib3 stuck on IPv4"""
+    import socket
+    import threading
+    from urllib3.util import connection
+    from acme2certifier.acme_srv.helpers import network
+
+    network._ensure_ipv4_fallback_wrapper()
+    family_default = connection._orig_allowed_gai_family()
+    first_in_fallback = threading.Event()
+    second_in_fallback = threading.Event()
+    first_done = threading.Event()
+    other_checked = threading.Event()
+    attempts = {}
+    seen = {}
+
+    def _get(_url, **_kwargs):
+        name = threading.current_thread().name
+        attempts[name] = attempts.get(name, 0) + 1
+        if attempts[name] == 1:
+            raise requests.exceptions.ConnectTimeout("first attempt")
+        seen[name] = connection.allowed_gai_family()
+        if name == "first":
+            first_in_fallback.set()
+            second_in_fallback.wait(5)
+        else:
+            second_in_fallback.set()
+            first_done.wait(5)
+            other_checked.wait(5)
+        raise requests.exceptions.ReadTimeout("fallback")
+
+    def _first():
+        network.url_get_with_default_dns(logger, "http://example.com", {}, True, 1)
+        first_done.set()
+
+    def _second():
+        first_in_fallback.wait(5)
+        network.url_get_with_default_dns(logger, "http://example.com", {}, True, 1)
+
+    with patch("requests.get", side_effect=_get):
+        threads = [
+            threading.Thread(target=_first, name="first"),
+            threading.Thread(target=_second, name="second"),
+        ]
+        for thread in threads:
+            thread.start()
+        second_in_fallback.wait(5)
+        family_other_thread = connection.allowed_gai_family()
+        other_checked.set()
+        for thread in threads:
+            thread.join(10)
+
+    assert seen == {"first": socket.AF_INET, "second": socket.AF_INET}
+    assert family_other_thread == family_default
+    assert connection.allowed_gai_family is network._thread_local_allowed_gai_family
+    assert connection.allowed_gai_family() == family_default
+
+
+def test_281_url_get_with_default_dns_fallback_flag_cleared(
+    logger: logging.Logger,
+) -> None:
+    """IPv4 is forced for the fallback request only, whichever way it ends"""
+    import socket
+    from urllib3.util import connection
+    from acme2certifier.acme_srv.helpers import network
+
+    response = Mock(text="ok", status_code=200)
+    for outcome in (
+        response,
+        requests.exceptions.ReadTimeout("read timeout"),
+        requests.exceptions.ConnectionError("connection error"),
+        RuntimeError("other error"),
+    ):
+        seen = []
+
+        def _get(_url, outcome=outcome, seen=seen, **_kwargs):
+            seen.append(connection.allowed_gai_family())
+            if len(seen) == 1:
+                raise requests.exceptions.ConnectTimeout("first attempt")
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+        with patch("requests.get", side_effect=_get):
+            network.url_get_with_default_dns(logger, "http://example.com", {}, True, 1)
+        assert seen[1] == socket.AF_INET
+        assert not getattr(network._gai_family_tls, "force_ipv4", False)
+        assert connection.allowed_gai_family() == connection._orig_allowed_gai_family()
+
+
+def test_282_ensure_ipv4_fallback_wrapper_races_and_idempotent() -> None:
+    """Inner check under the lock returns early; installing twice is harmless"""
+    from urllib3.util import connection
+    from acme2certifier.acme_srv.helpers import network
+
+    network._ensure_ipv4_fallback_wrapper()
+    orig_allowed_gai_family = connection._orig_allowed_gai_family
+
+    network._gai_family_wrapper_installed = False
+    network._ensure_ipv4_fallback_wrapper()
+    assert network._gai_family_wrapper_installed
+    assert connection._orig_allowed_gai_family is orig_allowed_gai_family
+    assert connection.allowed_gai_family is network._thread_local_allowed_gai_family
+
+    network._gai_family_wrapper_installed = False
+
+    class _RaceLock:
+        def __enter__(self):
+            network._gai_family_wrapper_installed = True
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    with patch.object(network, "_gai_family_install_lock", _RaceLock()):
+        network._ensure_ipv4_fallback_wrapper()
+    assert network._gai_family_wrapper_installed
+
+
+def _txt_rdata(*strings: bytes):
+    """Return a dnspython TXT rdata holding the given character-strings."""
+    import dns.rdataclass
+    import dns.rdatatype
+    from dns.rdtypes.ANY.TXT import TXT
+
+    return TXT(dns.rdataclass.IN, dns.rdatatype.TXT, strings)
+
+
+@patch("dns.resolver.resolve")
+def test_283_txt_get_joins_character_strings(
+    mock_resolve: MagicMock, logger: logging.Logger
+) -> None:
+    """txt_get() concatenates every character-string of each TXT record."""
+    mock_resolve.return_value = [_txt_rdata(b"foo", b"bar"), _txt_rdata(b"baz")]
+    assert [b"foobar", b"baz"] == txt_get(logger, "_acme-challenge.example.com")
+
+
+@patch("acme2certifier.acme_srv.helpers.network.proxystring_convert")
+@patch("ssl.SSLContext.wrap_socket")
+@patch("socks.socksocket")
+def test_284_servercert_get_unusable_proxy_no_direct_connect(
+    mock_sock_cls: MagicMock,
+    mock_wrap: MagicMock,
+    mock_convert: MagicMock,
+    logger: logging.Logger,
+    capture_logs: Callable[..., AbstractContextManager[Any]],
+) -> None:
+    """an unusable proxy string fails the lookup instead of connecting directly"""
+    sock = Mock()
+    mock_sock_cls.return_value = sock
+    mock_convert.return_value = (None, None, None)
+    with capture_logs("test_a2c", level="INFO") as lcm:
+        pem, alpn = servercert_get(
+            logger, "hostname", 443, "socks5://user:pw@proxy.dmn:1080"
+        )
+    assert pem is None
+    assert alpn is None
+    assert mock_convert.called
+    sock.setproxy.assert_not_called()
+    sock.connect.assert_not_called()
+    assert not mock_wrap.called
+    sock.close.assert_called_once()
+    assert (
+        "ERROR:test_a2c:Could not get peer certificate. Error: proxy configuration for hostname cannot be used"
+        in lcm.output
+    )
+
+
+def test_285_filter_http01_target_ips_strict_ipv4_mapped(
+    logger: logging.Logger,
+) -> None:
+    """Strict filter rates an IPv4-mapped IPv6 address by its embedded IPv4 address"""
+    import ipaddress
+    from acme2certifier.acme_srv.helpers.network import filter_http01_target_ips
+
+    blocked = [
+        "::ffff:100.100.100.200",  # 100.64.0.0/10, neither private nor global
+        "::ffff:10.0.0.1",
+        "::ffff:127.0.0.1",
+        "::ffff:169.254.169.254",
+    ]
+    for ip_str in blocked:
+        allowed, err = filter_http01_target_ips(logger, [ip_str], block_private=True)
+        assert [] == allowed, ip_str
+        assert "No allowed address for HTTP-01 validation" == err
+
+    # a mapped public address survives, still in its IPv6 form (text is per Python)
+    allowed, err = filter_http01_target_ips(
+        logger, blocked + ["::ffff:8.8.8.8"], block_private=True
+    )
+    assert err is None
+    assert [str(ipaddress.ip_address("::ffff:8.8.8.8"))] == allowed
+
+    # without the option every parseable address is kept
+    allowed, err = filter_http01_target_ips(logger, blocked, block_private=False)
+    assert err is None
+    assert len(blocked) == len(allowed)
+
+    # CPython 3.11.2-3.11.9: IPv6Address.is_global is `not is_private`, so
+    # ::ffff:100.64.0.0/10 looks global. The filter must still refuse it.
+    with patch.object(
+        ipaddress.IPv6Address,
+        "is_global",
+        property(lambda self: not self.is_private),
+    ):
+        allowed, err = filter_http01_target_ips(
+            logger, ["::ffff:100.100.100.200"], block_private=True
+        )
+    assert [] == allowed
+    assert "No allowed address for HTTP-01 validation" == err
+
+
+def test_286_request_deadline_shuts_down_watched_socket() -> None:
+    """The deadline ends a read that no socket timeout would end"""
+    import socket
+
+    from acme2certifier.acme_srv.helpers import network
+
+    peer, sock = socket.socketpair()
+    late_peer, late_sock = socket.socketpair()
+    try:
+        sock.settimeout(5)
+        late_sock.settimeout(5)
+        with network.RequestDeadline(0.05) as guard:
+            assert network._request_deadline_watch(sock) is sock
+            # nothing is ever sent: the read can only end through the deadline
+            assert b"" == sock.recv(1)
+            assert guard.expired
+            # a socket registered once the deadline is over is shut down right
+            # away, and a peer that has closed already raises nothing
+            late_peer.close()
+            guard.watch(late_sock)
+            assert b"" == late_sock.recv(1)
+    finally:
+        for ele in (peer, sock, late_peer, late_sock):
+            ele.close()
+
+
+def test_287_request_deadline_released_after_request() -> None:
+    """Leaving the request stops the timer and releases the watched sockets"""
+    import socket
+
+    from acme2certifier.acme_srv.helpers import network
+
+    peer, sock = socket.socketpair()
+    try:
+        with network.RequestDeadline(60) as outer:
+            with network.RequestDeadline(60) as guard:
+                assert network._request_deadline_tls.active is guard
+                network._request_deadline_watch(sock)
+                watched = list(guard._socks)
+            assert network._request_deadline_tls.active is outer
+        assert network._request_deadline_tls.active is None
+        assert guard._timer.finished.is_set()
+        assert [-1] == [dup.fileno() for dup in watched]
+        assert not guard.expired
+        # without a request in progress a socket passes through untouched
+        with patch.object(network.RequestDeadline, "watch") as mock_watch:
+            assert network._request_deadline_watch(peer) is peer
+        mock_watch.assert_not_called()
+        sock.send(b"a")
+        assert b"a" == peer.recv(1)
+    finally:
+        peer.close()
+        sock.close()
+
+
+@patch("acme2certifier.acme_srv.helpers.network.load_config")
+@pytest.mark.parametrize(
+    "forwarded_proto",
+    [
+        "http://other-ca.example.net/?u=",
+        "https://other-ca.example.net/acme/acct/foo#",
+        "https, http",
+        "ftp",
+        "",
+    ],
+)
+def test_288_helper_get_url_xforwarded_no_scheme(
+    mock_load_cfg: MagicMock, forwarded_proto: str
+) -> None:
+    """get_url drops a X-Forwarded-Proto value other than http or https"""
+    cfg = configparser.ConfigParser()
+    cfg["DEFAULT"] = {"server_name": "acme.example.com"}
+    mock_load_cfg.return_value = cfg
+    data_dic = {
+        "HTTP_X_FORWARDED_PROTO": forwarded_proto,
+        "wsgi.url_scheme": "http",
+        "SERVER_PORT": "80",
+        "PATH_INFO": "/acme/acct/foo",
+    }
+    assert "http://acme.example.com" == get_url(data_dic, False)
+    assert "http://acme.example.com/acme/acct/foo" == get_url(data_dic, True)
+
+
+@patch(
+    "acme2certifier.acme_srv.helpers.network.load_config",
+    return_value=configparser.ConfigParser(),
+)
+def test_289_helper_get_url_xforwarded_no_scheme_port(
+    _mock_load_config: MagicMock,
+) -> None:
+    """get_url derives the scheme from the port if X-Forwarded-Proto is dropped"""
+    data_dic = {
+        "HTTP_X_FORWARDED_PROTO": "http://other-ca.example.net/?u=",
+        "HTTP_HOST": "http_host",
+        "SERVER_PORT": "443",
+        "PATH_INFO": "path_info",
+    }
+    assert "https://http_hostpath_info" == get_url(data_dic, True)
+
+
+@patch(
+    "acme2certifier.acme_srv.helpers.network.load_config",
+    return_value=configparser.ConfigParser(),
+)
+def test_290_helper_get_url_xforwarded_normalized(
+    _mock_load_config: MagicMock,
+) -> None:
+    """get_url takes X-Forwarded-Proto in any case and with surrounding blanks"""
+    data_dic = {
+        "HTTP_X_FORWARDED_PROTO": " HTTPS ",
+        "HTTP_HOST": "http_host",
+        "SERVER_PORT": "80",
+        "wsgi.url_scheme": "http",
+    }
+    assert "https://http_host" == get_url(data_dic, False)
+
+
+def test_291_invalid_urls_never_match() -> None:
+    """Two parsing failures must not compare equal."""
+    invalid = "https://["
+    assert normalize_request_url(invalid) == ""
+    assert not protected_url_matches_request(invalid, invalid)
+    assert not protected_url_matches_request("https://example.test", invalid)

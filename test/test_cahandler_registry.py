@@ -166,6 +166,7 @@ class TestCAHandlerRegistry(unittest.TestCase):
         self.assertEqual(registry.default_name, "openssl")
         self.assertIn("openssl", registry.handlers)
         self.assertEqual(registry.profile_cahandler, {"long": "ejbca"})
+        self.assertEqual(registry.former_name, "openssl")
 
     def test_003_load_config_honors_bound_section_via_context(self):
         """load_config merges a thread-local bound named CAhandler section"""
@@ -925,6 +926,68 @@ class TestCAHandlerRegistry(unittest.TestCase):
             bound.cert_chain_append_error.startswith("Configuration error:")
         )
         self.assertEqual([], bound.cert_chain_append)
+
+    @patch(
+        "acme2certifier.acme_srv.helpers.cahandler_registry.ca_handler_load_from_section"
+    )
+    def test_047_former_handler_overrides_default(self, mock_load):
+        """former_handler names the CA that issued pre-migration certificates"""
+        module = SimpleNamespace(CAhandler=_DummyHandler)
+        mock_load.return_value = module
+        config = self._cfg(
+            {
+                "CAhandler": {
+                    "multi_handler": "True",
+                    "default_handler": "new",
+                    "former_handler": "old",
+                },
+                "CAhandler:old": {
+                    "handler_module": "acme2certifier.cahandlers.openssl_ca_handler",
+                },
+                "CAhandler:new": {
+                    "handler_module": "acme2certifier.cahandlers.openssl_ca_handler",
+                },
+            }
+        )
+        registry = self.CAHandlerRegistry(self.logger).load(config)
+        self.assertEqual(registry.default_name, "new")
+        self.assertEqual(registry.former_name, "old")
+
+    def test_048_bound_instance_enter_error_resets_section(self):
+        """section is unbound again when the handler's __enter__() raises"""
+        from acme2certifier.acme_srv.helpers.config import (
+            cahandler_config_section_get,
+        )
+
+        class _FailingHandler(_DummyHandler):
+            def __enter__(self):
+                raise RuntimeError("ca backend unavailable")
+
+        bound = self.BoundCAHandler(_FailingHandler, "CAhandler:ejbca", "ejbca")
+        self.assertIsNone(cahandler_config_section_get())
+        with self.assertRaises(RuntimeError):
+            with bound(False, self.logger):
+                self.fail("context must not be entered")  # pragma: no cover
+        self.assertIsNone(cahandler_config_section_get())
+
+    def test_049_bound_instance_enter_error_restores_outer_section(self):
+        """outer section is bound again when a nested handler's __enter__() raises"""
+        from acme2certifier.acme_srv.helpers.config import (
+            cahandler_config_section_get,
+        )
+
+        class _FailingHandler(_DummyHandler):
+            def __enter__(self):
+                raise RuntimeError("ca backend unavailable")
+
+        outer = self.BoundCAHandler(_DummyHandler, "CAhandler:openssl", "openssl")
+        inner = self.BoundCAHandler(_FailingHandler, "CAhandler:ejbca", "ejbca")
+        with outer(False, self.logger):
+            with self.assertRaises(RuntimeError):
+                with inner(False, self.logger):
+                    self.fail("context must not be entered")  # pragma: no cover
+            self.assertEqual(cahandler_config_section_get(), "CAhandler:openssl")
+        self.assertIsNone(cahandler_config_section_get())
 
 
 if __name__ == "__main__":

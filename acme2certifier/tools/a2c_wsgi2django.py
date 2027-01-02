@@ -139,6 +139,7 @@ CHECK_FIELDS: Dict[str, Tuple[str, ...]] = {
         "notafter",
         "identifiers",
         "profile",
+        "cahandler",
         "expires",
     ),
     "authorization": (
@@ -160,6 +161,7 @@ CHECK_FIELDS: Dict[str, Tuple[str, ...]] = {
         "token",
         "keyauthorization",
         "source",
+        "challenge_message_id",
         "validated",
         "validation_error",
         "expires",
@@ -228,7 +230,7 @@ INT_CHECK_FIELDS: Dict[str, Tuple[str, ...]] = {
 
 EMPTY_EQ_NONE_FIELDS: Dict[str, Tuple[str, ...]] = {
     "account": ("name", "alg", "jwk", "contact", "eab_kid"),
-    "orders": ("name", "identifiers", "profile"),
+    "orders": ("name", "identifiers", "profile", "cahandler"),
     "authorization": ("name", "type", "value", "token"),
     "challenge": (
         "name",
@@ -236,6 +238,7 @@ EMPTY_EQ_NONE_FIELDS: Dict[str, Tuple[str, ...]] = {
         "type",
         "keyauthorization",
         "source",
+        "challenge_message_id",
         "validation_error",
     ),
     "cliaccount": ("name", "jwk", "contact"),
@@ -682,6 +685,33 @@ def _status_mismatches(models: Any) -> List[str]:
     return mismatches
 
 
+def assert_django_migrations_applied() -> None:
+    """Refuse import while Django migrations are still pending."""
+    from django.db import connection
+    from django.db.migrations.executor import MigrationExecutor
+
+    try:
+        executor = MigrationExecutor(connection)
+        plan = executor.migration_plan(executor.loader.graph.leaf_nodes())
+    except Exception as exc:  # noqa: BLE001 — surface inventory failures to CLI
+        raise MigrationError(
+            f"could not inspect Django migrations: {exc}; "
+            "run a2c-schema-update --mode django first"
+        ) from exc
+
+    pending = [
+        f"{migration.app_label}.{migration.name}"
+        for migration, backwards in plan
+        if not backwards
+    ]
+    if pending:
+        raise MigrationError(
+            "Django migrations are pending: "
+            + ", ".join(pending)
+            + "; run a2c-schema-update --mode django first"
+        )
+
+
 def assert_django_status_fixture(*, auto_seed: bool = True) -> None:
     """Ensure Django Status PKs 1-8 match fixture, optionally auto-seeding."""
     models = _django_models()
@@ -945,6 +975,7 @@ def _import_order(row: Mapping[str, Any], models: Any) -> None:
             "identifiers": _as_str(row.get("identifiers")),
             "account_id": int(row["account_id"]),
             "profile": _as_str(row.get("profile")),
+            "cahandler": _as_str(row.get("cahandler")),
             "status_id": int(row["status_id"]),
             "expires": _as_int(row.get("expires")),
         },
@@ -992,6 +1023,7 @@ def _import_challenge(row: Mapping[str, Any], models: Any) -> None:
             "type": _as_str(row.get("type")),
             "keyauthorization": _as_str(row.get("keyauthorization")),
             "source": _as_str(row.get("source")),
+            "challenge_message_id": _as_str(row.get("challenge_message_id")),
             "status_id": int(row["status_id"]),
             "validated": _as_int(row.get("validated")),
             "validation_error": _as_str(row.get("validation_error")),
@@ -1169,7 +1201,30 @@ def _write_import_tables(
         for row in rows:
             handler(row, models)
             imported[key] += 1
+    _reset_id_sequences(models)
     return imported
+
+
+def _reset_id_sequences(models: Any) -> None:
+    """Advance the id sequences of all imported tables beyond the stored ids.
+
+    The import keeps the primary keys of the WSGI database. A backend that
+    hands out ids from a separate sequence (PostgreSQL) leaves that sequence
+    untouched when a row brings its own id, so the first rows the server adds
+    afterwards would reuse ids which are already taken. Django's ``loaddata``
+    finishes the same way; SQLite and MariaDB/MySQL have nothing to reset.
+    """
+    from django.core.management.color import no_style
+    from django.db import connection
+
+    model_list = [getattr(models, CHECK_MODEL_MAP[key]) for key in IMPORT_TABLE_ORDER]
+    statements = connection.ops.sequence_reset_sql(no_style(), model_list)
+    if not statements:
+        return
+    _vlog(f"import: resetting id sequences: {len(statements)} statement(s)")
+    with connection.cursor() as cursor:
+        for statement in statements:
+            cursor.execute(statement)
 
 
 def import_dump(
@@ -1182,6 +1237,7 @@ def import_dump(
     from django.db import transaction
 
     setup_django_orm()
+    assert_django_migrations_applied()
     _vlog(
         "import: validating dump "
         f"(schema_version={dump.get('meta', {}).get('schema_version')!r}, "

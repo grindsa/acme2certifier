@@ -8,7 +8,7 @@ import os
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from typing import Any
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import MagicMock, Mock, call, patch
 
 import pytest
 
@@ -918,7 +918,13 @@ def test_525_eab_profile_revocation_check_list_value(
     eab_handler.eab_profile_get.return_value = {"profile": ["v1", "v2"]}
     cahandler.eab_profile_list_check = MagicMock()
     eab_profile_revocation_check(logger, cahandler, certificate_raw)
-    cahandler.eab_profile_list_check.assert_called_once()
+    cahandler.eab_profile_list_check.assert_called_once_with(
+        eab_handler,
+        "dummy/cert==",
+        "profile",
+        ["v1", "v2"],
+        field_name="cert_raw",
+    )
     assert not mock_b64_url_recode.called
 
 
@@ -941,7 +947,15 @@ def test_526_eab_profile_revocation_check_list_value_fallback(
         "acme2certifier.acme_srv.helpers.eab.eab_profile_list_check"
     ) as mock_list_check:
         eab_profile_revocation_check(logger, cahandler, certificate_raw)
-        mock_list_check.assert_called_once()
+        mock_list_check.assert_called_once_with(
+            logger,
+            cahandler,
+            eab_handler,
+            "dummy/cert==",
+            "profile",
+            ["v1", "v2"],
+            field_name="cert_raw",
+        )
 
 
 def test_675_eab_profile_check_skips_cahandler_name(logger: logging.Logger) -> None:
@@ -1095,3 +1109,371 @@ def test_700_eab_subject_repeated_ou_allows_each_listed_value(
         )
         is False
     )
+
+
+def test_464_eab_profile_check_kid_lookup_failed(
+    logger: logging.Logger,
+    capture_logs: Callable[..., AbstractContextManager[Any]],
+) -> None:
+    """the check reports an error when the eab_kid lookup fails (no empty profile)"""
+    from acme2certifier.acme_srv.helpers.eab_profile import EabProfileLookupError
+
+    cahandler = MagicMock()
+    eab_handler = MagicMock()
+    cahandler.eab_handler.return_value.__enter__.return_value = eab_handler
+    cahandler.eab_handler.return_value.__exit__.return_value = False
+    eab_handler.eab_profile_get.side_effect = EabProfileLookupError(
+        "eab_kid lookup failed for csr"
+    )
+    with capture_logs("test_a2c", level="INFO") as lcm:
+        assert (
+            eab_profile_check(logger, cahandler, "csr", "field")
+            == "EAB profile lookup failed"
+        )
+    assert (
+        "ERROR:test_a2c:EAB profile check failed: eab_kid lookup failed for csr"
+        in lcm.output
+    )
+
+
+def test_465_eab_profile_header_info_check_kid_lookup_failed(
+    logger: logging.Logger,
+) -> None:
+    """an account whose eab_kid cannot be looked up does not get a certificate"""
+    from acme2certifier.eabhandlers.kid_profile_handler import EABhandler
+
+    cahandler = MagicMock()
+    cahandler.eab_profiling = True
+    cahandler.eab_handler = EABhandler
+    cahandler.cert_profile_name = "server-wide"
+    dbstore = MagicMock()
+    # a failed query comes back as an empty result from the wsgi db-handler
+    dbstore.return_value.certificate_lookup.return_value = {}
+    with (
+        patch.object(
+            EABhandler,
+            "key_file_load",
+            return_value={"kid1": {"cahandler": {"cert_profile_name": "kid1"}}},
+        ),
+        patch("acme2certifier.acme_srv.db_handler.DBstore", dbstore),
+    ):
+        assert (
+            eab_profile_header_info_check(logger, cahandler, "csr", "cert_profile_name")
+            == "EAB profile lookup failed"
+        )
+        assert cahandler.cert_profile_name == "server-wide"
+
+        # control: with a working lookup the profile of the kid is applied
+        dbstore.return_value.certificate_lookup.return_value = {
+            "name": "cert_name",
+            "order__account__eab_kid": "kid1",
+        }
+        assert not eab_profile_header_info_check(
+            logger, cahandler, "csr", "cert_profile_name"
+        )
+        assert cahandler.cert_profile_name == "kid1"
+
+
+def test_466_eab_profile_check_kid_not_in_profile_store(
+    logger: logging.Logger,
+) -> None:
+    """the check fails for a kid that has no entry in the profile store"""
+    from acme2certifier.acme_srv.helpers.eab_profile import EabProfileLookupError
+
+    cahandler = MagicMock()
+    eab_handler = cahandler.eab_handler.return_value.__enter__.return_value
+    eab_handler.eab_profile_get.side_effect = EabProfileLookupError("no entry")
+    cahandler.eab_handler.return_value.__exit__.return_value = False
+    assert (
+        eab_profile_check(logger, cahandler, "testCSR", "testField")
+        == "EAB profile lookup failed"
+    )
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["auth_key", "requester_totp_seed", "approver_totp_seed", "enrollment_code"],
+)
+@patch("acme2certifier.acme_srv.helpers.config.header_info_lookup")
+def test_467_eab_profile_check_redacts_handler_credentials(
+    mock_hil: MagicMock,
+    key: str,
+    logger: logging.Logger,
+    capture_logs: Callable[..., AbstractContextManager[Any]],
+    FakeDBStore: type[Any],
+) -> None:
+    """a handler credential from a profile is applied but kept out of the log"""
+    mock_hil.return_value = None
+    secret = "s3cret-value"
+    for value in (secret, [secret]):
+        cahandler = FakeDBStore()
+        cahandler.profiles = {}
+        cahandler.header_info_field = "hil"
+        setattr(cahandler, key, "old")
+        with capture_logs("test_a2c", level="DEBUG") as lcm:
+            if isinstance(value, list):
+                eab_profile_list_check(logger, cahandler, None, "csr", key, value)
+            else:
+                eab_profile_string_check(logger, cahandler, key, value)
+        assert secret == getattr(cahandler, key)
+        joined = "\n".join(lcm.output)
+        assert secret not in joined
+        assert "<redacted>" in joined
+
+
+def test_468_eab_profile_acme_keyfile_applied_last(logger: logging.Logger) -> None:
+    """acme_keyfile is applied last while the other entries keep their stored order"""
+    cahandler = MagicMock()
+    cahandler.header_info_field = False
+    eab_handler = cahandler.eab_handler.return_value.__enter__.return_value
+    eab_handler.eab_profile_get.return_value = {
+        "acme_keyfile": "keyfile",
+        "foo": "bar",
+        "acme_url": "url",
+    }
+    with patch(
+        "acme2certifier.acme_srv.helpers.eab.eab_profile_string_check"
+    ) as mock_string:
+        assert eab_profile_check(logger, cahandler, "csr", "field") is None
+        eab_profile_revocation_check(logger, cahandler, "cert")
+    assert ["foo", "acme_url", "acme_keyfile"] * 2 == [
+        call.args[2] for call in mock_string.call_args_list
+    ]
+
+
+@pytest.mark.parametrize(
+    "current, value",
+    [
+        (365, 30),
+        (2.0, 0.5),
+        (None, 30),
+        (False, True),
+    ],
+)
+def test_469_eab_profile_check_numeric_value(
+    logger: logging.Logger, FakeDBStore: type[Any], current: Any, value: Any
+) -> None:
+    """an unquoted number or bool in a profile replaces the handler attribute"""
+    cahandler = FakeDBStore()
+    cahandler.header_info_field = None
+    cahandler.foo = current
+    eab_handler = MagicMock()
+    cahandler.eab_handler = MagicMock()
+    cahandler.eab_handler.return_value.__enter__.return_value = eab_handler
+    eab_handler.eab_profile_get.return_value = {"foo": value, "unknown": 1}
+    assert eab_profile_check(logger, cahandler, "csr", "field") is None
+    assert value == cahandler.foo
+    assert type(value) is type(cahandler.foo)
+    assert not hasattr(cahandler, "unknown")
+
+
+def test_470_eab_profile_check_numeric_value_denied(
+    logger: logging.Logger, FakeDBStore: type[Any]
+) -> None:
+    """a numeric value cannot overwrite an attribute on the profile deny list"""
+    cahandler = FakeDBStore()
+    cahandler.header_info_field = None
+    cahandler.eab_profiling = True
+    eab_handler = MagicMock()
+    cahandler.eab_handler = MagicMock()
+    cahandler.eab_handler.return_value.__enter__.return_value = eab_handler
+    eab_handler.eab_profile_get.return_value = {"eab_profiling": 0}
+    assert eab_profile_check(logger, cahandler, "csr", "field") is None
+    assert cahandler.eab_profiling is True
+
+
+def test_471_eab_profile_check_numeric_value_redacts_credential(
+    logger: logging.Logger,
+    capture_logs: Callable[..., AbstractContextManager[Any]],
+    FakeDBStore: type[Any],
+) -> None:
+    """a numeric value under a credential-like key is set but kept out of the log"""
+    cahandler = FakeDBStore()
+    cahandler.header_info_field = None
+    cahandler.api_password = "old"
+    eab_handler = MagicMock()
+    cahandler.eab_handler = MagicMock()
+    cahandler.eab_handler.return_value.__enter__.return_value = eab_handler
+    eab_handler.eab_profile_get.return_value = {"api_password": 73519264}
+    with capture_logs("test_a2c", level="DEBUG") as lcm:
+        assert eab_profile_check(logger, cahandler, "csr", "field") is None
+    assert 73519264 == cahandler.api_password
+    joined = "\n".join(lcm.output)
+    assert "73519264" not in joined
+    assert "<redacted>" in joined
+
+
+def test_472_eab_profile_check_unsupported_value_logged(
+    logger: logging.Logger,
+    capture_logs: Callable[..., AbstractContextManager[Any]],
+    FakeDBStore: type[Any],
+) -> None:
+    """a value of a type that cannot be applied is skipped and a warning is logged"""
+    cahandler = FakeDBStore()
+    cahandler.header_info_field = None
+    cahandler.foo = "foo"
+    eab_handler = MagicMock()
+    cahandler.eab_handler = MagicMock()
+    cahandler.eab_handler.return_value.__enter__.return_value = eab_handler
+    eab_handler.eab_profile_get.return_value = {"foo": {"bar": 1}}
+    with capture_logs("test_a2c", level="WARNING") as lcm:
+        assert eab_profile_check(logger, cahandler, "csr", "field") is None
+    assert "foo" == cahandler.foo
+    assert (
+        "WARNING:test_a2c:EAB profile: ignoring dict value of attribute: key: foo"
+        in lcm.output
+    )
+
+
+@pytest.mark.parametrize("value", [30, 0.5, False])
+def test_473_eab_profile_revocation_check_scalar_value(
+    logger: logging.Logger, FakeDBStore: type[Any], value: Any
+) -> None:
+    """revocation applies bool and numeric profile values the way enrollment does"""
+    cahandler = FakeDBStore()
+    cahandler.foo = 365
+    eab_handler = MagicMock()
+    cahandler.eab_handler = MagicMock()
+    cahandler.eab_handler.return_value.__enter__.return_value = eab_handler
+    eab_handler.eab_profile_get.return_value = {"foo": value, "eab_profiling": 0}
+    cahandler.eab_profiling = True
+    eab_profile_revocation_check(logger, cahandler, "cert")
+    assert value == cahandler.foo
+    assert type(value) is type(cahandler.foo)
+    assert cahandler.eab_profiling is True
+
+
+def test_474_eab_profile_revocation_check_unsupported_value_logged(
+    logger: logging.Logger,
+    capture_logs: Callable[..., AbstractContextManager[Any]],
+    FakeDBStore: type[Any],
+) -> None:
+    """revocation warns about a profile value of a type that cannot be applied"""
+    cahandler = FakeDBStore()
+    cahandler.foo = "foo"
+    eab_handler = MagicMock()
+    cahandler.eab_handler = MagicMock()
+    cahandler.eab_handler.return_value.__enter__.return_value = eab_handler
+    eab_handler.eab_profile_get.return_value = {"foo": None}
+    with capture_logs("test_a2c", level="WARNING") as lcm:
+        eab_profile_revocation_check(logger, cahandler, "cert")
+    assert "foo" == cahandler.foo
+    assert (
+        "WARNING:test_a2c:EAB profile: ignoring NoneType value of attribute: key: foo"
+        in lcm.output
+    )
+
+
+@pytest.mark.parametrize(
+    "current, value, expected",
+    [
+        (True, "False", False),
+        (True, "false", False),
+        (False, "True", True),
+        (False, "HTTP_USER_AGENT", "HTTP_USER_AGENT"),
+        ("foo", "False", "False"),
+    ],
+)
+def test_475_eab_profile_string_check_boolean_attribute(
+    logger: logging.Logger,
+    FakeDBStore: type[Any],
+    current: Any,
+    value: str,
+    expected: Any,
+) -> None:
+    """a boolean spelling becomes a bool only on a boolean handler attribute"""
+    cahandler = FakeDBStore()
+    cahandler.foo = current
+    eab_profile_string_check(logger, cahandler, "foo", value)
+    assert expected == cahandler.foo
+    assert type(expected) is type(cahandler.foo)
+
+
+def test_476_eab_profile_list_check_boolean_attribute(
+    logger: logging.Logger, FakeDBStore: type[Any]
+) -> None:
+    """a list entry spelling false switches a boolean attribute off"""
+    cahandler = FakeDBStore()
+    cahandler.foo = True
+    cahandler.profiles = {}
+    cahandler.header_info_field = False
+    assert not eab_profile_list_check(
+        logger, cahandler, Mock(spec=[]), "csr", "foo", ["False", "True"]
+    )
+    assert cahandler.foo is False
+
+
+def test_477_eab_profile_revocation_check_list_value_cert_raw(
+    logger: logging.Logger,
+) -> None:
+    """list values are looked up by the certificate to be revoked"""
+    cahandler = MagicMock()
+    eab_handler = cahandler.eab_handler.return_value.__enter__.return_value
+    eab_handler.eab_profile_get.return_value = {"profile": ["v1", "v2"]}
+    cahandler.eab_profile_list_check = MagicMock(return_value=None)
+    eab_profile_revocation_check(logger, cahandler, "dummy_cert")
+    eab_handler.eab_profile_get.assert_called_once_with(
+        "dummy/cert==", revocation=True
+    )
+    cahandler.eab_profile_list_check.assert_called_once_with(
+        eab_handler, "dummy/cert==", "profile", ["v1", "v2"], field_name="cert_raw"
+    )
+
+
+def test_478_eab_profile_revocation_check_list_value_cert_raw_fallback(
+    logger: logging.Logger,
+) -> None:
+    """list values are looked up by the certificate, fallback to global function"""
+    cahandler = MagicMock()
+    eab_handler = cahandler.eab_handler.return_value.__enter__.return_value
+    eab_handler.eab_profile_get.return_value = {"profile": ["v1", "v2"]}
+    delattr(cahandler, "eab_profile_list_check")
+    with patch(
+        "acme2certifier.acme_srv.helpers.eab.eab_profile_list_check"
+    ) as mock_list_check:
+        mock_list_check.return_value = None
+        eab_profile_revocation_check(logger, cahandler, "dummy_cert")
+        mock_list_check.assert_called_once_with(
+            logger,
+            cahandler,
+            eab_handler,
+            "dummy/cert==",
+            "profile",
+            ["v1", "v2"],
+            field_name="cert_raw",
+        )
+
+
+def test_479_eab_profile_revocation_check_list_value_error(
+    logger: logging.Logger,
+    capture_logs: Callable[..., AbstractContextManager[Any]],
+) -> None:
+    """error returned by the list check gets logged"""
+    cahandler = MagicMock()
+    eab_handler = cahandler.eab_handler.return_value.__enter__.return_value
+    eab_handler.eab_profile_get.return_value = {"profile": ["v1", "v2"]}
+    cahandler.eab_profile_list_check = MagicMock(return_value="error")
+    with capture_logs("test_a2c", level="ERROR") as lcm:
+        eab_profile_revocation_check(logger, cahandler, "dummy_cert")
+    assert (
+        "ERROR:test_a2c:EAB profile revocation check failed for profile: error"
+        in lcm.output
+    )
+
+
+@patch("acme2certifier.acme_srv.helpers.eab.client_parameter_validate")
+def test_480_eab_profile_list_check_field_name(
+    mock_hifv: MagicMock, logger: logging.Logger, FakeDBStore: type[Any]
+) -> None:
+    """test eab_profile_list_check() passes field_name to the lookup"""
+    cahandler = FakeDBStore()
+    cahandler.foo = "foo"
+    eabhandler = Mock()
+    mock_hifv.return_value = ("bar2", None)
+    assert not eab_profile_list_check(
+        logger, cahandler, eabhandler, "cert", "foo", ["bar1", "bar2"], "cert_raw"
+    )
+    mock_hifv.assert_called_once_with(
+        logger, "cert", cahandler, "foo", ["bar1", "bar2"], "cert_raw"
+    )
+    assert "bar2" == cahandler.foo

@@ -18,6 +18,7 @@ from acme2certifier.acme_srv.helpers.utils import (
     error_dic_get,
     handler_config_check,
     kerberos_kinit_command_resolve,
+    parameter_name_is_secret,
     radomize_parameter_list,
 )
 
@@ -296,3 +297,81 @@ def test_647_kerberos_kinit_command_resolve_rejects_null_byte(
     with capture_logs("test_a2c", level="ERROR") as lcm:
         assert kerberos_kinit_command_resolve(logger, "/usr/bin/kinit\x00evil") is None
     assert any(("null byte in path" in msg for msg in lcm.output))
+
+
+def test_341_enrollment_config_log_handler_credentials(
+    logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
+) -> None:
+    """enrollment_config_log() leaves out credentials of the CA handlers"""
+
+    class myclass:
+        pass
+
+    myclass.visible = "ok"
+    myclass.auth_key = "hidden"
+    myclass.requester_totp_seed = "hidden"
+    myclass.enrollment_code = "hidden"
+    myclass.eab_hmac_key = "hidden"
+    myclass._jwt_token = "hidden"
+    with capture_logs("test_a2c", level="INFO") as lcm:
+        enrollment_config_log(logger, myclass)
+    assert "INFO:test_a2c:Enrollment configuration: ['visible: ok']" in lcm.output
+    assert parameter_name_is_secret("auth_key")
+    assert parameter_name_is_secret("aws_access_key_id")
+    assert not parameter_name_is_secret("cfssl_url")
+
+
+def test_342_enrollment_config_log_dns_script_variables(
+    logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
+) -> None:
+    """enrollment_config_log() leaves out DNS update script variables"""
+
+    class myclass:
+        pass
+
+    myclass.eab_kid = "kid"
+    myclass.eab_hmac_key = "hmac_val"
+    myclass.dns_update_script_variables = {"CF_Token": "token_val"}
+    myclass.key_size = 2048
+    with capture_logs("test_a2c", level="INFO") as lcm:
+        enrollment_config_log(logger, myclass)
+    assert (
+        "INFO:test_a2c:Enrollment configuration: ['eab_kid: kid', 'key_size: 2048']"
+        in lcm.output
+    )
+    assert "hmac_val" not in "".join(lcm.output)
+    assert "token_val" not in "".join(lcm.output)
+
+
+def test_343_enrollment_config_log_url_userinfo(
+    logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
+) -> None:
+    """enrollment_config_log() hides logins in proxy and cfssl_url values"""
+
+    class myclass:
+        pass
+
+    myclass.proxy = {
+        "http": "http://user:proxy_pw@proxy.local:3128",
+        "https": "socks5://proxy.local:1080",
+    }
+    myclass.cfssl_url = "http://cfssluser:cfssl_pw@cfssl.corp.test:8888"
+    with capture_logs("test_a2c", level="INFO") as lcm:
+        enrollment_config_log(logger, myclass)
+    assert (
+        "INFO:test_a2c:Enrollment configuration: ["
+        "\"proxy: {'http': 'http://***@proxy.local:3128', "
+        "'https': 'socks5://proxy.local:1080'}\", "
+        "'cfssl_url: http://***@cfssl.corp.test:8888']"
+        in lcm.output
+    )
+    assert myclass.proxy["http"] == "http://user:proxy_pw@proxy.local:3128"
+    assert myclass.cfssl_url == "http://cfssluser:cfssl_pw@cfssl.corp.test:8888"
+    myclass.proxy = None
+    myclass.cfssl_url = None
+    with capture_logs("test_a2c", level="INFO") as lcm:
+        enrollment_config_log(logger, myclass)
+    assert (
+        "INFO:test_a2c:Enrollment configuration: ['proxy: None', 'cfssl_url: None']"
+        in lcm.output
+    )

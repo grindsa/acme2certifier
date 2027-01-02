@@ -6,6 +6,7 @@ import base64
 import json
 import math
 import os
+import re
 from copy import copy
 from pathlib import Path
 from typing import Dict, FrozenSet, List, Optional, Set, Tuple, Any, Callable
@@ -20,6 +21,7 @@ from acme2certifier.acme_srv.helper import (
     error_dic_get,
     load_config,
     ca_handler_load,
+    cahandler_lookup,
     uts_now,
     cert_serial_get,
     cert_aki_get,
@@ -43,6 +45,9 @@ from acme2certifier.acme_srv.helpers.resource_ownership import (
     check_resource_ownership,
     ownership_lookup_failed,
 )
+
+# ARI certid: RFC 9773 aki.serial, or draft-01 CertID; "=" padding tolerated
+CERTID_REGEX = re.compile(r"[A-Za-z0-9_-]+={0,2}(\.[A-Za-z0-9_-]+={0,2})?")
 
 # Per-certificate ARI options a kid profile may set. Process-wide switches stay
 # on [Renewalinfo] / [CAhandler].
@@ -96,6 +101,10 @@ class RenewalinfoConfig:
     renewalinfo_disable: bool = False
     renewal_window_duration: Optional[int] = None
     renewal_force_file: Optional[str] = None
+
+
+class _MalformedCertID(ValueError):
+    """The supplied renewal identifier could not be decoded."""
 
 
 class RenewalinfoRepository:
@@ -199,6 +208,7 @@ class Renewalinfo(object):
         self._force_missing_logged = False
         self.repository = RenewalinfoRepository(self.dbstore, self.logger)
         self.cahandler = None
+        self.cahandler_registry = None
 
     def _assign_config_option(
         self,
@@ -353,11 +363,22 @@ class Renewalinfo(object):
         self.logger.debug(
             "Renewalinfo._lookup_certificate_by_renewalinfo(%s)", renewalinfo_string
         )
+        if not isinstance(renewalinfo_string, str) or not renewalinfo_string.strip():
+            raise _MalformedCertID()
         if "." in renewalinfo_string:
-            serial, aki = self._extract_serial_and_aki_from_string(renewalinfo_string)
+            try:
+                serial, aki = self._extract_serial_and_aki_from_string(
+                    renewalinfo_string
+                )
+            except ValueError as err:
+                raise _MalformedCertID() from err
             cert_dic = self._lookup_certificate_by_serial_and_aki(serial, aki)
         else:
-            _mda, certid_hex = certid_hex_get(self.logger, renewalinfo_string)
+            try:
+                _mda, certid_hex = certid_hex_get(self.logger, renewalinfo_string)
+            except (ValueError, AttributeError) as err:
+                # The draft decoder can return text instead of bytes before .hex().
+                raise _MalformedCertID() from err
             cert_dic = self._lookup_certificate_by_certid(certid_hex)
         self.logger.debug(
             "Renewalinfo._lookup_certificate_by_renewalinfo(%s) - ended with: %s",
@@ -366,8 +387,10 @@ class Renewalinfo(object):
         )
         return cert_dic
 
-    def _update_certificate_table_with_serial_and_aki(self):
+    def _update_certificate_table_with_serial_and_aki(self) -> bool:
+        """backfill serial and aki - returns False if the table could not be read"""
         self.logger.debug("Renewalinfo._update_certificate_table_with_serial_and_aki()")
+        result = True
         try:
             certificate_list = self.dbstore.certificates_search(
                 "serial",
@@ -381,6 +404,7 @@ class Renewalinfo(object):
                 err_,
             )
             certificate_list = []
+            result = False
         update_cnt = 0
         for cert in certificate_list:
             if (
@@ -404,16 +428,23 @@ class Renewalinfo(object):
             "Renewalinfo._update_certificate_table_with_serial_and_aki(%s) - done",
             update_cnt,
         )
+        return result
 
     def _lookup_certificate_by_certid(self, certid_hex: str) -> Dict[str, str]:
         self.logger.debug("Renewalinfo._lookup_certificate_by_certid()")
         return self.repository.get_certificate_by_certid(certid_hex)
 
     def _lookup_certificate_by_serial_and_aki(
-        self, serial: str, aki: str
+        self, serial: Optional[str], aki: Optional[str]
     ) -> Dict[str, str]:
         self.logger.debug("Renewalinfo._lookup_certificate_by_serial_and_aki()")
         cert_dic = {}
+        if not serial or not aki:
+            # None/empty would search serial IS NULL and match unissued rows
+            self.logger.debug(
+                "Renewalinfo._lookup_certificate_by_serial_and_aki() ended: serial or aki missing"
+            )
+            return cert_dic
         cert_list = self.repository.get_certificates_by_serial(serial)
         if not cert_list and serial and serial.startswith("0"):
             cert_list = self.repository.get_certificates_by_serial(serial.lstrip("0"))
@@ -884,6 +915,23 @@ class Renewalinfo(object):
         )
         return (serial, aki)
 
+    def _cahandler_match(self, renewalinfo_string: str) -> bool:
+        """True when the default handler may answer ARI for this certid."""
+        self.logger.debug("Renewalinfo._cahandler_match()")
+        if not (self.cahandler_registry and self.cahandler_registry.multi_handler):
+            return True
+        try:
+            cert_dic = self._lookup_certificate_by_renewalinfo(renewalinfo_string)
+        except Exception as err_:
+            self.logger.error("Error when looking up certificate: %s", err_)
+            return False
+        if not cert_dic or not cert_dic.get("cert_raw"):
+            return True
+        stored_name = cahandler_lookup(self.logger, cert_raw=cert_dic["cert_raw"])
+        result = not stored_name or stored_name == getattr(self.cahandler, "name", None)
+        self.logger.debug("Renewalinfo._cahandler_match() ended with: %s", result)
+        return result
+
     def get(self, url: str) -> Dict[str, str]:
         """Get renewal information (backwards compatible public method)"""
         self.logger.debug("Renewalinfo.get()")
@@ -893,9 +941,19 @@ class Renewalinfo(object):
 
         renewalinfo_string = self._parse_renewalinfo_string_from_url(url)
         self._effective_config = self.config
-        if self.config.renewalinfo_lookup and hasattr(
-            self.cahandler, "lookup_renewalinfo"
+        if (
+            self.config.renewalinfo_lookup
+            and hasattr(self.cahandler, "lookup_renewalinfo")
+            and self._cahandler_match(renewalinfo_string)
         ):
+            if not CERTID_REGEX.fullmatch(renewalinfo_string):
+                self.logger.error(
+                    "Renewalinfo.get(): malformed certid rejected: %s",
+                    renewalinfo_string,
+                )
+                return self._problem_response(
+                    (400, self.err_msg_dic["malformed"], "certid malformed")
+                )
             with self.cahandler(None, self.logger) as ca_handler:
                 # get renewal info from CA handler
                 rc_code, renewalinfo_dic = ca_handler.lookup_renewalinfo(
@@ -907,11 +965,12 @@ class Renewalinfo(object):
         else:
             # ensure serial and aki fields are populated in certificate table
             if not self.repository.get_housekeeping_param("cert_aki_serial_update"):
-                self._update_certificate_table_with_serial_and_aki()
-                self.logger.debug("Renewalinfo.get() - update housekeeping")
-                self.repository.add_housekeeping_param(
-                    {"name": "cert_aki_serial_update", "value": True}
-                )
+                # set the marker only if the certificate table could be read
+                if self._update_certificate_table_with_serial_and_aki():
+                    self.logger.debug("Renewalinfo.get() - update housekeeping")
+                    self.repository.add_housekeeping_param(
+                        {"name": "cert_aki_serial_update", "value": True}
+                    )
 
             try:
                 renewalinfo_dic = self._get_renewalinfo_data(renewalinfo_string)
@@ -971,6 +1030,10 @@ class Renewalinfo(object):
             )
         try:
             cert_dic = self._lookup_certificate_by_renewalinfo(payload["certid"])
+        except _MalformedCertID:
+            return self._problem_response(
+                (400, self.err_msg_dic["malformed"], "certid malformed"), account_name
+            )
         except ResourceOwnershipLookupError:
             return self._problem_response(ownership_lookup_failed(), account_name)
         if not cert_dic or not payload["replaced"]:

@@ -2,7 +2,7 @@
 """EAB (External Account Binding) utilities for acme2certifier"""
 
 import logging
-from typing import Any, List, Optional
+from typing import Any, List, Optional, Tuple
 from .csr import csr_subject_get
 from .encoding import b64_url_recode
 from .config import (
@@ -15,26 +15,19 @@ from .config import (
 )
 from .security_gate import (
     client_header_parameter_decide,
+    eab_profile_path_resolve,
     eab_profile_path_under_base,
     eab_profile_warn_if_denied,
 )
 from .validation import cn_validate
 from .domain_utils import allowed_domainlist_check
-
-_EAB_CREDENTIAL_KEY_MARKERS = (
-    "password",
-    "passphrase",
-    "secret",
-    "token",
-    "hmac",
-    "api_key",
-)
+from .eab_profile import EabProfileLookupError
+from .utils import parameter_name_is_secret
 
 
 def eab_profile_value_for_log(key: str, value: Any) -> Any:
     """Return *value* for debug logs, redacting credential-like profile keys."""
-    key_l = str(key).lower()
-    if any(marker in key_l for marker in _EAB_CREDENTIAL_KEY_MARKERS):
+    if parameter_name_is_secret(key):
         return "<redacted>"
     return value
 
@@ -51,6 +44,18 @@ def eab_profile_as_bool(value: Any, default: bool = False) -> bool:
     if raw in {"0", "false", "no", "off"}:
         return False
     return default
+
+
+def eab_profile_attr_cast(cahandler: Any, key: str, value: Any) -> Any:
+    """Return a profile string as bool when the handler attribute holds a bool.
+
+    Boolean options are read with getboolean() and tested with a plain "if",
+    so a stored string "False" would switch the option on. A string that is
+    no boolean spelling is kept: header_info_field is False until configured.
+    """
+    if isinstance(value, str) and isinstance(getattr(cahandler, key, None), bool):
+        return eab_profile_as_bool(value, default=value)
+    return value
 
 
 def _handle_eab_profiling(
@@ -274,16 +279,27 @@ def eab_profile_subject_check(
     return error
 
 
+def _eab_profile_items(eab_profile_dic: dict) -> List[Tuple[str, Any]]:
+    """List the profile entries in the order in which they must be applied.
+
+    Stored order is kept, except that acme_keyfile is moved to the end. The
+    generic ACME handler resets its account key file to the per-host default
+    whenever an acme_url list is applied, and an acme_keyfile list is paired
+    by index with the acme_url chosen earlier. Applying acme_keyfile last
+    makes the outcome independent of how the profile store orders its keys.
+    """
+    return sorted(eab_profile_dic.items(), key=lambda item: item[0] == "acme_keyfile")
+
+
 def eab_profile_revocation_check(
     logger: logging.Logger, cahandler, certificate_raw: str
 ):
     """check eab profile for revocation"""
     logger.debug("Helper.eab_profile_revocation_check()")
+    cert_raw = b64_url_recode(logger, certificate_raw)
     with cahandler.eab_handler(logger) as eab_handler:
-        eab_profile_dic = eab_handler.eab_profile_get(
-            b64_url_recode(logger, certificate_raw), revocation=True
-        )
-        for key, value in eab_profile_dic.items():
+        eab_profile_dic = eab_handler.eab_profile_get(cert_raw, revocation=True)
+        for key, value in _eab_profile_items(eab_profile_dic):
             if key in (
                 "subject",
                 "allowed_domainlist",
@@ -291,20 +307,58 @@ def eab_profile_revocation_check(
                 *CERT_CHAIN_PROFILE_KEYS,
             ):
                 continue
-            if isinstance(value, str):
+            if isinstance(value, (bool, int, float)):
+                _eab_profile_scalar_apply(logger, cahandler, key, value)
+            elif isinstance(value, str):
                 eab_profile_string_check(logger, cahandler, key, value)
             elif isinstance(value, list):
-                # check if we need to execute a function from the handler
+                # cert_raw is the key to the list entry picked during enrollment
                 if "eab_profile_list_check" in dir(cahandler):
-                    _result = cahandler.eab_profile_list_check(
-                        eab_handler, certificate_raw, key, value
+                    result = cahandler.eab_profile_list_check(
+                        eab_handler, cert_raw, key, value, field_name="cert_raw"
                     )
                 else:
-                    _result = eab_profile_list_check(
-                        logger, cahandler, eab_handler, certificate_raw, key, value
+                    result = eab_profile_list_check(
+                        logger,
+                        cahandler,
+                        eab_handler,
+                        cert_raw,
+                        key,
+                        value,
+                        field_name="cert_raw",
                     )
+                if result:
+                    logger.error(
+                        "EAB profile revocation check failed for %s: %s", key, result
+                    )
+            else:
+                _eab_profile_unsupported_warn(logger, key, value)
 
     logger.debug("Helper.eab_profile_revocation_check() ended")
+
+
+def _eab_profile_scalar_apply(
+    logger: logging.Logger, cahandler: Any, key: str, value: Any
+) -> None:
+    """Set a bool, int or float profile value on *cahandler*, type unchanged."""
+    if hasattr(cahandler, key) and not eab_profile_warn_if_denied(logger, key):
+        logger.debug(
+            "Helper.eab_profile_entry_check(): setting attribute: %s to %s",
+            key,
+            eab_profile_value_for_log(key, value),
+        )
+        setattr(cahandler, key, value)
+
+
+def _eab_profile_unsupported_warn(
+    logger: logging.Logger, key: str, value: Any
+) -> None:
+    """Warn about a profile entry of a type that no handler attribute can take."""
+    logger.warning(
+        "EAB profile: ignoring %s value of attribute: key: %s",
+        type(value).__name__,
+        key,
+    )
 
 
 def _eab_profile_list_dispatch(
@@ -337,14 +391,8 @@ def _eab_profile_entry_check(
         return error
     if key == "subject":
         return eab_profile_subject_check(logger, csr, value)
-    if isinstance(value, bool):
-        if hasattr(cahandler, key) and not eab_profile_warn_if_denied(logger, key):
-            logger.debug(
-                "Helper.eab_profile_entry_check(): setting attribute: %s to %s",
-                key,
-                value,
-            )
-            setattr(cahandler, key, value)
+    if isinstance(value, (bool, int, float)):
+        _eab_profile_scalar_apply(logger, cahandler, key, value)
         return None
     if isinstance(value, str):
         eab_profile_string_check(logger, cahandler, key, value)
@@ -353,6 +401,7 @@ def _eab_profile_entry_check(
         return _eab_profile_list_dispatch(
             logger, cahandler, eab_handler, csr, key, value
         )
+    _eab_profile_unsupported_warn(logger, key, value)
     return None
 
 
@@ -364,7 +413,7 @@ def _eab_profile_entries_check(
     eab_profile_dic: dict,
 ) -> Optional[str]:
     """Return the first profile-entry error, if any."""
-    for key, value in eab_profile_dic.items():
+    for key, value in _eab_profile_items(eab_profile_dic):
         result = _eab_profile_entry_check(
             logger, cahandler, eab_handler, csr, key, value
         )
@@ -399,7 +448,12 @@ def eab_profile_check(
 
     result = None
     with cahandler.eab_handler(logger) as eab_handler:
-        eab_profile_dic = eab_handler.eab_profile_get(csr)
+        try:
+            eab_profile_dic = eab_handler.eab_profile_get(csr)
+        except EabProfileLookupError as err:
+            # without a profile the handler would enroll with its global settings
+            logger.error("EAB profile check failed: %s", err)
+            return "EAB profile lookup failed"
         result = _eab_profile_entries_check(
             logger, cahandler, eab_handler, csr, eab_profile_dic
         )
@@ -434,20 +488,23 @@ def _eab_profile_list_allowed_domainlist(
     )
 
 
-def _eab_profile_list_apply_attr(logger, cahandler, csr, key, value):
+def _eab_profile_list_apply_attr(
+    logger, cahandler, csr, key, value, field_name: str = "csr"
+):
     """Validate and apply a list profile attribute onto *cahandler*."""
     if eab_profile_warn_if_denied(logger, key):
         return None
-    new_value, error = client_parameter_validate(logger, csr, cahandler, key, value)
+    new_value, error = client_parameter_validate(
+        logger, csr, cahandler, key, value, field_name
+    )
     if not new_value:
         return error
-    if key == "acme_keyfile" and not eab_profile_path_under_base(
-        logger,
-        key,
-        new_value,
-        getattr(cahandler, "acme_keypath", None),
-    ):
-        return None
+    if key == "acme_keyfile":
+        acme_keypath = getattr(cahandler, "acme_keypath", None)
+        if not eab_profile_path_under_base(logger, key, new_value, acme_keypath):
+            return None
+        new_value = eab_profile_path_resolve(new_value, acme_keypath)
+    new_value = eab_profile_attr_cast(cahandler, key, new_value)
     logger.debug(
         "Helper.eab_profile_list_check(): setting attribute: %s to %s",
         key,
@@ -457,7 +514,9 @@ def _eab_profile_list_apply_attr(logger, cahandler, csr, key, value):
     return None
 
 
-def eab_profile_list_check(logger, cahandler, eab_handler, csr, key, value):
+def eab_profile_list_check(
+    logger, cahandler, eab_handler, csr, key, value, field_name: str = "csr"
+):
     """check if a for a list value taken from profile if its a variable inside a class and apply value"""
     logger.debug(
         "Helper.eab_profile_list_check(): list: key: %s, value: %s",
@@ -484,7 +543,9 @@ def eab_profile_list_check(logger, cahandler, eab_handler, csr, key, value):
                 type(value).__name__,
             )
     elif hasattr(cahandler, key):
-        result = _eab_profile_list_apply_attr(logger, cahandler, csr, key, value)
+        result = _eab_profile_list_apply_attr(
+            logger, cahandler, csr, key, value, field_name
+        )
     else:
         logger.warning(
             "EAP profile list checking: ignoring unrecognized list attribute: key: %s",
@@ -509,14 +570,13 @@ def eab_profile_string_check(logger, cahandler, key, value):
 
     if hasattr(cahandler, key):
         if not eab_profile_warn_if_denied(logger, key):
-            if key == "acme_keyfile" and not eab_profile_path_under_base(
-                logger,
-                key,
-                value,
-                getattr(cahandler, "acme_keypath", None),
-            ):
-                logger.debug("Helper.eab_profile_string_check() ended")
-                return
+            if key == "acme_keyfile":
+                acme_keypath = getattr(cahandler, "acme_keypath", None)
+                if not eab_profile_path_under_base(logger, key, value, acme_keypath):
+                    logger.debug("Helper.eab_profile_string_check() ended")
+                    return
+                value = eab_profile_path_resolve(value, acme_keypath)
+            value = eab_profile_attr_cast(cahandler, key, value)
             logger.debug(
                 "Helper.eab_profile_string_check(): setting attribute: %s to %s",
                 key,

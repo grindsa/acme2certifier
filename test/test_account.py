@@ -147,6 +147,43 @@ class TestAccountRepository(unittest.TestCase):
             log_cm.output,
         )
 
+    def test_011_update_account_key_success(self):
+        """test update_account_key success when the conditional write matches"""
+        self.account_repository.dbstore.account_update_if_jwk.return_value = 1
+        self.assertTrue(
+            self.account_repository.update_account_key(
+                "test_account", "new-jwk", "old-jwk", "ES256"
+            )
+        )
+        self.account_repository.dbstore.account_update_if_jwk.assert_called_once_with(
+            "test_account", "new-jwk", "old-jwk", "ES256"
+        )
+
+    def test_012_update_account_key_miss(self):
+        """test update_account_key returns False when the stored key changed"""
+        self.account_repository.dbstore.account_update_if_jwk.return_value = 0
+        self.assertFalse(
+            self.account_repository.update_account_key(
+                "test_account", "new-jwk", "old-jwk", "ES256"
+            )
+        )
+
+    def test_013_update_account_key_exception(self):
+        """test update_account_key exception"""
+        self.account_repository.dbstore.account_update_if_jwk.side_effect = Exception(
+            "DB error"
+        )
+        with self.assertRaises(Exception) as context:
+            with self.assertLogs("test_a2c", level="CRITICAL") as log_cm:
+                self.account_repository.update_account_key(
+                    "test_account", "new-jwk", "old-jwk", "ES256"
+                )
+        self.assertIn("Failed to update account key: DB error", str(context.exception))
+        self.assertIn(
+            "CRITICAL:test_a2c:Database error while updating account key: DB error",
+            log_cm.output,
+        )
+
 
 class TestExternalAccountBinding(unittest.TestCase):
     """test class for ExternalAccountBinding"""
@@ -611,6 +648,153 @@ class TestExternalAccountBinding(unittest.TestCase):
         self.assertIn(
             "WARNING:test_a2c:EAB malformed: missing url in outer protected header",
             log_cm.output,
+        )
+
+    def test_036_verify_mac_key_lookup_error(self):
+        """test verify answers 403 if the eab handler fails to look up the kid"""
+        payload = {
+            "externalaccountbinding": {"protected": "eyJraWQiOiAidGVzdF9raWQifQ=="}
+        }
+        self.eabhandler.return_value.__enter__.return_value.mac_key_get.side_effect = (
+            Exception("store down")
+        )
+        with self.assertLogs("test_a2c", level="ERROR") as log_cm:
+            code, message, detail = self.eab.verify(
+                payload, {"unauthorized": "unauthorized"}
+            )
+        self.assertEqual(code, 403)
+        self.assertEqual(message, "unauthorized")
+        self.assertEqual(detail, "invalid eab credentials")
+        self.assertIn("ERROR:test_a2c:EAB handler error: store down", log_cm.output)
+
+    def _eab_binding(self, mac_key, alg, **header):
+        """build a flattened EAB JWS for kid test_kid with a MAC from mac_key"""
+        from jwcrypto import jwk, jws
+
+        token = jws.JWS(json.dumps({"kty": "oct", "k": "abc"}))
+        token.add_signature(
+            jwk.JWK(kty="oct", k=mac_key),
+            None,
+            json.dumps(
+                {
+                    "alg": alg,
+                    "kid": "test_kid",
+                    "url": "http://tester.local/acme/newaccount",
+                    **header,
+                }
+            ),
+            None,
+        )
+        return json.loads(token.serialize())
+
+    def _eab_check(self, binding):
+        newaccount_url = "http://tester.local/acme/newaccount"
+        return self.eab.check(
+            {"jwk": {"kty": "oct", "k": "abc"}, "url": newaccount_url},
+            {"externalaccountbinding": binding},
+            self._eab_err_dic(),
+            request_url=newaccount_url,
+        )
+
+    def test_037_dummy_mac_key_long_enough_for_all_hmac_algorithms(self):
+        """the dummy key is accepted by jwcrypto for every hmac algorithm"""
+        for alg in ("HS256", "HS384", "HS512"):
+            with self.subTest(alg=alg):
+                binding = self._eab_binding(self.eab.DUMMY_MAC_KEY, alg)
+                self.assertEqual(
+                    (True, None),
+                    self.eab.verify_signature(binding, self.eab.DUMMY_MAC_KEY),
+                )
+
+    def test_038_verify_unknown_kid_runs_dummy_verification(self):
+        """unknown kid: the dummy verification runs and its outcome is discarded"""
+        payload = {
+            "externalaccountbinding": self._eab_binding(
+                self.eab.DUMMY_MAC_KEY, "HS512"
+            )
+        }
+        self.eabhandler.return_value.__enter__.return_value.mac_key_get.return_value = (
+            None
+        )
+        with patch.object(
+            self.eab, "verify_signature", wraps=self.eab.verify_signature
+        ) as mock_verify:
+            code, message, detail = self.eab.verify(
+                payload, {"unauthorized": "unauthorized"}
+            )
+        self.assertEqual(code, 403)
+        self.assertEqual(message, "unauthorized")
+        self.assertEqual(detail, "invalid eab credentials")
+        mock_verify.assert_called_once_with(
+            payload["externalaccountbinding"], self.eab.DUMMY_MAC_KEY
+        )
+
+    def test_039_verify_undeserializable_binding_known_and_unknown_kid(self):
+        """a binding without signature gets the same answer for known and unknown kid"""
+        binding = self._eab_binding(self.eab.DUMMY_MAC_KEY, "HS256")
+        del binding["signature"]
+        for mac_key in ("bWFjX2tleV9tYWNfa2V5X21hY19rZXlfbWFjX2tleV8", None):
+            with self.subTest(mac_key=mac_key):
+                self.eabhandler.return_value.__enter__.return_value.mac_key_get.return_value = (
+                    mac_key
+                )
+                self.assertEqual(
+                    (403, "unauthorized", "invalid eab credentials"),
+                    self.eab.verify(
+                        {"externalaccountbinding": binding},
+                        {"unauthorized": "unauthorized"},
+                    ),
+                )
+
+    def test_040_check_rejects_oversized_binding(self):
+        """a binding longer than MAX_BINDING_LENGTH is rejected without a kid lookup"""
+        mac_key = "bWFjX2tleV9tYWNfa2V5X21hY19rZXlfbWFjX2tleV8"
+        binding = self._eab_binding(
+            mac_key, "HS256", padding="A" * self.eab.MAX_BINDING_LENGTH
+        )
+        self.eabhandler.return_value.__enter__.return_value.mac_key_get.return_value = (
+            mac_key
+        )
+        with self.assertLogs("test_a2c", level="WARNING") as log_cm:
+            code, message, detail = self._eab_check(binding)
+        self.assertEqual(code, 403)
+        self.assertEqual(message, "malformed")
+        self.assertEqual(detail, "Malformed request")
+        self.assertIn(
+            "WARNING:test_a2c:EAB malformed: binding exceeds 8192 bytes",
+            log_cm.output,
+        )
+        self.assertFalse(self.eabhandler.called)
+
+    def test_041_check_rejects_general_jws_serialization(self):
+        """a binding carrying a signatures list is rejected without a kid lookup"""
+        mac_key = "bWFjX2tleV9tYWNfa2V5X21hY19rZXlfbWFjX2tleV8"
+        binding = self._eab_binding(mac_key, "HS256")
+        binding["signatures"] = [
+            {"protected": binding["protected"], "signature": binding["signature"]}
+        ]
+        self.eabhandler.return_value.__enter__.return_value.mac_key_get.return_value = (
+            mac_key
+        )
+        with self.assertLogs("test_a2c", level="WARNING") as log_cm:
+            code, message, detail = self._eab_check(binding)
+        self.assertEqual(code, 403)
+        self.assertEqual(message, "malformed")
+        self.assertEqual(detail, "Malformed request")
+        self.assertIn(
+            "WARNING:test_a2c:EAB malformed: binding is not a flattened JWS",
+            log_cm.output,
+        )
+        self.assertFalse(self.eabhandler.called)
+
+    def test_042_check_accepts_signed_binding_below_limit(self):
+        """a normal-sized binding with a mac from the stored key is accepted"""
+        mac_key = "bWFjX2tleV9tYWNfa2V5X21hY19rZXlfbWFjX2tleV8"
+        self.eabhandler.return_value.__enter__.return_value.mac_key_get.return_value = (
+            mac_key
+        )
+        self.assertEqual(
+            (200, None, None), self._eab_check(self._eab_binding(mac_key, "HS256"))
         )
 
 
@@ -1182,9 +1366,16 @@ class TestAccount(unittest.TestCase):
 
     def test_074__rollover_account_key_validation_success(self):
         """test _rollover_account_key success persists jwk and alg"""
-        self.account.repository.update_account.return_value = True
-        with patch.object(
-            self.account, "_validate_key_change", return_value=(200, None, None)
+        self.account.repository.update_account_key.return_value = True
+        with (
+            patch.object(
+                self.account, "_validate_key_change", return_value=(200, None, None)
+            ),
+            patch.object(
+                self.account,
+                "_old_key_compare",
+                return_value=(200, None, None, "old-jwk"),
+            ),
         ):
             code, message, detail = self.account._rollover_account_key(
                 "test_account",
@@ -1193,12 +1384,11 @@ class TestAccount(unittest.TestCase):
                 {},
             )
             self.assertEqual(code, 200)
-            self.account.repository.update_account.assert_called_once_with(
-                {
-                    "name": "test_account",
-                    "jwk": json.dumps({"kty": "EC", "crv": "P-256"}),
-                    "alg": "ES256",
-                }
+            self.account.repository.update_account_key.assert_called_once_with(
+                "test_account",
+                json.dumps({"kty": "EC", "crv": "P-256"}),
+                "old-jwk",
+                "ES256",
             )
 
     def test_075__rollover_account_key_validation_failure(self):
@@ -1217,32 +1407,47 @@ class TestAccount(unittest.TestCase):
             )
 
     def test_076__rollover_account_key_failure(self):
-        """test _rollover_account_key failure"""
-        self.account.repository.update_account.return_value = False
-        with patch.object(
-            self.account, "_validate_key_change", return_value=(200, None, None)
+        """a lost key-change CAS is rejected as a stale oldKey"""
+        self.account.repository.update_account_key.return_value = False
+        with (
+            patch.object(
+                self.account, "_validate_key_change", return_value=(200, None, None)
+            ),
+            patch.object(
+                self.account,
+                "_old_key_compare",
+                return_value=(200, None, None, "old-jwk"),
+            ),
         ):
-            with self.assertLogs("test_a2c", level="ERROR") as log_cm:
+            with self.assertLogs("test_a2c", level="WARNING") as log_cm:
                 code, message, detail = self.account._rollover_account_key(
                     "test_account", {}, {"jwk": {"foo": "bar"}}, {}
                 )
-                self.assertEqual(code, 500)
-                self.assertEqual(message, self.account.err_msg_dic["serverinternal"])
-                self.assertIn(detail, "Key rollover failed")
+                self.assertEqual(code, 401)
+                self.assertEqual(message, self.account.err_msg_dic["unauthorized"])
+                self.assertEqual(detail, "wrong public key")
             self.assertIn(
-                "ERROR:test_a2c:Key rollover failed for account: test_account",
+                "WARNING:test_a2c:Key rollover failed: account key already replaced "
+                "account=test_account",
                 log_cm.output[0],
             )
 
     def test_077__rollover_account_key_exception(self):
         """test _rollover_account_key exception"""
-        self.account.repository.update_account.side_effect = Exception("DB error")
-        with patch.object(
-            self.account, "_validate_key_change", return_value=(200, None, None)
+        self.account.repository.update_account_key.side_effect = Exception("DB error")
+        with (
+            patch.object(
+                self.account, "_validate_key_change", return_value=(200, None, None)
+            ),
+            patch.object(
+                self.account,
+                "_old_key_compare",
+                return_value=(200, None, None, "old-jwk"),
+            ),
         ):
             with self.assertLogs("test_a2c", level="CRITICAL") as log_cm:
                 code, message, detail = self.account._rollover_account_key(
-                    "test_account", {}, {}, {}
+                    "test_account", {}, {"jwk": {"foo": "bar"}}, {}
                 )
                 self.assertEqual(code, 500)
                 self.assertEqual(message, self.account.err_msg_dic["serverinternal"])
@@ -1252,9 +1457,16 @@ class TestAccount(unittest.TestCase):
 
     def test_078__validate_key_change_success(self):
         """test _validate_key_change success"""
+        old_key = {"kty": "EC", "crv": "P-256", "x": "aa", "y": "bb", "alg": "ES256"}
         protected = {"url": "test", "kid": "kid"}
         inner_protected = {"jwk": {}, "url": "test"}
-        inner_payload = {"account": "kid"}
+        inner_payload = {"account": "kid", "oldkey": old_key}
+        self.account.repository.lookup_account.return_value = {
+            "jwk": json.dumps(
+                {key: value for key, value in old_key.items() if key != "alg"}
+            ),
+            "alg": "ES256",
+        }
         with patch.object(self.account, "_lookup_account_by_field", return_value=None):
             code, message, detail = self.account._validate_key_change(
                 "test_account", protected, inner_protected, inner_payload
@@ -2224,11 +2436,10 @@ class TestAccount(unittest.TestCase):
             "account": "kid",
             "oldkey": {"kty": "EC", "crv": "P-256", "x": "aa", "y": "bb"},
         }
-        self.account.repository.load_jwk.return_value = {
-            "kty": "EC",
-            "crv": "P-256",
-            "x": "cc",
-            "y": "dd",
+        self.account.repository.lookup_account.return_value = {
+            "jwk": json.dumps(
+                {"kty": "EC", "crv": "P-256", "x": "cc", "y": "dd"}
+            ),
             "alg": "ES256",
         }
         with patch.object(self.account, "_lookup_account_by_field", return_value=None):
@@ -2243,81 +2454,102 @@ class TestAccount(unittest.TestCase):
 
     def test_126__old_key_compare_copies_missing_alg(self):
         """an oldKey without alg matches the stored key"""
-        stored = {"kty": "RSA", "n": "aa", "e": "AQAB", "alg": "RS256"}
-        self.account.repository.load_jwk.return_value = stored
-        code, message, detail = self.account._old_key_compare(
+        stored = {"kty": "RSA", "n": "aa", "e": "AQAB"}
+        stored_jwk = json.dumps(stored)
+        self.account.repository.lookup_account.return_value = {
+            "jwk": stored_jwk,
+            "alg": "RS256",
+        }
+        code, message, detail, jwk_old = self.account._old_key_compare(
             "test_account", {"kty": "RSA", "n": "aa", "e": "AQAB"}
         )
-        self.assertEqual((200, None, None), (code, message, detail))
+        self.assertEqual(
+            (200, None, None, stored_jwk), (code, message, detail, jwk_old)
+        )
 
     def test_127__old_key_compare_accepts_ecdsa_alg(self):
         """ECDSA in oldKey matches a stored ES* alg"""
-        self.account.repository.load_jwk.return_value = {
-            "kty": "EC",
-            "crv": "P-256",
-            "x": "aa",
-            "y": "bb",
+        stored_jwk = json.dumps(
+            {"kty": "EC", "crv": "P-256", "x": "aa", "y": "bb"}
+        )
+        self.account.repository.lookup_account.return_value = {
+            "jwk": stored_jwk,
             "alg": "ES256",
         }
-        code, message, detail = self.account._old_key_compare(
+        code, message, detail, jwk_old = self.account._old_key_compare(
             "test_account",
             {"kty": "EC", "crv": "P-256", "x": "aa", "y": "bb", "alg": "ECDSA"},
         )
-        self.assertEqual((200, None, None), (code, message, detail))
+        self.assertEqual(
+            (200, None, None, stored_jwk), (code, message, detail, jwk_old)
+        )
 
     def test_128__old_key_compare_database_error(self):
         """a database error while loading the current key fails closed"""
-        self.account.repository.load_jwk.side_effect = Exception("db down")
+        self.account.repository.lookup_account.side_effect = Exception("db down")
         with self.assertLogs("test_a2c", level="CRITICAL") as log_cm:
-            code, message, detail = self.account._old_key_compare(
+            code, message, detail, jwk_old = self.account._old_key_compare(
                 "test_account", {"kty": "EC"}
             )
         self.assertEqual(code, 500)
         self.assertEqual(message, self.account.err_msg_dic["serverinternal"])
         self.assertEqual(detail, "Database error")
+        self.assertIsNone(jwk_old)
         self.assertIn("db down", log_cm.output[0])
 
     def test_129__rollover_account_key_persists_mldsa_alg(self):
         """keyChange to ML-DSA updates account.alg from the inner protected header"""
-        self.account.repository.update_account.return_value = True
+        self.account.repository.update_account_key.return_value = True
         inner_protected = {
             "alg": "ML-DSA-65",
             "jwk": {"kty": "AKP", "alg": "ML-DSA-65", "pub": "x"},
         }
-        with patch.object(
-            self.account, "_validate_key_change", return_value=(200, None, None)
+        with (
+            patch.object(
+                self.account, "_validate_key_change", return_value=(200, None, None)
+            ),
+            patch.object(
+                self.account,
+                "_old_key_compare",
+                return_value=(200, None, None, "old-jwk"),
+            ),
         ):
             code, _message, _detail = self.account._rollover_account_key(
                 "test_account", {}, inner_protected, {}
             )
         self.assertEqual(code, 200)
-        self.account.repository.update_account.assert_called_once_with(
-            {
-                "name": "test_account",
-                "jwk": json.dumps(inner_protected["jwk"]),
-                "alg": "ML-DSA-65",
-            }
+        self.account.repository.update_account_key.assert_called_once_with(
+            "test_account",
+            json.dumps(inner_protected["jwk"]),
+            "old-jwk",
+            "ML-DSA-65",
         )
 
     def test_130__rollover_account_key_alg_fallback_from_jwk(self):
         """when protected alg is missing, use jwk.alg (AKP)"""
-        self.account.repository.update_account.return_value = True
+        self.account.repository.update_account_key.return_value = True
         inner_protected = {
             "jwk": {"kty": "AKP", "alg": "ML-DSA-44", "pub": "x"},
         }
-        with patch.object(
-            self.account, "_validate_key_change", return_value=(200, None, None)
+        with (
+            patch.object(
+                self.account, "_validate_key_change", return_value=(200, None, None)
+            ),
+            patch.object(
+                self.account,
+                "_old_key_compare",
+                return_value=(200, None, None, "old-jwk"),
+            ),
         ):
             code, _message, _detail = self.account._rollover_account_key(
                 "test_account", {}, inner_protected, {}
             )
         self.assertEqual(code, 200)
-        self.account.repository.update_account.assert_called_once_with(
-            {
-                "name": "test_account",
-                "jwk": json.dumps(inner_protected["jwk"]),
-                "alg": "ML-DSA-44",
-            }
+        self.account.repository.update_account_key.assert_called_once_with(
+            "test_account",
+            json.dumps(inner_protected["jwk"]),
+            "old-jwk",
+            "ML-DSA-44",
         )
 
     def test_131__key_change_alg_prefers_protected_header(self):
@@ -2333,6 +2565,103 @@ class TestAccount(unittest.TestCase):
         """no algorithm when protected alg is absent and jwk is not an object"""
         self.assertIsNone(self.account._key_change_alg({"jwk": "not-a-jwk"}))
         self.assertIsNone(self.account._key_change_alg({}))
+
+    def test_140__deactivate_account_jwk_marker(self):
+        """jwk is a unique column - each account needs a marker of its own"""
+        with patch.object(
+            self.account.repository, "update_account", return_value=True
+        ) as mock_update:
+            with patch(
+                "acme2certifier.acme_srv.account.uts_now", return_value=1543640400
+            ):
+                self.account._deactivate_account("account1")
+                self.account._deactivate_account("account2")
+        jwk_list = [call.args[0]["jwk"] for call in mock_update.call_args_list]
+        self.assertEqual(
+            [
+                "DEACTIVATED account1 2018-12-01T05:00:00Z",
+                "DEACTIVATED account2 2018-12-01T05:00:00Z",
+            ],
+            jwk_list,
+        )
+
+    def test_151__old_key_compare_missing_account(self):
+        """a missing stored key fails closed"""
+        self.account.repository.lookup_account.return_value = {}
+        code, message, detail, jwk_old = self.account._old_key_compare(
+            "test_account", {"kty": "EC"}
+        )
+        self.assertEqual(401, code)
+        self.assertEqual(self.account.err_msg_dic["unauthorized"], message)
+        self.assertEqual("wrong public key", detail)
+        self.assertIsNone(jwk_old)
+
+    def test_152__rollover_account_key_stale_old_key_after_validate(self):
+        """a key replaced after validation is rejected before the write"""
+        with (
+            patch.object(
+                self.account, "_validate_key_change", return_value=(200, None, None)
+            ),
+            patch.object(
+                self.account,
+                "_old_key_compare",
+                return_value=(
+                    401,
+                    self.account.err_msg_dic["unauthorized"],
+                    "wrong public key",
+                    None,
+                ),
+            ),
+        ):
+            code, message, detail = self.account._rollover_account_key(
+                "test_account", {}, {"jwk": {"foo": "bar"}}, {}
+            )
+        self.assertEqual(401, code)
+        self.assertEqual(self.account.err_msg_dic["unauthorized"], message)
+        self.assertEqual("wrong public key", detail)
+        self.account.repository.update_account_key.assert_not_called()
+
+    def test_153__rollover_account_key_overlapping_cas(self):
+        """only the writer that still holds oldKey stores a new key"""
+        stored = {"jwk": json.dumps({"kty": "EC", "x": "aa"}), "alg": "ES256"}
+
+        def _lookup(_field, _value):
+            return dict(stored)
+
+        def _cas(_name, new_jwk, jwk_old, alg):
+            if stored["jwk"] != jwk_old:
+                return False
+            stored["jwk"] = new_jwk
+            stored["alg"] = alg
+            return True
+
+        self.account.repository.lookup_account.side_effect = _lookup
+        self.account.repository.update_account_key.side_effect = _cas
+        old_key = {"kty": "EC", "x": "aa"}
+        protected = {"url": "test", "kid": "kid"}
+        with patch.object(self.account, "_lookup_account_by_field", return_value=None):
+            cmp_a = self.account._old_key_compare("test_account", dict(old_key))
+            cmp_b = self.account._old_key_compare("test_account", dict(old_key))
+            self.assertEqual(200, cmp_a[0])
+            self.assertEqual(200, cmp_b[0])
+            first = self.account._rollover_account_key(
+                "test_account",
+                protected,
+                {"alg": "ES256", "jwk": {"kty": "EC", "x": "bb"}, "url": "test"},
+                {"account": "kid", "oldkey": dict(old_key)},
+            )
+            second = self.account._rollover_account_key(
+                "test_account",
+                protected,
+                {"alg": "ES256", "jwk": {"kty": "EC", "x": "cc"}, "url": "test"},
+                {"account": "kid", "oldkey": dict(old_key)},
+            )
+        self.assertEqual((200, None, None), first)
+        self.assertEqual(
+            (401, self.account.err_msg_dic["unauthorized"], "wrong public key"),
+            second,
+        )
+        self.assertEqual("bb", json.loads(stored["jwk"])["x"])
 
 
 if __name__ == "__main__":

@@ -5,6 +5,7 @@
 from threading import Thread
 from typing import Any, Optional
 
+from acme2certifier.acme_srv.db_handler import close_thread_connections
 from acme2certifier.acme_srv.helpers.otel import context_attach, context_capture
 
 
@@ -28,6 +29,9 @@ class ThreadWithReturnValue(Thread):
                     self._return = self._target(*self._args, **self._kwargs)
                 except Exception as err:
                     self._exception = err
+                finally:
+                    # nobody else can close this thread's own DB connection
+                    close_thread_connections()
 
     def join(self, timeout: int = None) -> Any:
         Thread.join(self, timeout=timeout)

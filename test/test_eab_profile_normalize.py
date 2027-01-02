@@ -111,6 +111,46 @@ class TestEabProfileNormalize(unittest.TestCase):
 
         self.assertEqual(_Handler().eab_profile_get("csr"), {})
 
+    def test_010_kid_entry_require(self):
+        """Strict lookup raises if the kid is not a key of the store"""
+        from acme2certifier.acme_srv.helpers.eab_profile import (
+            EabProfileLookupError,
+            eab_profile_kid_entry_require,
+        )
+
+        profiles = {"keyid_01": {"hmac": "mac", "Order": {"foo": "bar"}}}
+        self.assertIn("order", eab_profile_kid_entry_require(profiles, "keyid_01"))
+        self.assertEqual(eab_profile_kid_entry_require(profiles, None), {})
+        for store in (profiles, {}, None):
+            with self.assertRaises(EabProfileLookupError):
+                eab_profile_kid_entry_require(store, "missing")
+
+    def test_011_mixin_kid_not_in_profile_store(self):
+        """Mixin lookups raise for enrollment and stay lenient for revocation"""
+        import logging
+        from acme2certifier.acme_srv.helpers.eab_profile import (
+            EabProfileLookupError,
+            EabProfileMixin,
+        )
+
+        class _Handler(EabProfileMixin):
+            def __init__(self):
+                self.logger = logging.getLogger("test_a2c")
+
+            def key_file_load(self):
+                return {}
+
+            def eab_kid_get(self, _csr, revocation=False):
+                return "kid"
+
+        handler = _Handler()
+        with self.assertRaises(EabProfileLookupError):
+            handler.eab_profile_get("csr")
+        with self.assertRaises(EabProfileLookupError):
+            handler.cahandler_name_get("csr")
+        self.assertEqual(handler.eab_profile_get("cert", revocation=True), {})
+        self.assertIsNone(handler.cahandler_name_get("cert", revocation=True))
+
 
 if __name__ == "__main__":
     unittest.main()

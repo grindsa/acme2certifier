@@ -391,6 +391,7 @@ class TestA2CSchemaUpdate(unittest.TestCase):
         self.assertEqual(mod.run_django_schema_update(), 1)
         stdout = [c[0][0] for c in mock_print.call_args_list]
         self.assertIn("Django database update completed with errors.", stdout)
+        mock_ver.assert_not_called()
 
     @patch("acme2certifier.tools.a2c_schema_update.update_db_version")
     @patch("acme2certifier.tools.a2c_schema_update.update_status_fields")
@@ -409,6 +410,7 @@ class TestA2CSchemaUpdate(unittest.TestCase):
         mock_ver.return_value = True
 
         self.assertEqual(mod.run_django_schema_update(), 1)
+        mock_ver.assert_not_called()
 
     @patch("acme2certifier.tools.a2c_schema_update.main")
     @patch("acme2certifier.tools.a2c_schema_update.sys.exit")
@@ -513,6 +515,52 @@ class TestA2CSchemaUpdate(unittest.TestCase):
             )
         mock_exit.assert_called()
         self.assertIn(mock_exit.call_args[0][0], (0, 1))
+
+    @patch(
+        "acme2certifier.tools.a2c_schema_update.update_db_version", return_value=False
+    )
+    @patch(
+        "acme2certifier.tools.a2c_schema_update.update_status_fields", return_value=True
+    )
+    @patch("acme2certifier.tools.a2c_schema_update.run_migrations", return_value=True)
+    @patch("acme2certifier.tools.a2c_schema_update.setup_django", return_value=True)
+    @patch("builtins.print")
+    def test_032_run_django_db_version_failure(
+        self, mock_print, mock_setup, mock_migrations, mock_status, mock_ver
+    ):
+        """run_django_schema_update fails when dbversion cannot be written"""
+        from acme2certifier.tools import a2c_schema_update as mod
+
+        self.assertEqual(mod.run_django_schema_update(), 1)
+        mock_ver.assert_called_once()
+        stdout = [c[0][0] for c in mock_print.call_args_list]
+        self.assertIn("Django database update completed with errors.", stdout)
+
+    @patch("builtins.print")
+    def test_033_update_status_fields_fixed_ids(self, mock_print):
+        """update_status_fields seeds every status with the id of the fixture"""
+        from acme2certifier.tools import a2c_schema_update as mod
+
+        mock_status = MagicMock()
+        # the first row fails: the seven rows behind it have to keep their ids
+        mock_status.objects.update_or_create.side_effect = [
+            Exception("database is locked")
+        ] + [(MagicMock(), True)] * 7
+        mod.Status = mock_status
+
+        self.assertFalse(mod.update_status_fields())
+        self.assertEqual(
+            mock_status.objects.update_or_create.call_args_list,
+            [
+                call(name=name, defaults={"id": pk, "name": name})
+                for pk, name in enumerate(mod.STATUS_LIST, start=1)
+            ],
+        )
+        self.assertEqual(
+            mod.STATUS_LIST.index("valid") + 1, 5, "jwk_load expects valid to be id 5"
+        )
+        printed = " ".join(str(c) for c in mock_print.call_args_list)
+        self.assertIn("Error updating status 'invalid' (id 1)", printed)
 
 
 if __name__ == "__main__":

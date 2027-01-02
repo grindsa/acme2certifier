@@ -89,12 +89,12 @@ challenge_validation_disable: True
 ## 4. Django database and runserver
 
 ```bash
-a2c-manage migrate
+a2c-schema-update --mode django
 a2c-manage loaddata status
 a2c-manage runserver 0.0.0.0:80
 ```
 
-Equivalent: `python3 -m acme2certifier.tools.a2c_manage …`. One-shot migrate + status seed: `a2c-schema-update --mode django`.
+Equivalent: `python3 -m acme2certifier.tools.a2c_schema_update --mode django` / `python3 -m acme2certifier.tools.a2c_manage …`. `a2c-schema-update` runs the migrations, seeds the status table and, only when both succeeded, records `housekeeping.dbversion`; `a2c-manage migrate` and `loaddata status` on their own never record the version.
 
 SQLite file: `$ACME2CERTIFIER_BASE_DIR/db.sqlite3` (gitignored).
 

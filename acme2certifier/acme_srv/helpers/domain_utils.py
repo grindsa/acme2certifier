@@ -5,7 +5,7 @@ import logging
 from typing import List, Optional, Tuple
 import idna
 from .csr import csr_san_get, csr_cn_get
-from .validation import validate_ip, validate_network
+from .validation import _dns_name_valid, validate_ip, validate_network
 
 
 def encode_domain(logger, domain: str) -> bytes:
@@ -20,7 +20,12 @@ def encode_domain(logger, domain: str) -> bytes:
     try:
         encoded_domain = idna.encode(domain)
     except Exception as err:
-        logger.error(f"Invalid domain format in csr: {err}")
+        if _dns_name_valid(domain):
+            # a plain letter-digit-hyphen hostname needs no IDNA conversion; keep
+            # it as it is when IDNA2008 refuses it (e.g. eu--west.example.com)
+            encoded_domain = domain.encode("ascii")
+        else:
+            logger.error(f"Invalid domain format in csr: {err}")
 
     return encoded_domain
 
@@ -52,13 +57,19 @@ def pattern_check(logger, domain, pattern):
     """compare domain to whitelist returns false if not matching"""
     logger.debug("Helper.pattern_check(%s, %s)", domain, pattern)
 
-    pattern = pattern.lower().strip()
+    # a trailing DNS root dot names the same host: host.foo.bar. equals host.foo.bar
+    if isinstance(domain, str):
+        domain = domain.strip().rstrip(".")
+    pattern = pattern.lower().strip().rstrip(".")
     encoded_pattern = encode_domain(logger, pattern)
     encoded_domain = encode_domain(logger, domain)
 
     result = False
     if encoded_pattern:
-        if pattern.startswith("*."):
+        if not encoded_domain:
+            # idna could not encode the domain - such a name is on no list
+            logger.debug("Helper.pattern_check(): domain cannot be encoded")
+        elif pattern.startswith("*."):
             result = wildcard_domain_check(
                 logger, domain, encoded_domain, encoded_pattern
             )
@@ -119,7 +130,8 @@ def is_domain_whitelisted(
 
     result = False
     if domain:
-        domain = domain.lower().strip()
+        # a trailing DNS root dot names the same host: host.foo.bar. equals host.foo.bar
+        domain = domain.lower().strip().rstrip(".")
         for pattern in whitelist:
             # corner-case blank entry
             if not pattern:
@@ -256,6 +268,7 @@ def allowed_domainlist_check(
     allowed_domain_list: List[str],
     allow_shortname_from_fqdn: bool = False,
     shortname_denylist: Optional[List[str]] = None,
+    dns_only: bool = False,
 ) -> Optional[str]:
     """check if domain is in allowed domain list"""
     logger.debug(
@@ -266,7 +279,7 @@ def allowed_domainlist_check(
     if not allowed_domain_list:
         return None
 
-    san_list, check_list = sancheck_lists_create(logger, csr)
+    san_list, check_list = sancheck_lists_create(logger, csr, dns_only=dns_only)
     san_list = _san_email_domains_normalize(san_list)
     denylist = shortname_denylist or []
     invalid_domains = [
@@ -295,7 +308,7 @@ def allowed_domainlist_check(
 
 
 def sancheck_lists_create(
-    logger, csr: str, include_cn: bool = True
+    logger, csr: str, include_cn: bool = True, dns_only: bool = False
 ) -> Tuple[List[str], List[str]]:
     """create lists for san check"""
     logger.debug("Helper.sancheck_lists_create()")
@@ -310,7 +323,12 @@ def sancheck_lists_create(
         for san in _san_list:
             try:
                 # SAN list must be modified/filtered)
-                _san_type, san_value = san.lower().split(":")
+                if dns_only:
+                    san_type, san_value = san.lower().split(":", 1)
+                    if san_type == "ip":
+                        continue
+                else:
+                    _san_type, san_value = san.lower().split(":")
                 san_list.append(san_value)
             except Exception:
                 # force check to fail as something went wrong during parsing
@@ -326,7 +344,9 @@ def sancheck_lists_create(
 
         if cn:
             cn = cn.lower()
-            if cn not in san_list:
+            if dns_only and validate_ip(logger, cn):
+                cn = None
+            if cn and cn not in san_list:
                 # append cn to san_list
                 logger.debug("Helper.sancheck_lists_create()): append cn to san_list")
                 san_list.append(cn)

@@ -3,6 +3,7 @@
 """unittests for threadwithreturnvalue.py"""
 
 import unittest
+from unittest.mock import patch
 
 from acme2certifier.acme_srv.threadwithreturnvalue import ThreadWithReturnValue
 
@@ -47,6 +48,30 @@ class TestThreadWithReturnValue(unittest.TestCase):
         with self.assertRaises(ValueError) as ctx:
             thread.join()
         self.assertEqual(str(ctx.exception), "boom")
+
+    @patch("acme2certifier.acme_srv.threadwithreturnvalue.close_thread_connections")
+    def test_005_run_closes_db_connections(self, mock_close) -> None:
+        """the thread releases its DB connections after the target returned"""
+        calls: list[str] = []
+        mock_close.side_effect = lambda: calls.append("close")
+
+        thread = ThreadWithReturnValue(target=lambda: calls.append("target"))
+        thread.start()
+        thread.join()
+        self.assertEqual(calls, ["target", "close"])
+
+    @patch("acme2certifier.acme_srv.threadwithreturnvalue.close_thread_connections")
+    def test_006_run_closes_db_connections_on_exception(self, mock_close) -> None:
+        """the thread releases its DB connections when the target raised"""
+
+        def _target() -> None:
+            raise ValueError("boom")
+
+        thread = ThreadWithReturnValue(target=_target)
+        thread.start()
+        with self.assertRaises(ValueError):
+            thread.join()
+        mock_close.assert_called_once_with()
 
 
 if __name__ == "__main__":

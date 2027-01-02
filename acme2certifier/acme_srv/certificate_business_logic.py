@@ -80,6 +80,14 @@ class CertificateBusinessLogic:
                     code = 400
                     error = self.err_msg_dic.get("badcsr", "Invalid CSR")
                     detail = "CSR format is invalid"
+                elif not csr_obj.is_signature_valid:
+                    # proof of possession: the CSR must be signed by the key it carries
+                    self.logger.warning(
+                        "CSR validation failed: self-signature does not verify"
+                    )
+                    code = 400
+                    error = self.err_msg_dic.get("badcsr", "Invalid CSR")
+                    detail = "CSR signature is invalid"
         except Exception as err:
             self.logger.error(f"CSR validation error: {err}")
             code = 500

@@ -36,7 +36,18 @@ class _BoundCAHandlerInstance:
             self._section,
         )
         self._token = cahandler_config_section_set(self._section, logger)
-        return self._handler.__enter__()
+        try:
+            return self._handler.__enter__()
+        except BaseException:
+            # Python skips __exit__() when __enter__() raises, so undo the
+            # binding here or it sticks to this (reused) worker thread
+            self.logger.debug(
+                "BoundCAHandlerInstance.__enter__() failed, clearing config section %r",
+                self._section,
+            )
+            cahandler_config_section_reset(self._token, logger)
+            self._token = None
+            raise
 
     def __exit__(self, *args: Any) -> Any:
         logger = getattr(self._handler, "logger", None)
@@ -290,6 +301,7 @@ class CAHandlerRegistry:
         self.logger = logger
         self.multi_handler = False
         self.default_name: Optional[str] = None
+        self.former_name: Optional[str] = None
         self.handlers: Dict[str, Dict[str, Any]] = {}
         self.profile_cahandler: Dict[str, str] = {}
         self._single_bound: Optional[BoundCAHandler] = None
@@ -359,6 +371,9 @@ class CAHandlerRegistry:
         self.logger.debug(
             "CAHandlerRegistry.load() multi_handler=True default_handler=%r",
             self.default_name,
+        )
+        self.former_name = config_dic.get(
+            "CAhandler", "former_handler", fallback=self.default_name
         )
         self.profile_cahandler = self._profile_cahandler_load(config_dic)
         self._named_handlers_register(config_dic)

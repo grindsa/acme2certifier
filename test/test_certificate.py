@@ -274,6 +274,8 @@ class TestCertificate(unittest.TestCase):
 
         from acme2certifier.acme_srv import certificate
 
+        self.certificate = certificate
+
         # Only pass valid config fields
         self.config = certificate.CertificateConfiguration()
 
@@ -322,6 +324,7 @@ class TestCertificate(unittest.TestCase):
                 "CRITICAL:test_a2c:Enrollment hooks could not be loaded: fail",
                 lcm.output,
             )
+        self.assertIsInstance(self.cert.hooks, self.certificate.HooksUnavailable)
 
     def test_016_load_configuration(self):
         parser = configparser.ConfigParser()
@@ -370,23 +373,41 @@ class TestCertificate(unittest.TestCase):
         with (
             patch.object(self.cert, "_check_for_tnauth_identifiers", return_value=True),
             patch(
-                "acme2certifier.acme_srv.certificate.csr_extensions_get",
-                return_value=["tnauth"],
+                "acme2certifier.acme_srv.certificate.csr_tnauthlist_extension_get",
+                return_value="tnauth",
             ),
             patch(
                 "acme2certifier.acme_srv.certificate.csr_extra_cn_get",
                 return_value=[],
             ),
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_subject_email_get",
+                return_value=[],
+            ),
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_unbound_content_get",
+                return_value=[],
+            ),
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_ca_extensions_get",
+                return_value=[],
+            ),
+            patch.object(self.cert, "_csr_extensions_unreadable", return_value=False),
             patch.object(
                 self.cert,
                 "_validate_identifiers_against_tnauthlist",
                 return_value=["ok"],
             ),
+            patch.object(
+                self.cert,
+                "_validate_csr_name_binding",
+                return_value=[True],
+            ),
         ):
             result = self.cert._load_and_validate_identifiers(
                 {"identifiers": "[]"}, "csr"
             )
-            self.assertEqual(result, ["ok"])
+            self.assertEqual(result, ["ok", True])
 
     def test_019_load_and_validate_identifiers_sans(self):
         self.cert.config.tnauthlist_support = False
@@ -399,6 +420,19 @@ class TestCertificate(unittest.TestCase):
                 "acme2certifier.acme_srv.certificate.csr_extra_cn_get",
                 return_value=[],
             ),
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_subject_email_get",
+                return_value=[],
+            ),
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_unbound_content_get",
+                return_value=[],
+            ),
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_ca_extensions_get",
+                return_value=[],
+            ),
+            patch.object(self.cert, "_csr_extensions_unreadable", return_value=False),
             patch.object(
                 self.cert, "_validate_identifiers_against_sans", return_value=["ok"]
             ),
@@ -560,10 +594,14 @@ class TestCertificate(unittest.TestCase):
                     "cert", "raw", "poll", "cert_name", "order", "csr"
                 )
                 self.assertIsNone(result)
-                self.assertEqual(error, "serverinternal")
+                self.assertEqual(error, (None, "serverinternal", "enrollment failed"))
             self.assertIn(
                 "CRITICAL:test_a2c:Database error: failed to store certificate: DB error",
                 lcm.output,
+            )
+            # the failed enrollment has to end the order
+            self.mock_repository.order_update.assert_called_once_with(
+                {"name": "order", "status": "invalid"}
             )
 
     def test_030_check_identifier_match(self):
@@ -864,7 +902,7 @@ class TestCertificate(unittest.TestCase):
         with (
             patch.object(self.cert, "_check_for_tnauth_identifiers", return_value=True),
             patch(
-                "acme2certifier.acme_srv.certificate.cert_extensions_get",
+                "acme2certifier.acme_srv.certificate.cert_tnauthlist_extension_get",
                 return_value="tnauthlist",
             ),
             patch.object(
@@ -923,7 +961,7 @@ class TestCertificate(unittest.TestCase):
         with (
             patch.object(self.cert, "_check_for_tnauth_identifiers", return_value=True),
             patch(
-                "acme2certifier.acme_srv.certificate.cert_extensions_get",
+                "acme2certifier.acme_srv.certificate.cert_tnauthlist_extension_get",
                 side_effect=Exception("fail"),
             ),
             patch.object(
@@ -1403,7 +1441,7 @@ class TestCertificate(unittest.TestCase):
                     "cert", "raw", "poll", "cert_name", "order", "csr"
                 )
                 self.assertIsNone(result)
-                self.assertEqual(error, "serverinternal")
+                self.assertEqual(error, (None, "serverinternal", "enrollment failed"))
             self.assertIn(
                 "CRITICAL:test_a2c:Database error: failed to store certificate: Database store error",
                 log.output,
@@ -1659,6 +1697,19 @@ class TestCertificate(unittest.TestCase):
                 "acme2certifier.acme_srv.certificate.csr_extra_cn_get",
                 return_value=[],
             ),
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_subject_email_get",
+                return_value=[],
+            ),
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_unbound_content_get",
+                return_value=[],
+            ),
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_ca_extensions_get",
+                return_value=[],
+            ),
+            patch.object(self.cert, "_csr_extensions_unreadable", return_value=False),
         ):
             with self.assertLogs(self.cert.logger, level="ERROR") as lcm:
                 result = self.cert._load_and_validate_identifiers(identifier_dic, csr)
@@ -1677,13 +1728,26 @@ class TestCertificate(unittest.TestCase):
         with (
             patch.object(self.cert, "_check_for_tnauth_identifiers", return_value=True),
             patch(
-                "acme2certifier.acme_srv.certificate.csr_extensions_get",
+                "acme2certifier.acme_srv.certificate.csr_tnauthlist_extension_get",
                 side_effect=Exception("fail"),
             ),
             patch(
                 "acme2certifier.acme_srv.certificate.csr_extra_cn_get",
                 return_value=[],
             ),
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_subject_email_get",
+                return_value=[],
+            ),
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_unbound_content_get",
+                return_value=[],
+            ),
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_ca_extensions_get",
+                return_value=[],
+            ),
+            patch.object(self.cert, "_csr_extensions_unreadable", return_value=False),
         ):
             with self.assertLogs(self.cert.logger, level="WARNING") as lcm:
                 result = self.cert._load_and_validate_identifiers(identifier_dic, csr)
@@ -1710,6 +1774,19 @@ class TestCertificate(unittest.TestCase):
                 "acme2certifier.acme_srv.certificate.csr_extra_cn_get",
                 return_value=[],
             ),
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_subject_email_get",
+                return_value=[],
+            ),
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_unbound_content_get",
+                return_value=[],
+            ),
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_ca_extensions_get",
+                return_value=[],
+            ),
+            patch.object(self.cert, "_csr_extensions_unreadable", return_value=False),
         ):
             with self.assertLogs(self.cert.logger, level="WARNING") as lcm:
                 result = self.cert._load_and_validate_identifiers(identifier_dic, csr)
@@ -2816,6 +2893,7 @@ class TestCertificate(unittest.TestCase):
             mock_debug.assert_any_call(
                 "Certificate._store_certificate_and_update_order: success_hook successful"
             )
+            mock_update.assert_called_once_with({"name": "order", "status": "valid"})
             self.assertEqual(result, 1)
             self.assertIsNone(error)
 
@@ -2826,7 +2904,7 @@ class TestCertificate(unittest.TestCase):
         self.cert.config.ignore_success_hook_failure = False
         with (
             patch.object(self.cert, "_store_certificate_in_database", return_value=1),
-            patch.object(self.cert, "_update_order_status"),
+            patch.object(self.cert, "_update_order_status") as mock_update,
             patch.object(self.cert.logger, "error") as mock_logger_error,
         ):
             result, error = self.cert._store_certificate_and_update_order(
@@ -2836,6 +2914,7 @@ class TestCertificate(unittest.TestCase):
                 "Exception during success_hook execution: %s", unittest.mock.ANY
             )
             self.assertEqual(error, (None, "success_hook_error", "success-hook failed"))
+            mock_update.assert_called_once_with({"name": "order", "status": "invalid"})
 
     def test_193_store_certificate_and_update_order_success_hook_exception_ignore(self):
         # Covers exception in success_hook with ignore_success_hook_failure True (no error returned)
@@ -2844,7 +2923,7 @@ class TestCertificate(unittest.TestCase):
         self.cert.config.ignore_success_hook_failure = True
         with (
             patch.object(self.cert, "_store_certificate_in_database", return_value=1),
-            patch.object(self.cert, "_update_order_status"),
+            patch.object(self.cert, "_update_order_status") as mock_update,
             patch.object(self.cert.logger, "error") as mock_logger_error,
         ):
             result, error = self.cert._store_certificate_and_update_order(
@@ -2853,6 +2932,7 @@ class TestCertificate(unittest.TestCase):
             mock_logger_error.assert_called_with(
                 "Exception during success_hook execution: %s", unittest.mock.ANY
             )
+            mock_update.assert_called_once_with({"name": "order", "status": "valid"})
             self.assertEqual(result, 1)
             self.assertIsNone(error)
 
@@ -3445,7 +3525,7 @@ class TestCertificate(unittest.TestCase):
             mock_ca.revoke.return_value = (400, "alreadyRevoked", "gone")
             mock_cahandler.return_value.__enter__.return_value = mock_ca
             result = self.cert._process_certificate_revocation("acc", payload)
-            self.assertEqual(result, (400, "alreadyRevoked", "gone"))
+            self.assertEqual(result, (400, "serverinternal", "revocation failed"))
         self.assertIn(
             "ERROR:test_a2c:Certificate revoke failed: CA returned code=400 type=alreadyRevoked detail=gone account=acc",
             log.output,
@@ -3555,7 +3635,7 @@ class TestCertificate(unittest.TestCase):
         )
 
     def test_231_load_and_validate_identifiers_sans_non_strict(self):
-        """Non-strict path uses csr_san_get"""
+        """Non-strict path uses csr_san_get and checks the CSR names one-way"""
         self.cert.config.tnauthlist_support = False
         self.cert.config.csr_binding_strict = False
         with (
@@ -3567,6 +3647,23 @@ class TestCertificate(unittest.TestCase):
                 "acme2certifier.acme_srv.certificate.csr_extra_cn_get",
                 return_value=[],
             ),
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_subject_email_get",
+                return_value=[],
+            ),
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_unbound_content_get",
+                return_value=[],
+            ),
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_ca_extensions_get",
+                return_value=[],
+            ),
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_bound_names_get",
+                return_value={("dns", "foo.example.com")},
+            ) as mock_bound,
+            patch.object(self.cert, "_csr_extensions_unreadable", return_value=False),
             patch.object(
                 self.cert, "_validate_identifiers_against_sans", return_value=[True]
             ) as mock_validate,
@@ -3574,8 +3671,9 @@ class TestCertificate(unittest.TestCase):
             result = self.cert._load_and_validate_identifiers(
                 {"identifiers": '[{"type":"dns","value":"foo.example.com"}]'}, "csr"
             )
-        self.assertEqual(result, [True])
+        self.assertEqual(result, [True, True])
         mock_san.assert_called_once()
+        mock_bound.assert_called_once()
         mock_validate.assert_called_once()
 
     def test_232_order_identifier_set_skips_incomplete(self):
@@ -3685,10 +3783,16 @@ class TestCertificate(unittest.TestCase):
         registry = MagicMock()
         registry.resolve.return_value = bound
         self.cert.cahandler_registry = registry
-        with patch(
-            "acme2certifier.acme_srv.certificate.cahandler_lookup",
-            return_value="openssl",
-        ) as mock_lookup:
+        with (
+            patch(
+                "acme2certifier.acme_srv.certificate.cahandler_lookup",
+                return_value="openssl",
+            ) as mock_lookup,
+            patch(
+                "acme2certifier.acme_srv.certificate.profile_lookup",
+                return_value=None,
+            ),
+        ):
             result = self.cert._resolve_cahandler(cert_raw="certraw", revocation=True)
         self.assertIs(result, bound)
         mock_lookup.assert_called_once_with(self.logger, cert_raw="certraw")
@@ -3722,17 +3826,20 @@ class TestCertificate(unittest.TestCase):
         )
 
     def test_239_resolve_cahandler_order_lookup_exception(self):
-        """Order lookup failures are logged and resolve with empty stored name."""
-        bound = MagicMock()
+        """Order lookup failures do not resolve the default handler."""
         registry = MagicMock()
-        registry.resolve.return_value = bound
         self.cert.cahandler_registry = registry
         self.cert.repository.order_lookup.side_effect = Exception("db fail")
-        with self.assertLogs("test_a2c", level="WARNING") as lcm:
+        with self.assertLogs("test_a2c", level="ERROR") as lcm:
             result = self.cert._resolve_cahandler(order_name="ord1")
-        self.assertIs(result, bound)
+        self.assertIsNone(result)
+        registry.resolve.assert_not_called()
         self.assertIn(
-            "WARNING:test_a2c:Failed to load order profile/cahandler for ord1: db fail",
+            "ERROR:test_a2c:Failed to load order profile/cahandler for ord1: db fail",
+            lcm.output,
+        )
+        self.assertIn(
+            "ERROR:test_a2c:Certificate._resolve_cahandler: handler lookup failed: db fail",
             lcm.output,
         )
 
@@ -4036,7 +4143,9 @@ class TestCertificate(unittest.TestCase):
             result = self.cert.poll_certificate_status("cert", "poll", "csr", "order")
         self.assertEqual(1, result)
         mock_rewrite.assert_called_once_with(None, "bundle", "raw", factory, "csr")
-        mock_ok.assert_called_once_with("cert", "rewritten", "raw", "order")
+        mock_ok.assert_called_once_with(
+            "cert", "rewritten", "raw", "order", "poll", "csr"
+        )
 
     def test_259_poll_certificate_status_rewrite_failure(self):
         """poll rewrite failure is handled as a failed poll"""
@@ -4525,6 +4634,1076 @@ class TestCertificate(unittest.TestCase):
             mock_update.assert_called_with({"name": "order1", "status": "invalid"})
             mock_store.assert_called_with("cert1", detail, None)
             self.assertEqual(result, (None, "serverinternal", detail))
+
+    def test_285_load_and_validate_identifiers_unbound_content(self):
+        """CSR attributes or extensions outside of binding fail the identifier check"""
+        self.cert.config.tnauthlist_support = True
+        for identifiers, tnauthlist in (
+            ('[{"type": "dns", "value": "foo.example.com"}]', False),
+            ('[{"type": "tnauthlist", "value": "foo"}]', True),
+        ):
+            with (
+                patch(
+                    "acme2certifier.acme_srv.certificate.csr_extra_cn_get",
+                    return_value=[],
+                ),
+                patch(
+                    "acme2certifier.acme_srv.certificate.csr_subject_email_get",
+                    return_value=[],
+                ),
+                patch(
+                    "acme2certifier.acme_srv.certificate.csr_unbound_content_get",
+                    return_value=["extension:1.3.6.1.4.1.311.25.2"],
+                ) as mock_unbound,
+                patch.object(
+                    self.cert, "_csr_extensions_unreadable", return_value=False
+                ),
+                patch.object(
+                    self.cert, "_validate_identifiers_against_tnauthlist"
+                ) as mock_tnauthlist,
+                patch.object(
+                    self.cert, "_validate_identifiers_against_sans"
+                ) as mock_sans,
+            ):
+                with self.assertLogs(self.cert.logger, level="WARNING") as lcm:
+                    result = self.cert._load_and_validate_identifiers(
+                        {"identifiers": identifiers}, "csr"
+                    )
+                self.assertEqual(result, [False])
+                mock_unbound.assert_called_once_with(
+                    self.cert.logger, "csr", tnauthlist=tnauthlist
+                )
+                mock_tnauthlist.assert_not_called()
+                mock_sans.assert_not_called()
+            self.assertIn(
+                "WARNING:test_a2c:CSR contains attributes or extensions not covered by ACME binding: ['extension:1.3.6.1.4.1.311.25.2']",
+                lcm.output,
+            )
+
+    def test_286_csr_content_unbound_unreadable(self):
+        """CSR attributes or extensions which cannot be read are unbound"""
+        with patch(
+            "acme2certifier.acme_srv.certificate.csr_unbound_content_get",
+            side_effect=Exception("fail"),
+        ):
+            with self.assertLogs(self.cert.logger, level="WARNING") as lcm:
+                self.assertTrue(self.cert._csr_content_unbound("csr"))
+        self.assertIn(
+            "WARNING:test_a2c:Error while reading CSR attributes and extensions: fail",
+            lcm.output,
+        )
+        with patch(
+            "acme2certifier.acme_srv.certificate.csr_unbound_content_get",
+            return_value=[],
+        ):
+            self.assertFalse(self.cert._csr_content_unbound("csr"))
+
+    def test_287_csr_names_in_order(self):
+        """_csr_names_in_order: a CSR name outside the order is reported"""
+        identifiers = [
+            {"type": "dns", "value": "foo.example.com"},
+            {"type": "dns", "value": "bar.example.com"},
+        ]
+        with patch(
+            "acme2certifier.acme_srv.certificate.csr_bound_names_get",
+            return_value={("dns", "foo.example.com")},
+        ):
+            self.assertTrue(self.cert._csr_names_in_order(identifiers, "csr"))
+        with patch(
+            "acme2certifier.acme_srv.certificate.csr_bound_names_get",
+            return_value={("dns", "foo.example.com"), ("dns", "cn.example.com")},
+        ):
+            with self.assertLogs("test_a2c", level="WARNING") as lcm:
+                self.assertFalse(self.cert._csr_names_in_order(identifiers, "csr"))
+        self.assertIn(
+            "WARNING:test_a2c:CSR/order identifier mismatch: bound_only={('dns', 'cn.example.com')}",
+            lcm.output,
+        )
+
+    def test_288_validate_identifiers_against_tnauthlist_skips_name_identifiers(self):
+        """Mixed orders match only TNAuthList identifiers against the extension."""
+        identifier_dic = {
+            "identifiers": (
+                '[{"type": "dns", "value": "ok.example"},'
+                ' {"type": "tnauthlist", "value": "abc"}]'
+            )
+        }
+        result = self.cert._validate_identifiers_against_tnauthlist(
+            identifier_dic, ["abc"]
+        )
+        self.assertEqual(result, [True])
+
+    def test_289_name_identifiers_filters_tnauthlist(self):
+        """Name binding sees dns/ip/email identifiers only."""
+        identifiers = [
+            {"type": "dns", "value": "ok.example"},
+            {"type": "tnauthlist", "value": "abc"},
+            {"type": "ip", "value": "192.0.2.10"},
+        ]
+        self.assertEqual(
+            self.cert._name_identifiers(identifiers),
+            [
+                {"type": "dns", "value": "ok.example"},
+                {"type": "ip", "value": "192.0.2.10"},
+            ],
+        )
+
+    def test_290_csr_name_binding_tnauthlist_only_rejects_names(self):
+        """A TNAuthList-only order rejects CSR names."""
+        with patch(
+            "acme2certifier.acme_srv.certificate.csr_bound_names_get",
+            return_value={("dns", "payroll.corp.test")},
+        ):
+            with self.assertLogs("test_a2c", level="WARNING") as lcm:
+                self.assertEqual(
+                    self.cert._validate_csr_name_binding([], "csr"), [False]
+                )
+        self.assertTrue(
+            any(
+                "CSR names are not covered by the TNAuthList order:" in line
+                for line in lcm.output
+            )
+        )
+
+    def test_291_csr_name_binding_tnauthlist_only_allows_nameless_csr(self):
+        """A TNAuthList-only order accepts a CSR without names."""
+        with patch(
+            "acme2certifier.acme_srv.certificate.csr_bound_names_get",
+            return_value=set(),
+        ):
+            self.assertEqual(self.cert._validate_csr_name_binding([], "csr"), [True])
+
+    def test_292_validate_certificate_authorization_mixed_order(self):
+        """Revocation of a mixed order checks TNAuthList and certificate names."""
+        self.cert.config.tnauthlist_support = True
+        identifier_dic = {
+            "identifiers": (
+                '[{"type": "dns", "value": "ok.example"},'
+                ' {"type": "tnauthlist", "value": "abc"}]'
+            )
+        }
+        with (
+            patch.object(
+                self.cert,
+                "_validate_authorization_tnauthlist",
+                return_value=[True],
+            ),
+            patch.object(
+                self.cert,
+                "_validate_authorization_sans",
+                return_value=[True],
+            ) as mock_sans,
+        ):
+            result = self.cert._validate_certificate_authorization(
+                identifier_dic, "cert"
+            )
+        self.assertEqual(result, [True, True])
+        mock_sans.assert_called_once_with(
+            [{"type": "dns", "value": "ok.example"}], "cert"
+        )
+
+    def test_293_csr_ca_extensions_requested(self):
+        """CA or OCSP responder extensions fail the CSR check."""
+        with patch(
+            "acme2certifier.acme_srv.certificate.csr_ca_extensions_get",
+            return_value=["basicConstraints:CA"],
+        ):
+            with self.assertLogs("test_a2c", level="WARNING") as lcm:
+                self.assertTrue(self.cert._csr_ca_extensions_requested("csr"))
+        self.assertTrue(
+            any(
+                "CSR requests extensions not covered by an ACME order:" in line
+                for line in lcm.output
+            )
+        )
+        with patch(
+            "acme2certifier.acme_srv.certificate.csr_ca_extensions_get",
+            return_value=[],
+        ):
+            self.assertFalse(self.cert._csr_ca_extensions_requested("csr"))
+
+    def test_294_csr_ca_extensions_requested_unreadable(self):
+        """CA extensions that cannot be read fail closed."""
+        with patch(
+            "acme2certifier.acme_srv.certificate.csr_ca_extensions_get",
+            side_effect=Exception("fail"),
+        ):
+            with self.assertLogs("test_a2c", level="WARNING") as lcm:
+                self.assertTrue(self.cert._csr_ca_extensions_requested("csr"))
+        self.assertTrue(
+            any("Error while reading CSR CA extensions: fail" in line for line in lcm.output)
+        )
+
+    def test_295_process_certificate_enrollment_request_refused_invalidates_order(
+        self,
+    ) -> None:
+        """CSR vs order mismatch ends without enrollment and invalidates the order."""
+        self.cert.err_msg_dic["badcsr"] = "badcsr"
+        with (
+            patch.object(self.cert, "_validate_input_parameters", return_value={}),
+            patch.object(self.cert, "_validate_csr_against_order", return_value=False),
+            patch.object(self.cert, "_handle_enrollment_thread_execution") as mock_enr,
+            patch.object(self.cert, "_update_order_status") as mock_update,
+        ):
+            result = self.cert.process_certificate_enrollment_request(
+                "cert", "csr", "order"
+            )
+        self.assertEqual(result, ("badcsr", "CSR validation failed"))
+        mock_enr.assert_not_called()
+        mock_update.assert_called_once_with({"name": "order", "status": "invalid"})
+
+    def test_296_process_certificate_enrollment_request_dryrun_invalidates_order(
+        self,
+    ) -> None:
+        """Dry run enrolls nothing, so the order is invalidated as well."""
+        self.cert.config.dryrun = True
+        self.cert.err_msg_dic["unauthorized"] = "unauthorized"
+        with (
+            patch.object(self.cert, "_validate_input_parameters", return_value={}),
+            patch.object(self.cert, "_validate_csr_against_order", return_value=True),
+            patch.object(self.cert, "_update_order_status") as mock_update,
+        ):
+            result = self.cert.process_certificate_enrollment_request(
+                "cert", "csr", "order"
+            )
+        self.assertEqual(result[0], "unauthorized")
+        mock_update.assert_called_once_with({"name": "order", "status": "invalid"})
+
+    def test_297_process_certificate_enrollment_request_started_keeps_order(
+        self,
+    ) -> None:
+        """A started enrollment decides the order status itself, even on error."""
+        with (
+            patch.object(self.cert, "_validate_input_parameters", return_value={}),
+            patch.object(self.cert, "_validate_csr_against_order", return_value=True),
+            patch.object(
+                self.cert,
+                "_handle_enrollment_thread_execution",
+                return_value=("serverinternal", "enrollment failed"),
+            ),
+            patch.object(self.cert, "_update_order_status") as mock_update,
+        ):
+            result = self.cert.process_certificate_enrollment_request(
+                "cert", "csr", "order"
+            )
+        self.assertEqual(result, ("serverinternal", "enrollment failed"))
+        mock_update.assert_not_called()
+
+    def test_298_process_enrollment_and_store_certificate_pre_hook_error_order(
+        self,
+    ) -> None:
+        """A failing pre-hook stops before the CA handler and invalidates the order."""
+        with (
+            patch.object(
+                self.cert,
+                "_execute_pre_enrollment_hooks",
+                return_value=(None, "pre_hook_error", "hook failed"),
+            ),
+            patch.object(self.cert, "_process_certificate_enrollment") as mock_enr,
+            patch.object(self.cert, "_update_order_status") as mock_update,
+        ):
+            result = self.cert._process_enrollment_and_store_certificate(
+                "cert_name", "csr", "order_name"
+            )
+        self.assertEqual(result, (None, "pre_hook_error", "hook failed"))
+        mock_enr.assert_not_called()
+        mock_update.assert_called_once_with(
+            {"name": "order_name", "status": "invalid"}
+        )
+
+    def test_299_enrollment_binds_certificate_name(self):
+        """The certificate name is bound for CSR lookups during enrollment only."""
+        from acme2certifier.acme_srv.helpers.config import enrollment_certificate_get
+
+        bound = []
+
+        def _enroll(_csr, _order_name):
+            bound.append(enrollment_certificate_get())
+            return (None, "cert", "raw", "poll", False)
+
+        with (
+            patch.object(self.cert, "_execute_pre_enrollment_hooks", return_value=None),
+            patch.object(
+                self.cert, "_process_certificate_enrollment", side_effect=_enroll
+            ),
+            patch.object(
+                self.cert,
+                "_store_certificate_and_update_order",
+                return_value=("result", None),
+            ),
+            patch.object(self.cert, "_execute_post_enrollment_hooks", return_value=[]),
+        ):
+            self.cert._process_enrollment_and_store_certificate(
+                "cert_name", "csr", "order_name"
+            )
+        self.assertEqual(["cert_name"], bound)
+        self.assertIsNone(enrollment_certificate_get())
+
+    def test_300_poll_binds_certificate_name(self):
+        """The certificate name is bound for CSR lookups during a poll only."""
+        from acme2certifier.acme_srv.helpers.config import enrollment_certificate_get
+
+        bound = []
+
+        def _poll(_certificate_name, _poll_identifier, _csr):
+            bound.append(enrollment_certificate_get())
+            return ("error", None, None, "poll", False)
+
+        with (
+            patch.object(self.cert, "_validate_input_parameters", return_value=None),
+            patch.object(self.cert, "cahandler") as mock_cahandler,
+            patch.object(self.cert, "_handle_failed_certificate_poll"),
+        ):
+            mock_ca = MagicMock()
+            mock_ca.poll.side_effect = _poll
+            mock_cahandler.return_value.__enter__.return_value = mock_ca
+            self.cert.poll_certificate_status("cert_name", "poll", "csr", "order")
+        self.assertEqual(["cert_name"], bound)
+        self.assertIsNone(enrollment_certificate_get())
+
+    def test_301_resolve_cahandler_eab_kid_lookup_failed(self):
+        """The default handler is not used when the eab_kid lookup fails."""
+        from acme2certifier.acme_srv.helpers.eab_profile import EabProfileLookupError
+
+        registry = MagicMock()
+        self.cert.cahandler_registry = registry
+        self.cert.eab_profiling = True
+        eab_handler = MagicMock()
+        eab_handler.cahandler_name_get.side_effect = EabProfileLookupError(
+            "eab_kid lookup failed for csr"
+        )
+        eab_cls = MagicMock()
+        eab_cls.return_value.__enter__.return_value = eab_handler
+        eab_cls.return_value.__exit__.return_value = False
+        self.cert.eab_handler_class = eab_cls
+        with self.assertLogs("test_a2c", level="ERROR") as lcm:
+            self.assertIsNone(self.cert._resolve_cahandler(csr="csr1"))
+        self.assertIn(
+            "ERROR:test_a2c:Certificate._resolve_cahandler: no handler resolved: eab_kid lookup failed for csr",
+            lcm.output,
+        )
+        eab_handler.cahandler_name_get.assert_called_once_with("csr1", revocation=False)
+        registry.resolve.assert_not_called()
+
+    def test_302_process_certificate_enrollment_eab_kid_lookup_failed(self):
+        """Enrollment stops before any CA handler if the eab_kid is unknown."""
+        from acme2certifier.acme_srv.helpers.eab_profile import EabProfileLookupError
+
+        self.cert.config.cert_reusage_timeframe = 0
+        self.cert.cahandler_registry = MagicMock()
+        self.cert.eab_profiling = True
+        eab_handler = MagicMock()
+        eab_handler.cahandler_name_get.side_effect = EabProfileLookupError(
+            "eab_kid lookup failed for csr"
+        )
+        eab_cls = MagicMock()
+        eab_cls.return_value.__enter__.return_value = eab_handler
+        eab_cls.return_value.__exit__.return_value = False
+        self.cert.eab_handler_class = eab_cls
+        with patch.object(self.cert, "_enroll_via_cahandler") as mock_enroll:
+            result = self.cert._process_certificate_enrollment("csr1", "order1")
+        self.assertEqual(result, ("serverinternal", None, None, None, False))
+        mock_enroll.assert_not_called()
+        self.mock_cahandler.assert_not_called()
+
+    def test_303_eab_cahandler_profile_lookup_failed(self):
+        """A failed kid lookup is not turned into an empty chain profile."""
+        from acme2certifier.acme_srv.helpers.eab_profile import EabProfileLookupError
+
+        handler = MagicMock()
+        handler.eab_profile_get.side_effect = EabProfileLookupError(
+            "eab_kid lookup failed for csr"
+        )
+        eab_cls = MagicMock()
+        eab_cls.return_value.__enter__.return_value = handler
+        self.cert.eab_profiling = True
+        self.cert.eab_handler_class = eab_cls
+        with self.assertRaises(EabProfileLookupError):
+            self.cert._eab_cahandler_profile("csr")
+
+    def test_304_resolve_cahandler_eab_kid_not_in_profile_store(self):
+        """A kid without profile entry is not handed to the default handler."""
+        from acme2certifier.acme_srv.helpers.eab_profile import EabProfileLookupError
+
+        registry = MagicMock()
+        self.cert.cahandler_registry = registry
+        self.cert.eab_profiling = True
+        eab_handler = MagicMock()
+        eab_handler.cahandler_name_get.side_effect = EabProfileLookupError("no entry")
+        eab_cls = MagicMock()
+        eab_cls.return_value.__enter__.return_value = eab_handler
+        eab_cls.return_value.__exit__.return_value = False
+        self.cert.eab_handler_class = eab_cls
+        with self.assertLogs("test_a2c", level="ERROR") as lcm:
+            self.assertIsNone(self.cert._resolve_cahandler(csr="csr1"))
+        self.assertIn(
+            "ERROR:test_a2c:Certificate._resolve_cahandler: no handler resolved: no entry",
+            lcm.output,
+        )
+        registry.resolve.assert_not_called()
+
+    def test_305_resolve_cahandler_revocation_lookup_exception(self):
+        """A failed stored handler lookup does not resolve the default handler."""
+        registry = MagicMock()
+        self.cert.cahandler_registry = registry
+        with (
+            patch(
+                "acme2certifier.acme_srv.certificate.cahandler_lookup",
+                side_effect=Exception("db fail"),
+            ),
+            self.assertLogs("test_a2c", level="ERROR") as lcm,
+        ):
+            result = self.cert._resolve_cahandler(cert_raw="certraw", revocation=True)
+        self.assertIsNone(result)
+        registry.resolve.assert_not_called()
+        self.assertIn(
+            "ERROR:test_a2c:Certificate._resolve_cahandler: handler lookup failed: db fail",
+            lcm.output,
+        )
+
+    def test_306_resolve_cahandler_csr_lookup_exception(self):
+        """A failed profile lookup does not resolve the default handler."""
+        registry = MagicMock()
+        self.cert.cahandler_registry = registry
+        with (
+            patch(
+                "acme2certifier.acme_srv.certificate.profile_lookup",
+                side_effect=Exception("db fail"),
+            ),
+            patch(
+                "acme2certifier.acme_srv.certificate.cahandler_lookup",
+                return_value=None,
+            ),
+            self.assertLogs("test_a2c", level="ERROR") as lcm,
+        ):
+            result = self.cert._resolve_cahandler(csr="csr1")
+        self.assertIsNone(result)
+        registry.resolve.assert_not_called()
+        self.assertIn(
+            "ERROR:test_a2c:Certificate._resolve_cahandler: handler lookup failed: db fail",
+            lcm.output,
+        )
+
+    def test_307_resolve_cahandler_revocation_eab_cert_raw_recoded(self):
+        """Revocation recodes cert_raw to base64 for the EAB kid lookup only."""
+        bound = MagicMock()
+        registry = MagicMock()
+        registry.resolve.return_value = bound
+        self.cert.cahandler_registry = registry
+        self.cert.eab_profiling = True
+        eab_handler = MagicMock()
+        eab_handler.cahandler_name_get.return_value = "ejbca"
+        eab_cls = MagicMock()
+        eab_cls.return_value.__enter__.return_value = eab_handler
+        self.cert.eab_handler_class = eab_cls
+        with (
+            patch(
+                "acme2certifier.acme_srv.certificate.cahandler_lookup",
+                return_value=None,
+            ) as mock_lookup,
+            patch(
+                "acme2certifier.acme_srv.certificate.profile_lookup",
+                return_value="long",
+            ) as mock_profile,
+        ):
+            result = self.cert._resolve_cahandler(cert_raw="ab-_cd9", revocation=True)
+        self.assertIs(result, bound)
+        eab_handler.cahandler_name_get.assert_called_once_with(
+            "ab+/cd9=", revocation=True
+        )
+        mock_lookup.assert_called_once_with(self.logger, cert_raw="ab-_cd9")
+        mock_profile.assert_called_once_with(self.logger, cert_raw="ab-_cd9")
+        registry.resolve.assert_called_once_with(
+            cahandler_name="ejbca",
+            order_profile="long",
+            csr=None,
+            stored_name=None,
+        )
+
+    def test_308_backfill_order_cahandler_uses_former_handler(self):
+        """Empty orders.cahandler is pinned to former_handler in multi-handler mode."""
+        registry = MagicMock()
+        registry.multi_handler = True
+        registry.former_name = "old"
+        registry.default_name = "new"
+        registry.handlers = {"old": {}, "new": {}}
+        self.cert.cahandler_registry = registry
+        self.cert.dbstore.orders_cahandler_backfill.return_value = 2
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            self.cert._backfill_order_cahandler()
+        self.cert.dbstore.orders_cahandler_backfill.assert_called_once_with("old")
+        self.assertIn(
+            "INFO:test_a2c:Backfilled orders.cahandler=old on 2 pre-migration order(s)",
+            lcm.output,
+        )
+
+    def test_309_backfill_order_cahandler_skips_classical_mode(self):
+        """Classical mode does not rewrite orders.cahandler."""
+        registry = MagicMock()
+        registry.multi_handler = False
+        self.cert.cahandler_registry = registry
+        self.cert.dbstore.orders_cahandler_backfill.reset_mock()
+        self.cert._backfill_order_cahandler()
+        self.cert.dbstore.orders_cahandler_backfill.assert_not_called()
+
+    def test_310_process_certificate_revocation_ca_non_200_forward(self):
+        """CA revoke non-200 reaches the client if ca_error_details_forward is on."""
+        payload = {"certificate": "cert"}
+        self.cert.config.ca_error_details_forward = True
+        with (
+            patch.object(
+                self.cert,
+                "_validate_revocation_request",
+                return_value=(200, "unspecified"),
+            ),
+            patch.object(self.cert, "cahandler") as mock_cahandler,
+        ):
+            mock_ca = MagicMock()
+            mock_ca.revoke.return_value = (400, "alreadyRevoked", "gone")
+            mock_cahandler.return_value.__enter__.return_value = mock_ca
+            result = self.cert._process_certificate_revocation("acc", payload)
+            self.assertEqual(result, (400, "alreadyRevoked", "gone"))
+
+    def test_311_resolve_client_revocation_error_default(self):
+        """Known ACME error type survives, the CA's revocation detail does not."""
+        from acme2certifier.acme_srv.helpers.global_variables import (
+            REVOCATION_FAILED_DETAIL,
+        )
+
+        self.cert.err_msg_dic["alreadyrevoked"] = "alreadyrevoked"
+        self.assertEqual(
+            ("alreadyrevoked", REVOCATION_FAILED_DETAIL),
+            self.cert._resolve_client_revocation_error(
+                "cert",
+                "alreadyrevoked",
+                "HTTPConnectionPool(host='ca.internal')",
+            ),
+        )
+
+    def test_312_resolve_client_revocation_error_type(self):
+        """CA text in the error type is hidden from the client as well."""
+        from acme2certifier.acme_srv.helpers.global_variables import (
+            REVOCATION_FAILED_DETAIL,
+        )
+
+        serverinternal = self.cert.err_msg_dic["serverinternal"]
+        for message in ("ca said: no such serial", None):
+            self.assertEqual(
+                (serverinternal, REVOCATION_FAILED_DETAIL),
+                self.cert._resolve_client_revocation_error("cert", message, None),
+            )
+
+    def test_313_resolve_client_revocation_error_forward(self):
+        """Type and detail of the CA pass through untouched with forwarding on."""
+        self.cert.config.ca_error_details_forward = True
+        self.assertEqual(
+            ("ca type", "ca detail"),
+            self.cert._resolve_client_revocation_error("cert", "ca type", "ca detail"),
+        )
+
+    def test_314_resolve_client_revocation_error_eab_profile(self):
+        """Per-kid ca_error_details_forward from the eab profile beats the config."""
+        from acme2certifier.acme_srv.helpers.global_variables import (
+            REVOCATION_FAILED_DETAIL,
+        )
+
+        handler = MagicMock()
+        eab_cls = MagicMock()
+        eab_cls.return_value.__enter__.return_value = handler
+        self.cert.eab_profiling = True
+        self.cert.eab_handler_class = eab_cls
+        serverinternal = self.cert.err_msg_dic["serverinternal"]
+
+        handler.eab_profile_get.return_value = {"ca_error_details_forward": "True"}
+        self.cert.config.ca_error_details_forward = False
+        self.assertEqual(
+            (serverinternal, "ca detail"),
+            self.cert._resolve_client_revocation_error(
+                "ce-_t", serverinternal, "ca detail"
+            ),
+        )
+        handler.eab_profile_get.assert_called_with("ce+/t===", revocation=True)
+
+        handler.eab_profile_get.return_value = {"ca_error_details_forward": False}
+        self.cert.config.ca_error_details_forward = True
+        self.assertEqual(
+            (serverinternal, REVOCATION_FAILED_DETAIL),
+            self.cert._resolve_client_revocation_error(
+                "ce-_t", serverinternal, "ca detail"
+            ),
+        )
+
+    def test_315_resolve_client_revocation_error_eab_lookup_failed(self):
+        """A failed kid lookup hides CA revocation details."""
+        from acme2certifier.acme_srv.helpers.eab_profile import EabProfileLookupError
+        from acme2certifier.acme_srv.helpers.global_variables import (
+            REVOCATION_FAILED_DETAIL,
+        )
+
+        handler = MagicMock()
+        handler.eab_profile_get.side_effect = EabProfileLookupError(
+            "eab_kid lookup failed for csr"
+        )
+        eab_cls = MagicMock()
+        eab_cls.return_value.__enter__.return_value = handler
+        self.cert.eab_profiling = True
+        self.cert.eab_handler_class = eab_cls
+        self.cert.config.ca_error_details_forward = False
+        self.assertEqual(
+            (self.cert.err_msg_dic["serverinternal"], REVOCATION_FAILED_DETAIL),
+            self.cert._resolve_client_revocation_error(
+                "cert", "ca type", "ca detail"
+            ),
+        )
+
+    def test_320_store_certificate_and_update_order_store_failed(self):
+        """An issued certificate that was not stored counts as a failed enrollment."""
+        self.cert.hooks = MagicMock()
+        with patch.object(
+            self.cert, "_store_certificate_in_database", return_value=None
+        ):
+            with self.assertLogs("test_a2c", level="CRITICAL") as lcm:
+                result, error = self.cert._store_certificate_and_update_order(
+                    "cert", "raw", "poll", "cert_name", "order", "csr"
+                )
+        self.assertIsNone(result)
+        self.assertEqual(error, (None, "serverinternal", "enrollment failed"))
+        self.assertIn(
+            "CRITICAL:test_a2c:Database error: certificate cert_name of order order got issued but could not be stored: raw",
+            lcm.output,
+        )
+        self.mock_repository.order_update.assert_called_once_with(
+            {"name": "order", "status": "invalid"}
+        )
+        self.mock_repository.certificate_add.assert_called_once_with(
+            {"error": "Database error", "name": "cert_name", "poll_identifier": None}
+        )
+        self.cert.hooks.success_hook.assert_not_called()
+
+    def test_321_process_enrollment_store_failed(self):
+        """Finalize reports an error if the issued certificate was not stored."""
+        self.cert.config.cert_operations_log = "json"
+        self.cert.certificate_logger = MagicMock()
+        self.mock_repository.certificate_add.return_value = None
+        with (
+            patch.object(self.cert, "_execute_pre_enrollment_hooks", return_value=None),
+            patch.object(
+                self.cert,
+                "_process_certificate_enrollment",
+                return_value=(None, "cert", "raw", None, False),
+            ),
+            patch.object(
+                self.cert, "_check_issued_certificate_sans", return_value=None
+            ),
+            patch.object(self.cert, "_execute_post_enrollment_hooks"),
+            self.assertLogs("test_a2c", level="CRITICAL"),
+        ):
+            result = self.cert._process_enrollment_and_store_certificate(
+                "cert_name", "csr", "order"
+            )
+        self.assertEqual(result, (None, "serverinternal", "enrollment failed"))
+        self.mock_repository.order_update.assert_called_once_with(
+            {"name": "order", "status": "invalid"}
+        )
+        self.cert.certificate_logger.log_certificate_issuance.assert_not_called()
+
+    def test_322_handle_successful_certificate_poll_store_failed(self):
+        """A polled certificate that was not stored does not change the order."""
+        with patch.object(
+            self.cert, "_store_certificate_in_database", return_value=None
+        ):
+            with self.assertLogs("test_a2c", level="CRITICAL") as lcm:
+                result = self.cert._handle_successful_certificate_poll(
+                    "cert_name", "cert", "raw", "order"
+                )
+        self.assertIsNone(result)
+        self.assertIn(
+            "CRITICAL:test_a2c:Database error: polled certificate cert_name of order order could not be stored",
+            lcm.output,
+        )
+        self.mock_repository.order_update.assert_not_called()
+
+    def test_323_load_hooks_configuration_load_failed(self):
+        """Hooks that are configured but cannot be imported become failing hooks."""
+        for option in ("hooks_module", "hooks_file"):
+            parser = configparser.ConfigParser()
+            parser["Hooks"] = {option: "/does/not/exist/hooks.py"}
+            self.cert.hooks = None
+            self.cert._load_hooks_configuration(parser)
+            self.assertIsInstance(
+                self.cert.hooks, self.certificate.HooksUnavailable, option
+            )
+
+    def test_324_load_hooks_configuration_not_configured(self):
+        """A Hooks section naming neither hooks_module nor hooks_file has no hooks."""
+        parser = configparser.ConfigParser()
+        parser["Hooks"] = {"ignore_pre_hook_failure": "False"}
+        self.cert._load_hooks_configuration(parser)
+        self.assertIsNone(self.cert.hooks)
+
+    def test_325_hooks_unavailable_hooks_fail(self):
+        """Hooks that failed to load make each of the three hooks fail."""
+        self.cert.hooks = self.certificate.HooksUnavailable()
+        self.cert.config.ignore_pre_hook_failure = False
+        self.cert.config.ignore_post_hook_failure = False
+        self.cert.config.ignore_success_hook_failure = False
+        self.cert._store_certificate_in_database = MagicMock(return_value=1)
+        self.cert._update_order_status = MagicMock()
+        self.assertEqual(
+            (None, "pre_hook_error", "pre-hook failed"),
+            self.cert._execute_pre_enrollment_hooks("cert", "order", "csr"),
+        )
+        self.assertEqual(
+            (None, "post_hook_error", "post-hook failed"),
+            self.cert._execute_post_enrollment_hooks("cert", "order", "csr", None),
+        )
+        with patch(
+            "acme2certifier.acme_srv.certificate.cert_dates_get", return_value=(1, 2)
+        ):
+            _result, error = self.cert._store_certificate_and_update_order(
+                "cert", "raw", None, "certname", "order", "csr"
+            )
+        self.assertEqual((None, "success_hook_error", "success-hook failed"), error)
+
+    def test_326_hooks_unavailable_hooks_fail_ignored(self):
+        """The ignore_*_hook_failure options also cover hooks that failed to load."""
+        self.cert.hooks = self.certificate.HooksUnavailable()
+        self.cert.config.ignore_pre_hook_failure = True
+        self.cert.config.ignore_post_hook_failure = True
+        self.cert.config.ignore_success_hook_failure = True
+        self.cert._store_certificate_in_database = MagicMock(return_value=1)
+        self.cert._update_order_status = MagicMock()
+        self.assertIsNone(
+            self.cert._execute_pre_enrollment_hooks("cert", "order", "csr")
+        )
+        self.assertIsNone(
+            self.cert._execute_post_enrollment_hooks("cert", "order", "csr", None)
+        )
+        with patch(
+            "acme2certifier.acme_srv.certificate.cert_dates_get", return_value=(1, 2)
+        ):
+            _result, error = self.cert._store_certificate_and_update_order(
+                "cert", "raw", None, "certname", "order", "csr"
+            )
+        self.assertIsNone(error)
+
+    def test_327_process_enrollment_hooks_unavailable(self):
+        """The CA handler is never reached when the hooks failed to load."""
+        self.cert.hooks = self.certificate.HooksUnavailable()
+        self.cert.config.ignore_pre_hook_failure = False
+        with patch.object(self.cert, "_process_certificate_enrollment") as mock_enroll:
+            result = self.cert._process_enrollment_and_store_certificate(
+                "cert1", "csr", "order1"
+            )
+        self.assertEqual((None, "pre_hook_error", "pre-hook failed"), result)
+        mock_enroll.assert_not_called()
+
+    def test_328_store_certificate_and_update_order_valid_after_success_hook(self):
+        """No order status is written before success_hook has returned."""
+        self.cert.hooks = MagicMock()
+        self.cert.config.ignore_success_hook_failure = False
+        with (
+            patch.object(self.cert, "_store_certificate_in_database", return_value=1),
+            patch.object(self.cert, "_update_order_status") as mock_update,
+        ):
+            self.cert.hooks.success_hook.side_effect = (
+                lambda *_args: mock_update.assert_not_called()
+            )
+            result, error = self.cert._store_certificate_and_update_order(
+                "cert", "raw", "poll", "cert_name", "order", "csr"
+            )
+            self.cert.hooks.success_hook.assert_called_once()
+            mock_update.assert_called_once_with({"name": "order", "status": "valid"})
+            self.assertEqual(result, 1)
+            self.assertIsNone(error)
+
+    def test_329_process_enrollment_success_hook_failure_invalidates_order(self):
+        """Enrollment aborted by a failing success_hook ends with an invalid order."""
+        self.cert.hooks = MagicMock()
+        self.cert.hooks.success_hook.side_effect = Exception("success_hook failed")
+        self.cert.config.ignore_success_hook_failure = False
+        self.cert.config.cert_operations_log = None
+        with (
+            patch.object(
+                self.cert,
+                "_process_certificate_enrollment",
+                return_value=(None, "cert", "raw", None, False),
+            ),
+            patch.object(
+                self.cert, "_check_issued_certificate_sans", return_value=None
+            ),
+            patch.object(self.cert, "_store_certificate_in_database", return_value=1),
+            patch.object(self.cert, "_update_order_status") as mock_update,
+        ):
+            result = self.cert._process_enrollment_and_store_certificate(
+                "cert_name", "csr", "order"
+            )
+            self.assertEqual(
+                result, (None, "success_hook_error", "success-hook failed")
+            )
+            mock_update.assert_called_once_with({"name": "order", "status": "invalid"})
+            self.cert.hooks.post_hook.assert_not_called()
+
+    def test_336_check_certificate_reusability_revoked(self):
+        """No reuse of a certificate flagged as revoked."""
+        cert_data = {
+            "expire_uts": 9999999999,
+            "issue_uts": 1,
+            "cert": "cert_value",
+            "cert_raw": "raw_value",
+            "created_at": 1,
+            "id": 44,
+            "order__account__name": "acct1",
+            "error": "revoked",
+        }
+        self.cert.repository.search_certificates.return_value = [cert_data]
+        self.cert.config.cert_reusage_timeframe = 2
+        with patch("acme2certifier.acme_srv.certificate.uts_now", return_value=2):
+            _, cert, cert_raw, message = self.cert._check_certificate_reusability(
+                "csr", "acct1"
+            )
+        self.assertIsNone(cert)
+        self.assertIsNone(cert_raw)
+        self.assertIsNone(message)
+
+    def test_337_check_certificate_reusability_skips_revoked(self):
+        """The search continues behind a revoked certificate."""
+        revoked = {
+            "expire_uts": 9999999999,
+            "issue_uts": 2,
+            "cert": "revoked_cert",
+            "cert_raw": "revoked_raw",
+            "created_at": 1,
+            "id": 45,
+            "order__account__name": "acct1",
+            "error": "revoked",
+        }
+        reusable = {
+            "expire_uts": 9999999999,
+            "issue_uts": 1,
+            "cert": "cert_value",
+            "cert_raw": "raw_value",
+            "created_at": 1,
+            "id": 46,
+            "order__account__name": "acct1",
+            "error": "poll failed",
+        }
+        self.cert.repository.search_certificates.return_value = [revoked, reusable]
+        self.cert.config.cert_reusage_timeframe = 2
+        with patch("acme2certifier.acme_srv.certificate.uts_now", return_value=2):
+            _, cert, cert_raw, message = self.cert._check_certificate_reusability(
+                "csr", "acct1"
+            )
+        self.assertEqual(cert, "cert_value")
+        self.assertEqual(cert_raw, "raw_value")
+        self.assertIn("reused certificate from id: 46", message)
+
+    def test_338_store_certificate_revocation(self):
+        """_store_certificate_revocation marks all rows with the certificate"""
+        self.cert.repository.search_certificates.return_value = [
+            {"name": "cert1"},
+            {"name": "cert2"},
+        ]
+        with patch(
+            "acme2certifier.acme_srv.certificate.b64_url_recode",
+            return_value="cert_raw",
+        ):
+            self.cert._store_certificate_revocation("certificate")
+        self.cert.repository.search_certificates.assert_called_with(
+            "cert_raw", "cert_raw", ("name",)
+        )
+        self.cert.repository.certificate_add.assert_any_call(
+            {"name": "cert1", "error": "revoked"}
+        )
+        self.cert.repository.certificate_add.assert_any_call(
+            {"name": "cert2", "error": "revoked"}
+        )
+        self.assertEqual(self.cert.repository.certificate_add.call_count, 2)
+
+    def test_339_store_certificate_revocation_not_found(self):
+        """_store_certificate_revocation writes nothing if the search returns None"""
+        self.cert.repository.search_certificates.return_value = None
+        self.cert._store_certificate_revocation("certificate")
+        self.cert.repository.certificate_add.assert_not_called()
+
+    def test_340_store_certificate_revocation_db_error(self):
+        """_store_certificate_revocation logs a database error and does not raise"""
+        self.cert.repository.search_certificates.side_effect = Exception("db error")
+        with self.assertLogs(self.cert.logger, level="CRITICAL") as log:
+            self.cert._store_certificate_revocation("certificate")
+        self.assertIn("failed to store certificate revocation: db error", log.output[0])
+        self.cert.repository.certificate_add.assert_not_called()
+
+    def test_341_process_certificate_revocation_stores_revocation(self):
+        """Only a revocation confirmed by the CA handler is stored."""
+        payload = {"certificate": "cert"}
+        with (
+            patch.object(
+                self.cert,
+                "_validate_revocation_request",
+                return_value=(200, "unspecified"),
+            ),
+            patch.object(self.cert, "cahandler") as mock_cahandler,
+            patch.object(self.cert, "_store_certificate_revocation") as mock_store,
+        ):
+            mock_ca = MagicMock()
+            mock_cahandler.return_value.__enter__.return_value = mock_ca
+            mock_ca.revoke.return_value = (400, "alreadyRevoked", "gone")
+            self.cert._process_certificate_revocation("account", payload)
+            mock_store.assert_not_called()
+            mock_ca.revoke.return_value = (200, None, None)
+            result = self.cert._process_certificate_revocation("account", payload)
+            self.assertEqual(result, (200, None, None))
+            mock_store.assert_called_once_with("cert")
+
+    def test_342_update_certificate_dates_keeps_poll_identifier(self):
+        """refreshing the dates leaves the identifier needed for revocation in place"""
+        cert = {
+            "name": "cert",
+            "cert": "cert",
+            "cert_raw": "raw",
+            "issue_uts": 0,
+            "expire_uts": 0,
+            "poll_identifier": "poll_identifier",
+        }
+        with (
+            patch(
+                "acme2certifier.acme_srv.certificate.cert_dates_get",
+                return_value=(1, 2),
+            ),
+            patch.object(
+                self.cert, "_store_certificate_in_database", return_value=1
+            ) as mock_store,
+        ):
+            self.cert._update_certificate_dates(cert)
+        mock_store.assert_called_once_with(
+            "cert", "cert", "raw", 1, 2, "poll_identifier"
+        )
+
+    def test_343_dates_update_reads_poll_identifier(self):
+        """dates_update() asks the database for the poll_identifier it writes back"""
+        with (
+            patch.object(self.cert, "certlist_search", return_value=[]) as mock_search,
+            patch.object(self.cert, "_update_certificate_dates") as mock_update,
+        ):
+            self.cert.dates_update()
+        self.assertIn("poll_identifier", mock_search.call_args.kwargs["vlist"])
+        mock_update.assert_not_called()
+
+    def test_344_handle_successful_certificate_poll_stores_poll_identifier(self):
+        """a polled certificate is stored with the identifier CAhandler.poll() gave"""
+        with (
+            patch(
+                "acme2certifier.acme_srv.certificate.cert_dates_get",
+                return_value=(1, 2),
+            ),
+            patch.object(
+                self.cert, "_store_certificate_in_database", return_value=123
+            ) as mock_store,
+            patch.object(self.cert.repository, "order_update"),
+        ):
+            result = self.cert._handle_successful_certificate_poll(
+                "cert_name", "cert", "raw", "order", "poll_identifier"
+            )
+        self.assertEqual(123, result)
+        mock_store.assert_called_once_with(
+            "cert_name", "cert", "raw", 1, 2, "poll_identifier"
+        )
+
+    def test_345_log_certificate_issuance_disabled(self):
+        """Nothing is logged while cert_operations_log is unset."""
+        self.cert.config.cert_operations_log = None
+        with patch.object(
+            self.cert.certificate_logger, "log_certificate_issuance"
+        ) as mock_log:
+            self.cert.log_certificate_issuance("cert_name", "raw", "order_name")
+            mock_log.assert_not_called()
+
+    def test_346_log_certificate_issuance_enabled(self):
+        """With cert_operations_log set the issuance is handed to the logger."""
+        self.cert.config.cert_operations_log = "json"
+        with patch.object(
+            self.cert.certificate_logger, "log_certificate_issuance"
+        ) as mock_log:
+            self.cert.log_certificate_issuance("cert_name", "raw", "order_name", True)
+            mock_log.assert_called_once_with("cert_name", "raw", "order_name", True)
+
+    def test_347_handle_successful_certificate_poll_logs_issuance(self):
+        """A polled certificate that was stored is logged as issued."""
+        self.cert.config.cert_operations_log = "json"
+        with (
+            patch.object(self.cert, "_store_certificate_in_database", return_value=123),
+            patch.object(self.cert, "run_success_hook", return_value=None),
+            patch.object(
+                self.cert.certificate_logger, "log_certificate_issuance"
+            ) as mock_log,
+        ):
+            result = self.cert._handle_successful_certificate_poll(
+                "cert_name", "cert", "raw", "order_name"
+            )
+            self.assertEqual(result, 123)
+            mock_log.assert_called_once_with("cert_name", "raw", "order_name", False)
+
+    def test_348_handle_successful_certificate_poll_not_stored_no_issuance_log(self):
+        """A polled certificate that could not be stored is not logged as issued."""
+        self.cert.config.cert_operations_log = "json"
+        with (
+            patch.object(
+                self.cert, "_store_certificate_in_database", return_value=None
+            ),
+            patch.object(
+                self.cert.certificate_logger, "log_certificate_issuance"
+            ) as mock_log,
+        ):
+            result = self.cert._handle_successful_certificate_poll(
+                "cert_name", "cert", "raw", "order_name"
+            )
+            self.assertIsNone(result)
+            mock_log.assert_not_called()
+
+    def test_349_handle_successful_certificate_poll_success_hook_failed(self):
+        """A failing success_hook invalidates the order and skips the issuance log."""
+        self.cert.config.cert_operations_log = "json"
+        with (
+            patch.object(self.cert, "_store_certificate_in_database", return_value=123),
+            patch.object(
+                self.cert,
+                "run_success_hook",
+                return_value=(None, "success_hook_error", "success-hook failed"),
+            ),
+            patch.object(self.cert, "_update_order_status") as mock_update,
+            patch.object(
+                self.cert.certificate_logger, "log_certificate_issuance"
+            ) as mock_log,
+        ):
+            result = self.cert._handle_successful_certificate_poll(
+                "cert_name", "cert", "raw", "order_name", "poll", "csr"
+            )
+        self.assertIsNone(result)
+        mock_update.assert_called_once_with({"name": "order_name", "status": "invalid"})
+        mock_log.assert_not_called()
+        self.mock_repository.order_update.assert_not_called()
+
+    def test_350_run_success_hook_failed(self):
+        """run_success_hook returns the enroll error tuple when the hook fails."""
+        self.cert.hooks = MagicMock()
+        self.cert.hooks.success_hook.side_effect = Exception("success_hook failed")
+        self.cert.config.ignore_success_hook_failure = False
+        error = self.cert.run_success_hook(
+            "cert_name", "order", "csr", "cert", "raw", "poll"
+        )
+        self.assertEqual(error, (None, "success_hook_error", "success-hook failed"))
+
+    def test_351_run_success_hook_failed_ignored(self):
+        """ignore_success_hook_failure lets a failing hook return no error."""
+        self.cert.hooks = MagicMock()
+        self.cert.hooks.success_hook.side_effect = Exception("success_hook failed")
+        self.cert.config.ignore_success_hook_failure = True
+        self.assertIsNone(
+            self.cert.run_success_hook(
+                "cert_name", "order", "csr", "cert", "raw", "poll"
+            )
+        )
 
 
 if __name__ == "__main__":

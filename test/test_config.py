@@ -17,8 +17,10 @@ import pytest
 from acme2certifier.acme_srv.helpers.config import (
     client_parameter_validate,
     config_allowed_domainlist_load,
+    config_cahandler_allowed_domainlist_load,
     config_allowed_iplist_load,
     config_async_mode_load,
+    config_ca_bundle_load,
     config_check,
     config_dns_server_list_load,
     config_dryrun_load,
@@ -623,14 +625,15 @@ def test_405_config_eab_profile_load(
     eabl.EABhandler = "bar"
     mock_eabload.return_value = eabl
     with capture_logs("test_a2c", level="INFO") as lcm:
-        assert (False, None) == config_eab_profile_load(logger, config_dic)
+        with pytest.raises(ValueError, match="Not a boolean: aa"):
+            config_eab_profile_load(logger, config_dic)
     assert not mock_eabload.called
     assert (
         "WARNING:test_a2c:eab_profiling found in CAhandler section - this is deprecated, please use EABhandler section"
         in lcm.output
     )
     assert (
-        "ERROR:test_a2c:Failed to load eabprofile from configuration: Not a boolean: aa"
+        "CRITICAL:test_a2c:Configuration error: Failed to load eabprofile from configuration: Not a boolean: aa"
         in lcm.output
     )
 
@@ -697,7 +700,8 @@ def test_409_config_eab_profile_load(
         "eab_profiling": "aa",
         "eab_handler_file": "eab_handler_file",
     }
-    assert (False, None) == config_eab_profile_load(logger, config_dic)
+    with pytest.raises(ValueError, match="Not a boolean: aa"):
+        config_eab_profile_load(logger, config_dic)
     assert not mock_eabload.called
 
 
@@ -749,9 +753,7 @@ def test_483_config_enroll_config_log_load(
         "enrollment_config_log_skip_list": '"foo",',
     }
     with capture_logs("test_a2c", level="INFO") as lcm:
-        assert (True, "failed to parse") == config_enroll_config_log_load(
-            logger, config_dic
-        )
+        assert (False, []) == config_enroll_config_log_load(logger, config_dic)
     assert (
         "WARNING:test_a2c:Failed to parse enrollment_config_log_skip_list from configuration: Extra data: line 1 column 6 (char 5)"
         in lcm.output
@@ -844,8 +846,9 @@ def test_518_profile_lookup(
     modules = {"acme2certifier.acme_srv.db_handler": models_mock}
     patch.dict("sys.modules", modules).start()
     with capture_logs("test_a2c", level="INFO") as lcm:
-        assert not profile_lookup(logger, "csr")
-    assert "WARNING:test_a2c:Profile lookup failed with: mock_search" in lcm.output
+        with pytest.raises(Exception, match="mock_search"):
+            profile_lookup(logger, "csr")
+    assert "ERROR:test_a2c:Profile lookup failed with: mock_search" in lcm.output
 
 
 @patch("acme2certifier.acme_srv.helpers.network.proxy_check")
@@ -1923,7 +1926,7 @@ def test_683_cahandler_lookup_no_input(logger: logging.Logger) -> None:
 def test_684_cahandler_lookup_db_error(
     logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
 ) -> None:
-    """cahandler_lookup logs a warning when certificates_search fails"""
+    """cahandler_lookup raises when certificates_search fails"""
     from acme2certifier.acme_srv.helpers.config import cahandler_lookup
 
     models_mock = MagicMock()
@@ -1932,8 +1935,9 @@ def test_684_cahandler_lookup_db_error(
     )
     with patch.dict("sys.modules", {"acme2certifier.acme_srv.db_handler": models_mock}):
         with capture_logs("test_a2c", level="WARNING") as lcm:
-            assert cahandler_lookup(logger, csr="csr") is None
-    assert "WARNING:test_a2c:CAhandler lookup failed with: db fail" in lcm.output
+            with pytest.raises(Exception, match="db fail"):
+                cahandler_lookup(logger, cert_raw="cert_raw")
+    assert "ERROR:test_a2c:CAhandler lookup failed with: db fail" in lcm.output
 
 
 @patch("acme2certifier.acme_srv.helpers.config.load_config")
@@ -1956,3 +1960,354 @@ def test_685_header_value_allowlist_resolve(
     assert ["from-templates"] == header_value_allowlist_resolve(logger, cahandler)
     cahandler_empty = FakeDBStore()
     assert [] == header_value_allowlist_resolve(logger, cahandler_empty)
+
+
+def test_242_csr_lookups_bound_to_enrollment_certificate(
+    logger: logging.Logger,
+) -> None:
+    """profile and cahandler lookups use the certificate in enrollment, not its CSR"""
+    from acme2certifier.acme_srv.helpers.config import (
+        cahandler_lookup,
+        enrollment_certificate_get,
+        enrollment_certificate_reset,
+        enrollment_certificate_set,
+    )
+
+    models_mock = MagicMock()
+    dbstore = models_mock.DBstore.return_value
+    # what a search by CSR finds: the row of somebody else's order
+    dbstore.certificates_search.return_value = [
+        {"order__profile": "foreign_profile", "order__cahandler": "foreign_ca"}
+    ]
+    dbstore.certificate_lookup.return_value = {
+        "order__profile": "own_profile",
+        "order__cahandler": "own_ca",
+    }
+    with patch.dict("sys.modules", {"acme2certifier.acme_srv.db_handler": models_mock}):
+        token = enrollment_certificate_set("certname", logger)
+        try:
+            assert "certname" == enrollment_certificate_get()
+            assert "own_profile" == profile_lookup(logger, "csr")
+            assert "own_ca" == cahandler_lookup(logger, csr="csr")
+            dbstore.certificates_search.assert_not_called()
+            dbstore.certificate_lookup.assert_called_with(
+                "name", "certname", ["id", "order_id", "order__cahandler"]
+            )
+            # a lookup by cert_raw (revocation) is left alone
+            assert "foreign_ca" == cahandler_lookup(logger, cert_raw="cert_raw")
+            # bound certificate has no row: no fallback to the CSR search
+            dbstore.certificate_lookup.return_value = None
+            assert profile_lookup(logger, "csr") is None
+        finally:
+            enrollment_certificate_reset(token, logger)
+        assert enrollment_certificate_get() is None
+        assert "foreign_profile" == profile_lookup(logger, "csr")
+
+
+@patch("acme2certifier.acme_srv.helpers.config.header_info_lookup")
+def test_243_client_parameter_validate_redacts_credential(
+    mock_lookup: MagicMock,
+    logger: logging.Logger,
+    capture_logs: Callable[..., AbstractContextManager[Any]],
+    FakeDBStore: type[Any],
+) -> None:
+    """the value chosen for a credential parameter is returned, not logged"""
+    mock_lookup.return_value = None
+    cahandler = FakeDBStore()
+    with capture_logs("test_a2c", level="DEBUG") as lcm:
+        assert ("s3cret-value", None) == client_parameter_validate(
+            logger, "csr", cahandler, "api_password", ["s3cret-value", "other"]
+        )
+        assert ("value0", None) == client_parameter_validate(
+            logger, "csr", cahandler, "parameter", ["value0", "value2"]
+        )
+    joined = "\n".join(lcm.output)
+    assert "s3cret-value" not in joined
+    assert "client_parameter_validate(api_password) ended with <redacted>/None" in joined
+    assert "client_parameter_validate(parameter) ended with value0/None" in joined
+
+
+def test_244_profile_lookup_cert_raw_recodes(
+    logger: logging.Logger,
+) -> None:
+    """profile_lookup recodes cert_raw before searching"""
+    models_mock = MagicMock()
+    search = models_mock.DBstore.return_value.certificates_search
+    search.return_value = [{"order__profile": "long"}]
+    with patch.dict("sys.modules", {"acme2certifier.acme_srv.db_handler": models_mock}):
+        assert "long" == profile_lookup(logger, cert_raw="abc-def_ghi")
+    search.assert_called_once()
+    assert search.call_args[0][0] == "cert_raw"
+    assert search.call_args[0][1] == "abc+def/ghi="
+
+
+def test_245_config_cahandler_allowed_domainlist_load_named_section(
+    logger: logging.Logger,
+) -> None:
+    """Named CAhandler section allowed_domainlist is loaded as a JSON list."""
+    config_dic = {"CAhandler:corp-est": {"allowed_domainlist": '["*.corp.example"]'}}
+    assert (None, ["*.corp.example"]) == config_cahandler_allowed_domainlist_load(
+        logger, config_dic, "CAhandler:corp-est"
+    )
+
+
+def test_246_config_cahandler_allowed_domainlist_load_missing(
+    logger: logging.Logger,
+) -> None:
+    """Missing named-section allowed_domainlist yields an empty list."""
+    config_dic = {"CAhandler:corp-est": {}}
+    assert (None, []) == config_cahandler_allowed_domainlist_load(
+        logger, config_dic, "CAhandler:corp-est"
+    )
+    assert (None, []) == config_cahandler_allowed_domainlist_load(
+        logger, {}, "CAhandler:corp-est"
+    )
+
+
+def test_247_config_cahandler_allowed_domainlist_load_invalid(
+    logger: logging.Logger,
+    capture_logs: Callable[..., AbstractContextManager[Any]],
+) -> None:
+    """Unparsable named-section allowed_domainlist fails closed."""
+    config_dic = {"CAhandler:corp-est": {"allowed_domainlist": "not-json"}}
+    with capture_logs("test_a2c", level="ERROR") as lcm:
+        error, values = config_cahandler_allowed_domainlist_load(
+            logger, config_dic, "CAhandler:corp-est"
+        )
+    assert values is None
+    assert error is not None
+    assert "allowed_domainlist" in error
+    assert "Failed to parse allowed_domainlist" in "".join(lcm.output)
+
+
+def test_248_config_ca_bundle_load_empty_ini_keeps_verification(
+    logger: logging.Logger,
+    capture_logs: Callable[..., AbstractContextManager[Any]],
+) -> None:
+    """Empty INI ca_bundle keeps TLS verification on."""
+    for cfg_text in ("ca_bundle:\n", "ca_bundle =\n"):
+        parser = configparser.ConfigParser(interpolation=None)
+        parser.read_string("[CAhandler]\n" + cfg_text)
+        assert parser.get("CAhandler", "ca_bundle") == ""
+        for current in (True, None, ""):
+            with capture_logs("test_a2c", level="WARNING") as lcm:
+                assert config_ca_bundle_load(logger, parser, current=current) is True
+            assert any("ca_bundle" in line for line in lcm.output)
+
+
+def test_249_config_ca_bundle_load_blank_dict_keeps_verification(
+    logger: logging.Logger,
+) -> None:
+    """Blank dict ca_bundle values load as system trust."""
+    for raw in ("", "  "):
+        assert (
+            config_ca_bundle_load(
+                logger,
+                {"EABhandler": {"ca_bundle": raw}},
+                current=True,
+                section="EABhandler",
+            )
+            is True
+        )
+
+
+def test_250_config_ca_bundle_load_explicit_values_unchanged(
+    logger: logging.Logger,
+) -> None:
+    """True, False, a path, and a missing option load as before."""
+    parser = configparser.ConfigParser(interpolation=None)
+    parser["CAhandler"] = {"ca_bundle": "False"}
+    assert config_ca_bundle_load(logger, parser, current=True) is False
+    parser["CAhandler"] = {"ca_bundle": "/etc/ssl/certs/ca.pem"}
+    assert (
+        config_ca_bundle_load(logger, parser, current=True) == "/etc/ssl/certs/ca.pem"
+    )
+    parser["CAhandler"] = {}
+    assert config_ca_bundle_load(logger, parser, current=None) is None
+
+
+def test_252_config_allowed_templates_load_header_info_warning(
+    logger: logging.Logger, capture_logs: Callable[..., AbstractContextManager[Any]]
+) -> None:
+    """Allowlist warnings describe header_info; ACME profiles stay separate."""
+    from acme2certifier.acme_srv.helpers.config import config_allowed_templates_load
+
+    empty = configparser.ConfigParser()
+    with capture_logs("test_a2c", level="WARNING") as lcm_empty:
+        assert [] == config_allowed_templates_load(logger, empty)
+    assert any(
+        "header_info templates are ignored" in msg
+        and "ACME profile names are applied separately" in msg
+        for msg in lcm_empty.output
+    )
+
+    parser_empty_list = configparser.ConfigParser()
+    parser_empty_list["CAhandler"] = {"allowed_templates": "[]"}
+    with capture_logs("test_a2c", level="WARNING") as lcm_empty_list:
+        assert [] == config_allowed_templates_load(logger, parser_empty_list)
+    assert any(
+        "header_info templates are ignored" in msg
+        and "ACME profile names are applied separately" in msg
+        for msg in lcm_empty_list.output
+    )
+
+
+@patch("acme2certifier.acme_srv.helpers.config.profile_lookup")
+@patch("acme2certifier.acme_srv.helpers.config.header_info_lookup")
+def test_253_client_parameter_validate_field_name(
+    mock_lookup: MagicMock,
+    mock_profile: MagicMock,
+    logger: logging.Logger,
+    FakeDBStore: type[Any],
+) -> None:
+    """client_parameter_validate passes field_name to the lookups"""
+    mock_lookup.return_value = "value2"
+    mock_profile.return_value = "value1"
+    cahandler = FakeDBStore()
+    cahandler.header_info_field = "header_info_field"
+    assert ("value2", None) == client_parameter_validate(
+        logger, "cert", cahandler, "key", ["value0", "value1", "value2"], "cert_raw"
+    )
+    mock_lookup.assert_called_once_with(
+        logger, "cert", "header_info_field", "key", "cert_raw"
+    )
+    cahandler.profiles = {"foo": "bar"}
+    assert ("value1", None) == client_parameter_validate(
+        logger, "cert", cahandler, "key", ["value0", "value1", "value2"], "cert_raw"
+    )
+    mock_profile.assert_called_once_with(logger, cert_raw="cert")
+
+
+@patch("acme2certifier.acme_srv.helpers.network.header_info_get")
+def test_254_header_info_lookup_field_name(
+    mock_info: MagicMock, logger: logging.Logger
+) -> None:
+    """header_info_lookup searches the column given as field_name"""
+    mock_info.return_value = [
+        {"header_info": '{"header_info_field": "foo1=value1 foo2=value2"}'}
+    ]
+    assert "value1" == header_info_lookup(logger, "csr", "header_info_field", "foo1")
+    mock_info.assert_called_with(logger, csr="csr", field_name="csr")
+    assert "value2" == header_info_lookup(
+        logger, "cert", "header_info_field", "foo2", "cert_raw"
+    )
+    mock_info.assert_called_with(logger, csr="cert", field_name="cert_raw")
+
+
+@patch("acme2certifier.acme_srv.helpers.config.eab_handler_load")
+def test_255_config_eab_profile_load_true_inline_comment(
+    mock_eabload: MagicMock, logger: logging.Logger
+) -> None:
+    """A trailing comment must not turn eab_profiling True into False."""
+    config_dic = configparser.ConfigParser(interpolation=None)
+    config_dic.read_string(
+        "[EABhandler]\n"
+        "eab_handler_file: eab_handler_file\n"
+        "eab_profiling: True  # per-tenant policy\n"
+    )
+    eabl = Mock()
+    eabl.EABhandler = "bar"
+    mock_eabload.return_value = eabl
+    assert (True, "bar") == config_eab_profile_load(logger, config_dic)
+    assert mock_eabload.called
+
+
+@patch("acme2certifier.acme_srv.helpers.config.eab_handler_load")
+def test_256_config_eab_profile_load_false_inline_comment(
+    mock_eabload: MagicMock, logger: logging.Logger
+) -> None:
+    """A trailing comment on False must keep eab_profiling off."""
+    config_dic = configparser.ConfigParser(interpolation=None)
+    config_dic.read_string(
+        "[EABhandler]\n"
+        "eab_handler_file: eab_handler_file\n"
+        "eab_profiling: False  # disabled for now\n"
+    )
+    assert (False, None) == config_eab_profile_load(logger, config_dic)
+    assert not mock_eabload.called
+
+
+@patch("acme2certifier.acme_srv.helpers.config.eab_handler_load")
+def test_257_config_eab_profile_load_quoted_true_raises(
+    mock_eabload: MagicMock, logger: logging.Logger
+) -> None:
+    """A quoted eab_profiling value is not a boolean."""
+    config_dic = configparser.ConfigParser(interpolation=None)
+    config_dic.read_string(
+        "[EABhandler]\n"
+        "eab_handler_file: eab_handler_file\n"
+        'eab_profiling: "True"\n'
+    )
+    with pytest.raises(ValueError, match='Not a boolean: "True"'):
+        config_eab_profile_load(logger, config_dic)
+    assert not mock_eabload.called
+
+
+@patch("acme2certifier.acme_srv.helpers.config.eab_handler_load")
+def test_258_config_eab_profile_load_cahandler_false_inline_comment(
+    mock_eabload: MagicMock,
+    logger: logging.Logger,
+    capture_logs: Callable[..., AbstractContextManager[Any]],
+) -> None:
+    """Deprecated CAhandler False with a trailing comment stays off."""
+    config_dic = configparser.ConfigParser(interpolation=None)
+    config_dic.read_string(
+        "[CAhandler]\n"
+        "eab_profiling: False  # disabled for now\n"
+        "[EABhandler]\n"
+        "eab_handler_file: eab_handler_file\n"
+    )
+    with capture_logs("test_a2c", level="INFO") as lcm:
+        assert (False, None) == config_eab_profile_load(logger, config_dic)
+    assert not mock_eabload.called
+    assert (
+        "WARNING:test_a2c:eab_profiling found in CAhandler section - this is deprecated, please use EABhandler section"
+        in lcm.output
+    )
+
+
+@patch("acme2certifier.acme_srv.helpers.config.eab_handler_load")
+def test_259_config_eab_profile_load_empty_raises(
+    mock_eabload: MagicMock, logger: logging.Logger
+) -> None:
+    """An empty eab_profiling value is refused."""
+    config_dic = configparser.ConfigParser(interpolation=None)
+    config_dic.read_string(
+        "[EABhandler]\n"
+        "eab_handler_file: eab_handler_file\n"
+        "eab_profiling:\n"
+    )
+    with pytest.raises(ValueError, match="Not a boolean:"):
+        config_eab_profile_load(logger, config_dic)
+    assert not mock_eabload.called
+
+
+@patch("acme2certifier.acme_srv.helpers.config.eab_handler_load")
+def test_260_config_eab_profile_load_enabled_raises(
+    mock_eabload: MagicMock, logger: logging.Logger
+) -> None:
+    """A non-boolean eab_profiling token is refused."""
+    config_dic = configparser.ConfigParser(interpolation=None)
+    config_dic.read_string(
+        "[EABhandler]\n"
+        "eab_handler_file: eab_handler_file\n"
+        "eab_profiling: enabled\n"
+    )
+    with pytest.raises(ValueError, match="Not a boolean: enabled"):
+        config_eab_profile_load(logger, config_dic)
+    assert not mock_eabload.called
+
+
+@pytest.mark.parametrize(
+    "raw", ['"template"', "null", "false", "42", "{}", '["template", {}]']
+)
+def test_261_invalid_enrollment_skip_list_disables_logging(
+    logger: logging.Logger, raw: str
+) -> None:
+    """Valid JSON must still be a list of field names."""
+    config = configparser.ConfigParser()
+    config["CAhandler"] = {
+        "enrollment_config_log": "true",
+        "enrollment_config_log_skip_list": raw,
+    }
+    assert config_enroll_config_log_load(logger, config) == (False, [])

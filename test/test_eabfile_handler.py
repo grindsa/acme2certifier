@@ -83,8 +83,11 @@ class TestACMEHandler(unittest.TestCase):
 
     def test_008_mac_key_get_missing_key_file(self):
         """test mac_key_get with kid but no key_file"""
+        from acme2certifier.eabhandlers.base import EABStoreError
+
         with self.assertLogs("test_a2c", level="WARNING") as lcm:
-            self.assertFalse(self.eabhandler.mac_key_get("kid"))
+            with self.assertRaises(EABStoreError):
+                self.eabhandler.mac_key_get("kid")
         self.assertIn(
             "WARNING:test_a2c:MAC key retrieval failed: key_file is None",
             lcm.output,
@@ -104,11 +107,13 @@ class TestACMEHandler(unittest.TestCase):
         """test mac_key_get csv reader return bogus values"""
         self.eabhandler.key_file = "file"
         mock_csv.return_value = ["foo", "bar"]
+        from acme2certifier.eabhandlers.base import EABStoreError
+
         with self.assertLogs("test_a2c", level="WARNING") as lcm:
-            self.assertFalse(self.eabhandler.mac_key_get("kid"))
-        self.assertIn(
-            "WARNING:test_a2c:MAC key retrieval failed: kid=kid not found in key file",
-            lcm.output,
+            with self.assertRaises(EABStoreError):
+                self.eabhandler.mac_key_get("kid")
+        self.assertTrue(
+            any("Failed to load EAB key file" in line for line in lcm.output)
         )
 
     @patch("csv.DictReader")
@@ -160,7 +165,10 @@ class TestACMEHandler(unittest.TestCase):
         """test mac_key_get csv reader no eab_kid"""
         self.eabhandler.key_file = "file"
         mock_csv.return_value = [{"eab__kid": "kid", "eab_mac": "mac"}]
-        self.assertFalse(self.eabhandler.mac_key_get("kid"))
+        from acme2certifier.eabhandlers.base import EABStoreError
+
+        with self.assertRaises(EABStoreError):
+            self.eabhandler.mac_key_get("kid")
 
     @patch("csv.DictReader")
     @patch("builtins.open", mock_open(read_data="foo"), create=True)
@@ -168,16 +176,22 @@ class TestACMEHandler(unittest.TestCase):
         """test mac_key_get csv reader no mac but match"""
         self.eabhandler.key_file = "file"
         mock_csv.return_value = [{"eab_kid": "kid", "_eab_mac": "mac"}]
-        self.assertFalse(self.eabhandler.mac_key_get("kid"))
+        from acme2certifier.eabhandlers.base import EABStoreError
+
+        with self.assertRaises(EABStoreError):
+            self.eabhandler.mac_key_get("kid")
 
     @patch("csv.DictReader")
     @patch("builtins.open", mock_open(read_data="foo"), create=True)
     def test_017_mac_key_get(self, mock_csv):
-        """test mac_key_get csv reader no mac but match"""
+        """test mac_key_get csv key file cannot be loaded"""
+        from acme2certifier.eabhandlers.base import EABStoreError
+
         self.eabhandler.key_file = "file"
         mock_csv.side_effect = Exception("ex_mock_csv")
         with self.assertLogs("test_a2c", level="INFO") as lcm:
-            self.assertFalse(self.eabhandler.mac_key_get("kid"))
+            with self.assertRaises(EABStoreError):
+                self.eabhandler.mac_key_get("kid")
         self.assertIn(
             "ERROR:test_a2c:Failed to load EAB key file: ex_mock_csv", lcm.output
         )
@@ -189,6 +203,22 @@ class TestACMEHandler(unittest.TestCase):
         handler = KeyFileEABhandler(self.logger)
         with self.assertRaises(NotImplementedError):
             handler.key_file_load()
+
+    @patch("csv.DictReader")
+    @patch("builtins.open", mock_open(read_data="foo"), create=True)
+    def test_019_key_file_load_exception(self, mock_csv):
+        """test key_file_load raises on a load error only if strict is set"""
+        from acme2certifier.eabhandlers.base import EABStoreError
+
+        self.eabhandler.key_file = "file"
+        mock_csv.side_effect = Exception("ex_mock_csv")
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            self.assertEqual({}, self.eabhandler.key_file_load())
+            with self.assertRaises(EABStoreError):
+                self.eabhandler.key_file_load(strict=True)
+        self.assertIn(
+            "ERROR:test_a2c:Failed to load EAB key file: ex_mock_csv", lcm.output
+        )
 
 
 if __name__ == "__main__":

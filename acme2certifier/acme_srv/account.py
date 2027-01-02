@@ -37,6 +37,15 @@ class ExternalAccountBinding:
 
     INVALID_EAB_CREDENTIALS_DETAIL = "invalid eab credentials"
     MALFORMED_REQUEST_DETAIL = "Malformed request"
+    # MAC key used for the throwaway verification of an unknown kid. It decodes
+    # to 64 bytes: jwcrypto rejects a key shorter than the digest (HS512 needs
+    # 512 bits) without hashing anything, and then no time would be spent.
+    DUMMY_MAC_KEY = "A" * 86
+    # Largest serialized binding we accept. The client decides how much data
+    # the MAC runs over; capping it keeps that cost below what the response
+    # time reveals when the stored key is too short for the chosen algorithm,
+    # a case the dummy key cannot imitate.
+    MAX_BINDING_LENGTH = 8192
 
     def __init__(self, logger, eab_handler, server_name=None):
         self.logger = logger
@@ -101,6 +110,26 @@ class ExternalAccountBinding:
 
         return None
 
+    def _reject_eab_oversized_binding(
+        self, binding: dict, err_msg_dic: dict
+    ) -> Optional[Tuple[int, str, str]]:
+        """RFC 8555 §6.2: EAB must be a flattened JWS; limit the data under the MAC."""
+        # With a "signatures" member jwcrypto runs one MAC over the payload for
+        # each entry and no longer looks at the top-level protected header,
+        # which is where kid and url are taken from.
+        if not isinstance(binding, dict):
+            self.logger.warning("EAB malformed: binding is not a flattened JWS")
+            return (403, err_msg_dic["malformed"], self.MALFORMED_REQUEST_DETAIL)
+        if "signatures" in binding:
+            self.logger.warning("EAB malformed: binding is not a flattened JWS")
+            return (403, err_msg_dic["malformed"], self.MALFORMED_REQUEST_DETAIL)
+        if len(json.dumps(binding)) > self.MAX_BINDING_LENGTH:
+            self.logger.warning(
+                "EAB malformed: binding exceeds %s bytes", self.MAX_BINDING_LENGTH
+            )
+            return (403, err_msg_dic["malformed"], self.MALFORMED_REQUEST_DETAIL)
+        return None
+
     def compare_jwk(self, protected: dict, payload: str) -> bool:
         """Compare JWK from outer header with JWK in EAB payload."""
         self.logger.debug("ExternalAccountBinding.compare_jwk()")
@@ -150,8 +179,13 @@ class ExternalAccountBinding:
         self.logger.debug("ExternalAccountBinding.verify()")
         eab_kid = self.get_kid(payload["externalaccountbinding"]["protected"])
         if eab_kid:
-            with self.eab_handler(self.logger) as eab_handler:
-                eab_mac_key = eab_handler.mac_key_get(eab_kid)
+            try:
+                with self.eab_handler(self.logger) as eab_handler:
+                    eab_mac_key = eab_handler.mac_key_get(eab_kid)
+            except Exception as err:
+                # a failed store lookup is handled like a kid without mac key
+                self.logger.error("EAB handler error: %s", err)
+                eab_mac_key = None
         else:
             eab_mac_key = None
         if eab_mac_key:
@@ -178,7 +212,7 @@ class ExternalAccountBinding:
             try:
                 self.verify_signature(
                     payload.get("externalaccountbinding", {}),
-                    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                    self.DUMMY_MAC_KEY,
                 )
             except Exception as err:
                 self.logger.debug(
@@ -212,6 +246,14 @@ class ExternalAccountBinding:
             and "externalaccountbinding" in payload
             and payload["externalaccountbinding"]
         ):
+            size_reject = self._reject_eab_oversized_binding(
+                payload["externalaccountbinding"], err_msg_dic
+            )
+            if size_reject is not None:
+                self.logger.debug(
+                    "ExternalAccountBinding.check() ended with: %s", size_reject[0]
+                )
+                return size_reject
             jwk_compare = self.compare_jwk(
                 protected, payload["externalaccountbinding"]["payload"]
             )
@@ -283,6 +325,23 @@ class AccountRepository:
         except Exception as err:
             self.logger.critical("%s while updating account: %s", DB_ERROR_MSG, err)
             raise AccountDatabaseError(f"Failed to update account: {err}") from err
+
+    def update_account_key(
+        self,
+        account_name: str,
+        jwk: str,
+        jwk_old: str,
+        alg: Optional[str] = None,
+    ) -> bool:
+        """Store a new account key; False if jwk_old is no longer stored."""
+        try:
+            return (
+                self.dbstore.account_update_if_jwk(account_name, jwk, jwk_old, alg)
+                > 0
+            )
+        except Exception as err:
+            self.logger.critical("%s while updating account key: %s", DB_ERROR_MSG, err)
+            raise AccountDatabaseError(f"Failed to update account key: {err}") from err
 
     def delete_account(self, account_name: str) -> bool:
         """Delete an account from the database."""
@@ -671,7 +730,7 @@ class Account:
             data_dic = {
                 "name": account_name,
                 "status_id": 7,
-                "jwk": f"DEACTIVATED {uts_to_date_utc(uts_now())}",
+                "jwk": f"DEACTIVATED {account_name} {uts_to_date_utc(uts_now())}",
             }
             result = self.repository.update_account(data_dic, active=False)
             if result:
@@ -814,27 +873,32 @@ class Account:
         code, message, detail = self._validate_key_change(
             account_name, protected, inner_protected, inner_payload
         )
+        jwk_old = None
+        if code == 200:
+            code, message, detail, jwk_old = self._old_key_compare(
+                account_name, inner_payload.get("oldkey")
+            )
         if code == 200:
             try:
-                data_dic = {
-                    "name": account_name,
-                    "jwk": json.dumps(inner_protected["jwk"]),
-                }
-                # Keep account.alg in sync with the new key (RSA↔EC↔ML-DSA).
+                # Bind the write to the key that oldKey was compared with.
                 alg = self._key_change_alg(inner_protected)
-                if alg:
-                    data_dic["alg"] = alg
-                result = self.repository.update_account(data_dic)
+                result = self.repository.update_account_key(
+                    account_name,
+                    json.dumps(inner_protected["jwk"]),
+                    jwk_old,
+                    alg,
+                )
                 if result:
                     return 200, None, None
                 else:
-                    self.logger.error(
-                        "Key rollover failed for account: %s", account_name
+                    self.logger.warning(
+                        "Key rollover failed: account key already replaced account=%s",
+                        account_name,
                     )
                     return (
-                        500,
-                        self.err_msg_dic["serverinternal"],
-                        "Key rollover failed",
+                        401,
+                        self.err_msg_dic["unauthorized"],
+                        "wrong public key",
                     )
             except Exception as err:
                 self.logger.critical(
@@ -902,7 +966,63 @@ class Account:
                 "Missing KID or account in payload",
             )
 
+        # decode_message() lowercases payload keys, so RFC 8555 "oldKey" is "oldkey".
+        old_key = inner_payload.get("oldkey")
+        if not isinstance(old_key, dict) or not old_key:
+            return _reject(400, self.err_msg_dic["malformed"], "old key is missing")
+        code, message, detail, _jwk_old = self._old_key_compare(account_name, old_key)
+        if code != 200:
+            return _reject(code, message, detail)
+
         return 200, None, None
+
+    def _old_key_compare(
+        self, account_name: str, old_key: Dict[str, str]
+    ) -> Tuple[int, Optional[str], Optional[str], Optional[str]]:
+        """RFC 8555 7.3.5: inner oldKey must be the account's current key.
+
+        On success the last value is the stored jwk text from the same read,
+        so the following write can refuse a key that was replaced meanwhile.
+        """
+        self.logger.debug("Account._old_key_compare(%s)", account_name)
+        try:
+            account_obj = self.repository.lookup_account("name", account_name)
+        except Exception as err:
+            self.logger.critical(
+                "%s while comparing account key: %s", DB_ERROR_MSG, err
+            )
+            return 500, self.err_msg_dic["serverinternal"], DB_ERROR_MSG, None
+
+        jwk_old = None
+        pub_key = None
+        try:
+            jwk_old = account_obj["jwk"]
+            pub_key = json.loads(jwk_old)
+            pub_key["alg"] = account_obj["alg"]
+        except Exception:
+            jwk_old = None
+            pub_key = None
+
+        if isinstance(pub_key, dict) and pub_key and isinstance(old_key, dict):
+            pub_key, old_key = self._keys_adjust(pub_key, old_key)
+            if old_key == pub_key:
+                return 200, None, None, jwk_old
+        return 401, self.err_msg_dic["unauthorized"], "wrong public key", None
+
+    def _keys_adjust(
+        self, pub_key: Dict[str, str], old_key: Dict[str, str]
+    ) -> Tuple[Dict[str, str], Dict[str, str]]:
+        """Normalize JWK alg so known client variants compare equal."""
+        self.logger.debug("Account._keys_adjust()")
+        pub_key = dict(pub_key)
+        old_key = dict(old_key)
+        if "alg" in pub_key:
+            if "alg" not in old_key:
+                old_key["alg"] = pub_key["alg"]
+            if str(pub_key["alg"]).startswith("ES") and old_key["alg"] == "ECDSA":
+                pub_key["alg"] = "ECDSA"
+        self.logger.debug("Account._keys_adjust() ended")
+        return pub_key, old_key
 
     def _handle_account_query(self, account_name: str) -> Dict[str, str]:
         """Handle account query."""

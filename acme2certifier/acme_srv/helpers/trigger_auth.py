@@ -2,6 +2,7 @@
 """Authentication and certificate trust helpers for the /trigger endpoint."""
 
 import binascii
+import datetime
 import hashlib
 import hmac
 import json
@@ -28,6 +29,13 @@ _TRIGGER_SIG_HEADER_ALIASES = frozenset(
         "x-a2c-trigger-signature",
     )
 )
+# a key file line built from these characters alone is JSON structure, never a secret
+_JSON_PUNCTUATION = "[]{}, \t"
+# Each step of the chain walk retries all bundle certificates as issuer, and
+# some handlers take the bundle from the sender: keep it short.
+_TRIGGER_MAX_BUNDLE_CERTS = 20
+# clock skew allowed on notBefore when the issuing CA runs slightly ahead of us
+_NOT_BEFORE_LEEWAY = datetime.timedelta(minutes=5)
 
 
 def trigger_signature_from_headers(headers: Optional[Dict[str, Any]]) -> Optional[str]:
@@ -58,22 +66,27 @@ def _normalize_key_list(raw_keys: List[Any]) -> List[str]:
 
 def _load_keys_from_file(logger: logging.Logger, path: str) -> List[str]:
     logger.debug("trigger_auth._load_keys_from_file(%s)", path)
-    with open(path, "r", encoding="utf-8") as handle:
+    # utf-8-sig swallows a leading byte order mark (same as for acme_srv.cfg)
+    with open(path, "r", encoding="utf-8-sig") as handle:
         content = handle.read()
-    stripped = content.strip()
-    if not stripped:
+    # blank and comment lines go first, so they cannot hide the file format
+    lines = [
+        line
+        for line in content.splitlines(keepends=True)
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+    if not lines:
         return []
-    if stripped.startswith("["):
-        parsed = json.loads(stripped)
+    if lines[0].lstrip().startswith(("[", "{")):
+        # JSON is parsed in one piece, there is no fallback to line mode
+        parsed = json.loads("".join(lines))
         if not isinstance(parsed, list):
             raise ValueError("hmac_keys_file JSON must be a list")
         return _normalize_key_list(parsed)
-    keys: List[str] = []
-    for line in content.splitlines():
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        keys.append(line)
+    keys = [line.strip() for line in lines]
+    if any(not key.strip(_JSON_PUNCTUATION) for key in keys):
+        # JSON after e.g. a "//" comment: a bare bracket must not load as a secret
+        raise ValueError("hmac_keys_file must be a JSON list or one secret per line")
     return keys
 
 
@@ -231,7 +244,7 @@ def trigger_hmac_verify(body: bytes, signature: Optional[str], keys: List[str]) 
         return False
     try:
         provided = binascii.unhexlify(signature.strip())
-    except binascii.Error:
+    except (binascii.Error, ValueError):
         return False
     for key in keys:
         expected = hmac.new(key.encode("utf-8"), body, hashlib.sha256).digest()
@@ -339,6 +352,18 @@ def _is_trust_anchor(
     return any(_cert_der(trust) == issuer_der for trust in trust_certs)
 
 
+def _cert_validity_period_ok(cert: x509.Certificate, now: datetime.datetime) -> bool:
+    """True when ``now`` falls inside the notBefore/notAfter window of ``cert``."""
+    try:
+        not_before = cert.not_valid_before_utc
+        not_after = cert.not_valid_after_utc
+    except AttributeError:
+        # older cryptography (< 42) only has the naive properties, which are UTC
+        not_before = cert.not_valid_before.replace(tzinfo=datetime.timezone.utc)
+        not_after = cert.not_valid_after.replace(tzinfo=datetime.timezone.utc)
+    return not_before - _NOT_BEFORE_LEEWAY <= now <= not_after
+
+
 def _walk_cert_chain_to_trust(
     logger: logging.Logger,
     leaf: x509.Certificate,
@@ -347,6 +372,21 @@ def _walk_cert_chain_to_trust(
 ) -> bool:
     """Walk issuer links from leaf until a trust anchor is reached."""
     logger.debug("trigger_auth._walk_cert_chain_to_trust()")
+    now = datetime.datetime.now(datetime.timezone.utc)
+    if not _cert_validity_period_ok(leaf, now):
+        logger.warning(
+            "Trigger cert chain verify failed: certificate expired or not yet valid"
+        )
+        return False
+    # issuers outside their validity period must not link the chain to ca_cert
+    valid_pool = [cert for cert in pool if _cert_validity_period_ok(cert, now)]
+    if len(valid_pool) != len(pool):
+        logger.warning(
+            "Trigger cert chain verify: ignoring %s expired or not yet valid "
+            "certificate(s) from cert_bundle/ca_cert",
+            len(pool) - len(valid_pool),
+        )
+    pool = valid_pool
     current = leaf
     visited: set = set()
     for _ in range(len(pool) + 1):
@@ -382,6 +422,14 @@ def trigger_cert_chain_verify(
     leaf, trust_certs = loaded
 
     candidates = _bundle_intermediates(logger, leaf, bundle_pem)
+    if len(candidates) > _TRIGGER_MAX_BUNDLE_CERTS:
+        logger.warning(
+            "Trigger cert chain verify failed: cert_bundle has %s certificates "
+            "besides the leaf (max %s)",
+            len(candidates),
+            _TRIGGER_MAX_BUNDLE_CERTS,
+        )
+        return False
     verified = _walk_cert_chain_to_trust(
         logger, leaf, candidates + trust_certs, trust_certs
     )

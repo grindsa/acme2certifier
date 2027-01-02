@@ -597,12 +597,18 @@ class TestACMEHandler(unittest.TestCase):
         )
         self.assertEqual("versionNumber", self.cahandler.nclm_version)
 
-    def test_039_poll(self):
-        """CAhandler.poll()"""
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._cert_bundle_build")
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._csr_check")
+    def test_039_poll(self, mock_csr, mock_build):
+        """CAhandler.poll() download certificate enroll() could not fetch"""
+        mock_csr.return_value = None
+        mock_build.return_value = (None, "bundle", "raw")
         self.assertEqual(
-            ("Method not implemented.", None, None, "poll_identifier", False),
+            (None, "bundle", "raw", "poll_identifier", False),
             self.cahandler.poll("cert_name", "poll_identifier", "csr"),
         )
+        mock_csr.assert_called_with("csr=")
+        mock_build.assert_called_with("poll_identifier")
 
     def test_040_trigger(self):
         """CAhandler.trigger()"""
@@ -1297,7 +1303,7 @@ class TestACMEHandler(unittest.TestCase):
 
     @patch("acme2certifier.cahandlers.nclm_ca_handler.enrollment_config_log")
     @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._cert_enroll")
-    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._template_id_lookup")
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._template_list_get")
     @patch(
         "acme2certifier.cahandlers.nclm_ca_handler.CAhandler._ca_policylink_id_lookup"
     )
@@ -1308,7 +1314,7 @@ class TestACMEHandler(unittest.TestCase):
         """test enroll"""
         mock_recode.return_value = "csr"
         mock_policy.return_value = "policylink_id"
-        mock_template.return_value = "template_id"
+        mock_template.return_value = {"items": [{"name": "name", "id": 7}]}
         mock_enroll.return_value = ("error", "bundle", "raw", "cert_id")
         self.cahandler.template_info_dic = {"name": "name", "id": None}
         self.cahandler.container_info_dic = {"name": "name", "id": "id"}
@@ -1323,7 +1329,7 @@ class TestACMEHandler(unittest.TestCase):
 
     @patch("acme2certifier.cahandlers.nclm_ca_handler.enrollment_config_log")
     @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._cert_enroll")
-    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._template_id_lookup")
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._template_list_get")
     @patch(
         "acme2certifier.cahandlers.nclm_ca_handler.CAhandler._ca_policylink_id_lookup"
     )
@@ -1334,7 +1340,7 @@ class TestACMEHandler(unittest.TestCase):
         """test enroll"""
         mock_recode.return_value = "csr"
         mock_policy.return_value = "policylink_id"
-        mock_template.return_value = "template_id"
+        mock_template.return_value = {"items": [{"name": "name", "id": 7}]}
         mock_enroll.return_value = ("error", "bundle", "raw", "cert_id")
         self.cahandler.enrollment_config_log = True
         self.cahandler.template_info_dic = {"name": "name", "id": None}
@@ -1440,20 +1446,28 @@ class TestACMEHandler(unittest.TestCase):
         self.cahandler.container_info_dic = {"name": "name", "id": "id"}
         self.assertEqual(("eab", None, None, None), self.cahandler.enroll("csr"))
         self.assertTrue(mock_recode.called)
-        self.assertTrue(mock_policy.called)
-        self.assertTrue(mock_template.called)
+        self.assertFalse(mock_policy.called)
+        self.assertFalse(mock_template.called)
         self.assertFalse(mock_enroll.called)
 
     @patch(
         "acme2certifier.cahandlers.nclm_ca_handler.CAhandler._revocation_status_poll"
     )
     @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._api_post")
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.request_operation")
+    @patch(
+        "acme2certifier.cahandlers.nclm_ca_handler.cert_raw_equal",
+        return_value=True,
+    )
     @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._cert_id_lookup")
     @patch("acme2certifier.cahandlers.nclm_ca_handler.error_dic_get")
-    def test_099_revoke(self, mock_err, mock_idl, mock_post, mock_poll):
+    def test_099_revoke(
+        self, mock_err, mock_idl, mock_equal, mock_req, mock_post, mock_poll
+    ):
         """test revoke"""
         mock_err.return_value = {"foo": "bar", "serverinternal": "serverinternal"}
         mock_idl.return_value = "cert_id"
+        mock_req.return_value = (200, {"der": "held"})
         mock_post.return_value = {"urls": {"job": "foo/v2/jobs/"}}
         mock_poll.return_value = (200, "message", "detail")
         self.assertEqual((200, "message", "detail"), self.cahandler.revoke("cert_raw"))
@@ -1467,12 +1481,20 @@ class TestACMEHandler(unittest.TestCase):
         "acme2certifier.cahandlers.nclm_ca_handler.CAhandler._revocation_status_poll"
     )
     @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._api_post")
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.request_operation")
+    @patch(
+        "acme2certifier.cahandlers.nclm_ca_handler.cert_raw_equal",
+        return_value=True,
+    )
     @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._cert_id_lookup")
     @patch("acme2certifier.cahandlers.nclm_ca_handler.error_dic_get")
-    def test_100_revoke(self, mock_err, mock_idl, mock_post, mock_poll, mock_eab):
+    def test_100_revoke(
+        self, mock_err, mock_idl, mock_equal, mock_req, mock_post, mock_poll, mock_eab
+    ):
         """test revoke"""
         mock_err.return_value = {"foo": "bar", "serverinternal": "serverinternal"}
         mock_idl.return_value = "cert_id"
+        mock_req.return_value = (200, {"der": "held"})
         mock_post.return_value = {"urls": {"foo": "foo"}}
         mock_poll.return_value = (200, "message", "detail")
         self.assertEqual(
@@ -1490,12 +1512,20 @@ class TestACMEHandler(unittest.TestCase):
         "acme2certifier.cahandlers.nclm_ca_handler.CAhandler._revocation_status_poll"
     )
     @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._api_post")
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.request_operation")
+    @patch(
+        "acme2certifier.cahandlers.nclm_ca_handler.cert_raw_equal",
+        return_value=True,
+    )
     @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._cert_id_lookup")
     @patch("acme2certifier.cahandlers.nclm_ca_handler.error_dic_get")
-    def test_101_revoke(self, mock_err, mock_idl, mock_post, mock_poll, mock_eab):
+    def test_101_revoke(
+        self, mock_err, mock_idl, mock_equal, mock_req, mock_post, mock_poll, mock_eab
+    ):
         """test revoke"""
         mock_err.return_value = {"foo": "bar", "serverinternal": "serverinternal"}
         mock_idl.return_value = "cert_id"
+        mock_req.return_value = (200, {"der": "held"})
         mock_post.return_value = {"urls": {"foo": "foo"}}
         mock_poll.return_value = (200, "message", "detail")
         self.cahandler.eab_profiling = True
@@ -1541,6 +1571,365 @@ class TestACMEHandler(unittest.TestCase):
         self.cahandler.template_info_dic = {"name": "foo"}
         self.cahandler._templates_enumerate({"items": {"name": "foo", "id": "id"}})
         self.assertEqual({"name": "foo"}, self.cahandler.template_info_dic)
+
+    def test_107_profile_properties_back_credential_dicts(self):
+        """EAB-visible properties write through to the NCLM credential dicts"""
+        self.cahandler.api_user = "tenant"
+        self.cahandler.api_password = "tenant-password"
+        self.cahandler.container_name = "kid-container"
+        self.cahandler.tsg_name = "kid-tsg"
+        self.cahandler.template_name = "kid-template"
+        self.assertEqual("tenant", self.cahandler.credential_dic["api_user"])
+        self.assertEqual(
+            "tenant-password", self.cahandler.credential_dic["api_password"]
+        )
+        self.assertEqual("kid-tsg", self.cahandler.container_info_dic["name"])
+        self.assertEqual("kid-template", self.cahandler.template_info_dic["name"])
+
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._container_id_lookup")
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._login")
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.eab_profile_header_info_check")
+    def test_108_csr_check_relogs_in_when_profile_changes_credentials(
+        self, mock_eab, mock_login, mock_container
+    ):
+        """_csr_check logs in again when the profile replaces NCLM credentials"""
+
+        def _apply_profile(_logger, cahandler, _csr, _field):
+            cahandler.api_user = "tenant"
+            cahandler.api_password = "tenant-password"
+            return None
+
+        def _login():
+            self.cahandler.headers = {"Authorization": "Bearer kid"}
+
+        def _container():
+            self.cahandler.container_info_dic["id"] = "kid-id"
+
+        mock_eab.side_effect = _apply_profile
+        mock_login.side_effect = _login
+        mock_container.side_effect = _container
+        self.cahandler.api_host = "https://nclm.example"
+        self.cahandler.credential_dic = {
+            "api_user": "admin",
+            "api_password": "admin-password",
+        }
+        self.cahandler.container_info_dic = {"name": "container", "id": "id"}
+        self.cahandler.headers = {"Authorization": "Bearer admin"}
+        self.assertIsNone(self.cahandler._csr_check("csr"))
+        mock_login.assert_called_once()
+        mock_container.assert_called_once()
+        self.assertEqual("kid-id", self.cahandler.container_info_dic["id"])
+
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._enroll")
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._template_list_get")
+    @patch(
+        "acme2certifier.cahandlers.nclm_ca_handler.CAhandler._ca_policylink_id_lookup"
+    )
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.eab_profile_header_info_check")
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.b64_url_recode")
+    def test_109_enroll_looks_up_ca_after_profile(
+        self, mock_recode, mock_eab, mock_policy, mock_template, mock_enroll
+    ):
+        """enroll applies the profile before CA and template lookups"""
+        mock_recode.return_value = "csr"
+        mock_eab.return_value = None
+        mock_policy.return_value = "policylink_id"
+        mock_template.return_value = {"items": [{"name": "name", "id": 7}]}
+        mock_enroll.return_value = (None, "bundle", "raw", "cert_id")
+        self.cahandler.template_info_dic = {"name": "name", "id": None}
+        self.cahandler.container_info_dic = {"name": "name", "id": "id"}
+        self.assertEqual(
+            (None, "bundle", "raw", "cert_id"), self.cahandler.enroll("csr")
+        )
+        mock_eab.assert_called_once()
+        mock_policy.assert_called_once()
+        mock_template.assert_called_once()
+
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._api_post")
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.request_operation")
+    @patch(
+        "acme2certifier.cahandlers.nclm_ca_handler.cert_raw_equal",
+        return_value=False,
+    )
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._cert_id_lookup")
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.error_dic_get")
+    def test_110_revoke_held_cert_mismatch(
+        self, mock_err, mock_idl, mock_equal, mock_req, mock_post
+    ):
+        """revoke refuses when NCLM holds a different certificate"""
+        mock_err.return_value = {
+            "foo": "bar",
+            "serverinternal": "urn:ietf:params:acme:error:serverInternal",
+        }
+        mock_idl.return_value = "cert_id"
+        mock_req.return_value = (200, {"der": "other"})
+        code, message, detail = self.cahandler.revoke("cert_raw")
+        self.assertEqual(400, code)
+        self.assertEqual("Certificate was not issued by this CA", detail)
+        mock_post.assert_not_called()
+        self.assertTrue(message)
+
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._api_post")
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._cert_id_lookup")
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.eab_profile_revocation_check")
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.eab_profile_header_info_check")
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.load_config")
+    def test_116_proxy_follows_eab_profile(
+        self, mock_cfg, mock_enr, mock_rev, mock_idl, mock_post
+    ):
+        """an api_host set by the eab profile gets the proxy of that host"""
+        parser = configparser.ConfigParser()
+        parser["DEFAULT"]["proxy_server_list"] = '{"lab.local": "http://labproxy:3128"}'
+        mock_cfg.return_value = parser
+
+        def _profile_apply(_logger, cahandler, *_args, **_kwargs):
+            cahandler.api_host = "https://nclm.lab.local"
+
+        mock_enr.side_effect = _profile_apply
+        mock_rev.side_effect = _profile_apply
+        mock_idl.return_value = "cert_id"
+        mock_post.return_value = {"urls": {"foo": "foo"}}
+        self.cahandler.eab_profiling = True
+        self.cahandler._profile_relogin = lambda _before: None
+        for action in (self.cahandler._csr_check, self.cahandler.revoke):
+            self.cahandler.api_host = "https://nclm.example.com"
+            self.cahandler.proxy = {"http": "http://proxy:3128"}
+            action("foo")
+            self.assertEqual(
+                {"http": "http://labproxy:3128", "https": "http://labproxy:3128"},
+                self.cahandler.proxy,
+            )
+
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._cert_bundle_build")
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._csr_check")
+    def test_117_poll(self, mock_csr, mock_build):
+        """CAhandler.poll() certificate download still fails"""
+        mock_csr.return_value = None
+        mock_build.return_value = (None, None, None)
+        self.assertEqual(
+            ("Certificate download failed", None, None, "poll_identifier", False),
+            self.cahandler.poll("cert_name", "poll_identifier", "csr"),
+        )
+        self.assertTrue(mock_build.called)
+
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._cert_bundle_build")
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._csr_check")
+    def test_118_poll(self, mock_csr, mock_build):
+        """CAhandler.poll() profile check failed"""
+        mock_csr.return_value = "csr_error"
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            self.assertEqual(
+                ("csr_error", None, None, "poll_identifier", False),
+                self.cahandler.poll("cert_name", "poll_identifier", "csr"),
+            )
+        self.assertIn(
+            "ERROR:test_a2c:EAB profile lookup failed with error: csr_error",
+            lcm.output,
+        )
+        self.assertFalse(mock_build.called)
+
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._cert_bundle_build")
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._csr_check")
+    def test_119_poll(self, mock_csr, mock_build):
+        """CAhandler.poll() configuration error"""
+        self.cahandler.error = "config_error"
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            self.assertEqual(
+                ("config_error", None, None, "poll_identifier", False),
+                self.cahandler.poll("cert_name", "poll_identifier", "csr"),
+            )
+        self.assertIn("ERROR:test_a2c:config_error", lcm.output)
+        self.assertFalse(mock_csr.called)
+        self.assertFalse(mock_build.called)
+
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._issuer_certid_get")
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.build_pem_file")
+    @patch("requests.get")
+    def test_120__cert_bundle_build(self, mock_req, mock_pem, mock_certid):
+        """test _cert_bundle_build() certificate download failed"""
+        self.cahandler.request_retries = 0
+        for text, content in (
+            ('{"message": "not found"}', {"message": "not found"}),
+            ("", None),
+            ("<html></html>", Exception("unexpected header")),
+        ):
+            mockresponse = Mock()
+            mockresponse.status_code = 404
+            mockresponse.text = text
+            mockresponse.json = Mock(
+                return_value=content if isinstance(content, dict) else None,
+                side_effect=content if isinstance(content, Exception) else None,
+            )
+            mock_req.return_value = mockresponse
+            with self.assertLogs("test_a2c", level="INFO") as lcm:
+                self.assertEqual(
+                    (None, None, None), self.cahandler._cert_bundle_build("cert_id")
+                )
+            self.assertIn(
+                "ERROR:test_a2c:Certificate download failed for certificate id: cert_id",
+                lcm.output,
+            )
+        self.assertFalse(mock_pem.called)
+        self.assertFalse(mock_certid.called)
+
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._cert_id_get")
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._csr_post")
+    @patch("requests.get")
+    def test_121__cert_enroll(self, mock_req, mock_post, mock_idget):
+        """test _cert_enroll() failed download is left to poll()"""
+        self.cahandler.request_retries = 0
+        mock_post.return_value = "job_id"
+        mock_idget.return_value = "cert_id"
+        mockresponse = Mock()
+        mockresponse.status_code = 404
+        mockresponse.text = ""
+        mock_req.return_value = mockresponse
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            self.assertEqual(
+                (None, None, None, "cert_id"),
+                self.cahandler._cert_enroll("csr", "policylink_id"),
+            )
+        self.assertIn(
+            "ERROR:test_a2c:Certificate download failed for certificate id: cert_id",
+            lcm.output,
+        )
+
+    @patch("requests.get")
+    def test_122__issuer_certid_get(self, mock_req):
+        """test _issuer_certid_get() issuer lookup without content"""
+        cert_dic = {"urls": {"issuer": "issuer"}}
+        self.cahandler.api_host = "api_host"
+        self.cahandler.request_retries = 0
+        mockresponse = Mock()
+        mockresponse.status_code = 404
+        mockresponse.text = ""
+        mock_req.return_value = mockresponse
+        self.assertEqual((None, False), self.cahandler._issuer_certid_get(cert_dic))
+
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._issuer_certid_get")
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.build_pem_file")
+    @patch("requests.get")
+    def test_123__cert_bundle_build(self, mock_req, mock_pem, mock_certid):
+        """test _cert_bundle_build() ca certificate refers to itself as issuer"""
+        mock_pem.side_effect = ["mock_pem1", "mock_pem2", "mock_pem3"]
+        mock_certid.return_value = ("id1", True)
+        mockresponse = Mock()
+        mockresponse.json = lambda: {"der": "der"}
+        mock_req.return_value = mockresponse
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            self.assertEqual(
+                (None, "mock_pem2", "der"), self.cahandler._cert_bundle_build("cert_id")
+            )
+        self.assertIn(
+            "WARNING:test_a2c:Circular issuer reference in CA response. "
+            "Stop building certificate chain.",
+            lcm.output,
+        )
+        self.assertEqual(2, mock_req.call_count)
+
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.CAhandler._issuer_certid_get")
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.build_pem_file")
+    @patch("requests.get")
+    def test_124__cert_bundle_build(self, mock_req, mock_pem, mock_certid):
+        """test _cert_bundle_build() issuer links never end"""
+        mock_pem.side_effect = [f"mock_pem{cnt}" for cnt in range(1, 50)]
+        mock_certid.side_effect = [(f"id{cnt}", True) for cnt in range(1, 50)]
+        mockresponse = Mock()
+        mockresponse.json = lambda: {"der": "der"}
+        mock_req.return_value = mockresponse
+        with self.assertLogs("test_a2c", level="INFO") as lcm:
+            self.assertEqual(
+                (None, "mock_pem10", "der"),
+                self.cahandler._cert_bundle_build("cert_id"),
+            )
+        self.assertIn(
+            "ERROR:test_a2c:Certificate chain exceeds 10 certificates. "
+            "Stop building certificate chain.",
+            lcm.output,
+        )
+        self.assertEqual(10, mock_req.call_count)
+
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.request_operation")
+    def test_125_issuer_path_join(self, request: Mock) -> None:
+        """Join issuer paths to the configured API base with one slash."""
+        request.return_value = (200, {"urls": {"certificate": "/v2/certificates/42"}})
+        for base in ("https://ca.example", "https://ca.example:8443/api"):
+            for suffix in ("", "/"):
+                self.cahandler.api_host = base + suffix
+                for path in ("v2/issuers/1", "/v2/issuers/1"):
+                    with self.subTest(host=self.cahandler.api_host, path=path):
+                        result = self.cahandler._issuer_certid_get(
+                            {"urls": {"issuer": path}}
+                        )
+                        self.assertEqual(("42", True), result)
+                        self.assertEqual(
+                            base + "/v2/issuers/1", request.call_args[1]["url"]
+                        )
+
+    @patch("acme2certifier.cahandlers.nclm_ca_handler.request_operation")
+    def test_126_invalid_issuer_links(self, request: Mock) -> None:
+        """Invalid issuer paths stop chain building before an authenticated request."""
+        self.cahandler.api_host = "https://ca.example"
+        request.return_value = (404, {})
+        for link in (
+            None,
+            42,
+            "",
+            " ",
+            "https://other.example/issuer",
+            "//other.example/issuer",
+            "https://[",
+            "v2\\issuer",
+            "?id=42",
+            "issuer#fragment",
+            "v2/\nissuer",
+        ):
+            with self.subTest(link=link):
+                result = self.cahandler._issuer_certid_get({"urls": {"issuer": link}})
+                self.assertEqual((None, False), result)
+                request.assert_not_called()
+
+    def test_127_unresolved_template_blocks_submission(self) -> None:
+        """A configured template must resolve before the CSR can be posted."""
+        handler = self.cahandler
+        handler.container_info_dic["id"] = 1
+        handler.template_name = "required"
+        handler._csr_check = Mock(return_value=None)
+        handler._ca_policylink_id_lookup = Mock(return_value=2)
+        handler._api_post = Mock(return_value={})
+        for items in (
+            [],
+            [{"name": "other", "id": 7}],
+            [{"name": "required"}],
+            [{"name": "required", "id": ""}],
+            [None],
+        ):
+            with self.subTest(items=items):
+                handler._template_list_get = Mock(return_value={"items": items})
+                result = handler.enroll("Y3Ny")
+                handler._api_post.assert_not_called()
+                self.assertEqual(
+                    ("Template ID lookup failed", None, None, None), result
+                )
+
+    def test_128_optional_and_resolved_template_submission(self) -> None:
+        """Only an explicitly selected template adds an ID to the CSR request."""
+        handler = self.cahandler
+        handler.container_info_dic["id"] = 1
+        handler._csr_check = Mock(return_value=None)
+        handler._ca_policylink_id_lookup = Mock(return_value=2)
+        handler._template_list_get = Mock(
+            return_value={"items": [{"name": "selected", "id": 7}]}
+        )
+        handler._api_post = Mock(return_value={"id": 3})
+        handler._cert_id_get = Mock(return_value=4)
+        handler._cert_bundle_build = Mock(return_value=(None, "bundle", "raw"))
+        self.assertEqual((None, "bundle", "raw", 4), handler.enroll("Y3Ny"))
+        handler._template_list_get.assert_not_called()
+        self.assertNotIn("template", handler._api_post.call_args[0][1])
+        handler.template_name = "selected"
+        self.assertEqual((None, "bundle", "raw", 4), handler.enroll("Y3Ny"))
+        self.assertEqual({"id": 7}, handler._api_post.call_args[0][1]["template"])
 
 
 if __name__ == "__main__":

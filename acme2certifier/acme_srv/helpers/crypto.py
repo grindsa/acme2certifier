@@ -15,6 +15,10 @@ from .validation import dkeys_lower
 # Cached once per process: whether jwcrypto can load kty=AKP (RFC 9964).
 _AKP_SUPPORTED: Optional[bool] = None
 
+# MAC-based JWS algorithms. RFC 8555 section 6.2 forbids them for ACME requests;
+# only the external account binding (section 7.3.4) is signed with one of them.
+JWS_MAC_ALGORITHMS = ("HS256", "HS384", "HS512")
+
 
 def akp_jwk_supported(logger) -> bool:
     """Return True if jwcrypto accepts JWK key type AKP on this stack."""
@@ -81,6 +85,8 @@ def decode_message(
         else:
             payload = {}
         signature = jwstoken.objects["signature"]
+        if payload:
+            payload = dkeys_lower(payload)
         result = True
     except Exception as err:
         logger.error("Error during message decoding %s", err)
@@ -89,8 +95,6 @@ def decode_message(
         payload = {}
         signature = None
 
-    if payload:
-        payload = dkeys_lower(payload)
     return (result, error, protected, payload, signature)
 
 
@@ -106,7 +110,9 @@ def jwk_thumbprint_get(logger: logging.Logger, pub_key: Dict[str, str]) -> str:
     logger.debug("Helper.jwk_thumbprint_get()")
     if pub_key:
         try:
-            jwkey = jwk.JWK(**pub_key)
+            # load the key only
+            jwkey = jwk.JWK()
+            jwkey.import_key(**pub_key)
             thumbprint = jwkey.thumbprint()
         except Exception as err:
             logger.error("Could not get the JWKEY thumbprint from public key: %s", err)
@@ -162,7 +168,10 @@ def signature_check(
                 jwkey = jwk.JWK.from_json(pub_key)
             else:
                 logger.debug("Helper.signature_check(): load plain json")
-                jwkey = jwk.JWK(**pub_key)
+                # load the key only - JWK(**pub_key) creates a new one if the
+                # jwk sent by the client has a "generate" member
+                jwkey = jwk.JWK()
+                jwkey.import_key(**pub_key)
         except Exception as err:
             logger.error("Loading of public key failed %s", err)
             jwkey = None
@@ -172,8 +181,12 @@ def signature_check(
         # verify signature
         if jwkey:
             jwstoken = jws.JWS()
-            jwstoken.deserialize(message)
+            if not json_:
+                jwstoken.allowed_algs = [
+                    alg for alg in jwstoken.allowed_algs if alg not in JWS_MAC_ALGORITHMS
+                ]
             try:
+                jwstoken.deserialize(message)
                 jwstoken.verify(jwkey)
                 result = True
             except Exception as err:

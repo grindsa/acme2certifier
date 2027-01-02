@@ -16,6 +16,7 @@ from .encoding import b64_url_recode
 from .global_variables import CONFIGURATION_ERROR_DETAIL, PARSING_ERR_MSG
 from .plugin_loader import eab_handler_load
 from .security_gate import SECURITY_DISABLE_ACK_ENV, security_disable_acknowledged
+from .utils import parameter_name_is_secret
 
 # Emit acme_srv.cfg path deprecation warnings at most once per path per process.
 _ACME_SRV_CFG_PATH_WARNED: Set[str] = set()
@@ -67,6 +68,8 @@ class _ThreadLocalValue:
 
 
 _CAHANDLER_CONFIG_SECTION = _ThreadLocalValue()
+# Certificate row (by name) this thread is currently enrolling or polling.
+_ENROLLMENT_CERTIFICATE = _ThreadLocalValue()
 
 
 class _UniqueKeyLoader(yaml.SafeLoader):
@@ -145,6 +148,64 @@ def config_profile_load(logger: logging.Logger, config_dic: Any):
     return profiles
 
 
+_EAB_PROFILING_TRUE = {"1", "yes", "true", "on"}
+_EAB_PROFILING_FALSE = {"0", "no", "false", "off"}
+
+
+def _ini_option_without_inline_comment(value: str) -> str:
+    """Drop an unquoted trailing INI comment from an option value."""
+    in_quote: Optional[str] = None
+    for idx, char in enumerate(value):
+        if in_quote:
+            if char == in_quote:
+                in_quote = None
+            continue
+        if char in {'"', "'"}:
+            in_quote = char
+            continue
+        if char in {"#", ";"} and (idx == 0 or value[idx - 1].isspace()):
+            return value[:idx].rstrip()
+    return value.strip()
+
+
+def _parse_eab_profiling_boolean(raw: Any) -> bool:
+    """Parse ``eab_profiling``, ignoring a trailing INI comment."""
+    token = _ini_option_without_inline_comment(str(raw)).lower()
+    if token in _EAB_PROFILING_TRUE:
+        return True
+    if token in _EAB_PROFILING_FALSE:
+        return False
+    raise ValueError(f"Not a boolean: {raw}")
+
+
+def _eab_profiling_flag(config_dic: Any, section: str) -> bool:
+    """Return the ``eab_profiling`` flag for ``section``, defaulting to False."""
+    getboolean = getattr(config_dic, "getboolean", None)
+    if not callable(getboolean):
+        raise AttributeError("getboolean")
+    if section not in config_dic or "eab_profiling" not in config_dic[section]:
+        return False
+    return _parse_eab_profiling_boolean(config_dic[section]["eab_profiling"])
+
+
+def _eab_profiling_load(
+    logger: logging.Logger, config_dic: Any, section: str
+) -> bool:
+    """Load ``eab_profiling`` from ``section`` or raise on a malformed value."""
+    try:
+        return _eab_profiling_flag(config_dic, section)
+    except ValueError as err:
+        logger.critical(
+            "%s: Failed to load eabprofile from configuration: %s",
+            CONFIGURATION_ERROR_DETAIL,
+            err,
+        )
+        raise
+    except Exception as err:
+        logger.error("Failed to load eabprofile from configuration: %s", err)
+        return False
+
+
 def config_eab_profile_load(logger: logging.Logger, config_dic: Any):
     """load parameters"""
     logger.debug("Helper.config_eab_profile_load()")
@@ -152,14 +213,8 @@ def config_eab_profile_load(logger: logging.Logger, config_dic: Any):
     eab_profiling = False
     eab_handler = None
 
-    try:
-        # load eab_profiling from eabhandler section
-        eab_profiling = config_dic.getboolean(
-            "EABhandler", "eab_profiling", fallback=False
-        )
-    except Exception as err:
-        logger.error("Failed to load eabprofile from configuration: %s", err)
-        eab_profiling = False
+    # load eab_profiling from eabhandler section
+    eab_profiling = _eab_profiling_load(logger, config_dic, "EABhandler")
 
     if (
         not eab_profiling
@@ -170,13 +225,7 @@ def config_eab_profile_load(logger: logging.Logger, config_dic: Any):
         logger.warning(
             "eab_profiling found in CAhandler section - this is deprecated, please use EABhandler section"
         )
-        try:
-            eab_profiling = config_dic.getboolean(
-                "CAhandler", "eab_profiling", fallback=False
-            )
-        except Exception as err:
-            logger.error("Failed to load eabprofile from configuration: %s", err)
-            eab_profiling = False
+        eab_profiling = _eab_profiling_load(logger, config_dic, "CAhandler")
 
     if eab_profiling:
         if "EABhandler" in config_dic and (
@@ -272,9 +321,9 @@ def config_allowed_templates_load(logger: logging.Logger, config_dic: Any) -> Li
     ):
         logger.warning(
             "No [Order] allowed_header_values configured; client-selected "
-            "templates are ignored unless %s is set. Configure "
+            "header_info templates are ignored unless %s is set. Configure "
             "allowed_header_values to restrict enrollment templates without "
-            "the break-glass env.",
+            "the break-glass env. ACME profile names are applied separately.",
             "ACME2CERTIFIER_I_KNOW_THE_RISK",
         )
         logger.debug("Helper.config_allowed_templates_load() ended")
@@ -301,9 +350,10 @@ def config_allowed_templates_load(logger: logging.Logger, config_dic: Any) -> Li
 
     if not result:
         logger.warning(
-            "allowed_templates is empty; client-selected templates are ignored "
-            "unless %s is set. Configure [Order] allowed_header_values to "
-            "restrict enrollment templates without the break-glass env.",
+            "allowed_templates is empty; client-selected header_info templates "
+            "are ignored unless %s is set. Configure [Order] "
+            "allowed_header_values to restrict enrollment templates without "
+            "the break-glass env. ACME profile names are applied separately.",
             "ACME2CERTIFIER_I_KNOW_THE_RISK",
         )
     logger.debug(
@@ -343,8 +393,10 @@ def header_value_allowlist_resolve(logger: logging.Logger, cahandler) -> List[st
     return []
 
 
-def config_enroll_config_log_load(logger: logging.Logger, config_dic: Any):
-    """load parameters"""
+def config_enroll_config_log_load(
+    logger: logging.Logger, config_dic: Any
+) -> "tuple[bool, list[str]]":
+    """Disable enrollment logging if configured exclusions cannot be honored."""
     logger.debug("Helper.config_enroll_config_log_load()")
 
     enrollment_cfg_log = False
@@ -362,15 +414,20 @@ def config_enroll_config_log_load(logger: logging.Logger, config_dic: Any):
 
         if "enrollment_config_log_skip_list" in config_dic["CAhandler"]:
             try:
-                enrollment_cfg_log_skip_list = json.loads(
+                exclusions = json.loads(
                     config_dic["CAhandler"]["enrollment_config_log_skip_list"]
                 )
+                if not isinstance(exclusions, list) or not all(
+                    isinstance(field, str) for field in exclusions
+                ):
+                    raise ValueError("expected a JSON list of strings")
+                enrollment_cfg_log_skip_list = exclusions
             except Exception as err_:
                 logger.warning(
                     "Failed to parse enrollment_config_log_skip_list from configuration: %s",
                     err_,
                 )
-                enrollment_cfg_log_skip_list = PARSING_ERR_MSG
+                enrollment_cfg_log = False
 
     logger.debug(
         "Helper.config_enroll_config_log_load() ended with: %s", enrollment_cfg_log
@@ -834,11 +891,23 @@ def config_ca_bundle_load(
     *,
     section: str = "CAhandler",
 ) -> Any:
-    """Load ``ca_bundle`` as a bool when possible, otherwise as a path string."""
+    """Load ``ca_bundle`` as a bool when possible, otherwise as a path string.
+
+    A blank value is no path and is loaded as ``True`` (system trust store);
+    TLS certificate verification is switched off by an explicit ``False`` only.
+    """
     logger.debug("Helper.config_ca_bundle_load()")
     value = _config_ca_bundle_as_bool_or_path(
         config_dic, section, _config_ca_bundle_raw(config_dic, section, current)
     )
+    if isinstance(value, str) and not value.strip():
+        # requests takes verify="" as falsy, i.e. exactly like verify=False
+        logger.warning(
+            "ca_bundle in [%s] is empty; using the system trust store, TLS "
+            "certificate verification stays enabled.",
+            section,
+        )
+        value = True
     logger.debug("Helper.config_ca_bundle_load() ended with: %s", value)
     return value
 
@@ -925,6 +994,20 @@ def config_allowed_domainlist_load(logger: logging.Logger, config_dic: Any):
         "Helper.config_allowed_domainlist_load() ended with: %s", allowed_domainlist
     )
     return allowed_domainlist
+
+
+def config_cahandler_allowed_domainlist_load(
+    logger: logging.Logger,
+    config_dic: Any,
+    section: str,
+) -> Tuple[Optional[str], Optional[List[str]]]:
+    """Load ``allowed_domainlist`` from one ``[CAhandler:<name>]`` section.
+
+    Returns ``(error, allowed_domainlist)``. A missing option gives ``(None, [])``.
+    A value which is not a JSON list of strings gives an error and ``None``.
+    """
+    logger.debug("Helper.config_cahandler_allowed_domainlist_load(%s)", section)
+    return _config_str_list_load(logger, config_dic, section, "allowed_domainlist")
 
 
 def config_allowed_iplist_load(logger: logging.Logger, config_dic: Any):
@@ -1486,6 +1569,48 @@ def cahandler_config_section_get(
     return section
 
 
+def enrollment_certificate_set(
+    certificate_name: Optional[str],
+    logger: logging.Logger = None,
+) -> CahandlerSectionToken:
+    """Tie this thread's CSR keyed lookups to one certificate row.
+
+    A CSR is not unique: any account may submit it in any number of orders.
+    As long as a certificate is bound, EAB kid, order profile, CA handler and
+    header_info come from that row and not from the first one with this CSR.
+    """
+    log = logger or logging.getLogger(__name__)
+    log.debug("Helper.enrollment_certificate_set(%r)", certificate_name)
+    return _ENROLLMENT_CERTIFICATE.set(certificate_name)
+
+
+def enrollment_certificate_reset(
+    token: CahandlerSectionToken,
+    logger: logging.Logger = None,
+) -> None:
+    """Undo an ``enrollment_certificate_set()`` binding."""
+    log = logger or logging.getLogger(__name__)
+    _ENROLLMENT_CERTIFICATE.reset(token)
+    log.debug(
+        "Helper.enrollment_certificate_reset() ended active=%r",
+        _ENROLLMENT_CERTIFICATE.get(),
+    )
+
+
+def enrollment_certificate_get() -> Optional[str]:
+    """Name of the certificate this thread is enrolling, or None."""
+    return _ENROLLMENT_CERTIFICATE.get()
+
+
+def csr_certificates_search(dbstore: Any, csr: str, vlist: List[str]) -> List[Any]:
+    """Rows matching a CSR; during an enrollment only the bound certificate."""
+    certificate_name = enrollment_certificate_get()
+    if certificate_name:
+        certificate = dbstore.certificate_lookup("name", certificate_name, vlist)
+        return [certificate] if certificate else []
+    return dbstore.certificates_search("csr", csr, vlist)
+
+
 def _ensure_config_section(parser: configparser.ConfigParser, section: str) -> None:
     """Add ``section`` when it is missing."""
     if not parser.has_section(section):
@@ -1718,7 +1843,9 @@ def header_info_jsonify(logger: logging.Logger, header_info: str) -> Dict[str, s
     return header_info_dic
 
 
-def header_info_lookup(logger, csr: str, header_info_field, key: str) -> str:
+def header_info_lookup(
+    logger, csr: str, header_info_field, key: str, field_name: str = "csr"
+) -> str:
     """lookup header info"""
     logger.debug("Helper.header_info_lookup(%s)", key)
 
@@ -1726,7 +1853,7 @@ def header_info_lookup(logger, csr: str, header_info_field, key: str) -> str:
     from .network import header_info_get  # pylint: disable=C0415
 
     result = None
-    header_info = header_info_get(logger, csr=csr)
+    header_info = header_info_get(logger, csr=csr, field_name=field_name)
 
     if header_info:
         header_info_dic = header_info_jsonify(logger, header_info)
@@ -1743,21 +1870,31 @@ def header_info_lookup(logger, csr: str, header_info_field, key: str) -> str:
     return result
 
 
-def profile_lookup(logger: logging.Logger, csr: str) -> str:
-    """get profile name from csr"""
+def profile_lookup(
+    logger: logging.Logger,
+    csr: Optional[str] = None,
+    cert_raw: Optional[str] = None,
+) -> Optional[str]:
+    """get profile name from csr or certificate"""
     logger.debug("Helper.profile_lookup()")
 
     from acme2certifier.acme_srv.db_handler import DBstore  # pylint: disable=c0415
 
     dbstore = DBstore(logger=logger)
+    vlist = ["id", "order_id", "order__profile"]
 
     try:
-        result = dbstore.certificates_search(
-            "csr", csr, ["id", "order_id", "order__profile"]
-        )
+        if cert_raw:
+            result = dbstore.certificates_search(
+                "cert_raw", b64_url_recode(logger, cert_raw), vlist
+            )
+        elif csr:
+            result = csr_certificates_search(dbstore, csr, vlist)
+        else:
+            return None
     except Exception as err:
-        logger.warning("Profile lookup failed with: %s", err)
-        result = None
+        logger.error("Profile lookup failed with: %s", err)
+        raise
     if result and "order__profile" in result[0]:
         # we have a match - get profile name
         profile_name = result[0]["order__profile"]
@@ -1786,13 +1923,15 @@ def cahandler_lookup(
     else:
         return None
 
+    vlist = ["id", "order_id", "order__cahandler"]
     try:
-        result = dbstore.certificates_search(
-            search_key, value, ["id", "order_id", "order__cahandler"]
-        )
+        if search_key == "csr":
+            result = csr_certificates_search(dbstore, value, vlist)
+        else:
+            result = dbstore.certificates_search(search_key, value, vlist)
     except Exception as err:
-        logger.warning("CAhandler lookup failed with: %s", err)
-        result = None
+        logger.error("CAhandler lookup failed with: %s", err)
+        raise
 
     cahandler_name = None
     if result and result[0].get("order__cahandler"):
@@ -1803,7 +1942,12 @@ def cahandler_lookup(
 
 
 def client_parameter_validate(
-    logger, csr: str, cahandler, value: str, value_list: List[str]
+    logger,
+    csr: str,
+    cahandler,
+    value: str,
+    value_list: List[str],
+    field_name: str = "csr",
 ) -> Tuple[str, str]:
     """select value from list"""
     logger.debug("Helper.client_parameter_validate(%s)", value)
@@ -1813,12 +1957,15 @@ def client_parameter_validate(
     if cahandler.profiles:
         logger.debug("Helper.client_parameter_validate(): using profile")
         # get profile info
-        client_parameter = profile_lookup(logger, csr)
+        if field_name == "cert_raw":
+            client_parameter = profile_lookup(logger, cert_raw=csr)
+        else:
+            client_parameter = profile_lookup(logger, csr)
     else:
         logger.debug("Helper.client_parameter_validate(): using header info")
         # get header info
         client_parameter = header_info_lookup(
-            logger, csr, cahandler.header_info_field, value
+            logger, csr, cahandler.header_info_field, value, field_name
         )
     if client_parameter:
         if client_parameter in value_list:
@@ -1832,7 +1979,7 @@ def client_parameter_validate(
     logger.debug(
         "Helper.client_parameter_validate(%s) ended with %s/%s",
         value,
-        value_to_set,
+        "<redacted>" if parameter_name_is_secret(value) else value_to_set,
         error,
     )
     return value_to_set, error

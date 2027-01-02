@@ -466,9 +466,11 @@ class TestChallengeStateManager(unittest.TestCase):
         self.assertEqual(update_request.source, "192.168.1.100")
         self.assertEqual(update_request.validation_error, "boom")
 
-        # Check authorization update
-        self.assertEqual(calls[2][0], "update_authorization_status")
+        # CAS authorization pending → invalid
+        self.assertEqual(calls[2][0], "update_authorization_status_if")
+        self.assertEqual(calls[2][1], "test-challenge")
         self.assertEqual(calls[2][2], "invalid")
+        self.assertEqual(calls[2][3], "pending")
         self.logger.warning.assert_called_with(
             "Challenge state transition: challenge=%s status=invalid success=%s reason=%s",
             "test-challenge",
@@ -486,7 +488,11 @@ class TestChallengeStateManager(unittest.TestCase):
         self.assertEqual(self.repository.call_log[0][2], "invalid")
         self.assertEqual(self.repository.call_log[0][3], "processing")
         # No metadata update when source/validation_error are unset
-        self.assertEqual(self.repository.call_log[1][0], "update_authorization_status")
+        self.assertEqual(
+            self.repository.call_log[1][0], "update_authorization_status_if"
+        )
+        self.assertEqual(self.repository.call_log[1][2], "invalid")
+        self.assertEqual(self.repository.call_log[1][3], "pending")
 
     def test_022_transition_to_invalid_challenge_failure(self):
         """Test transition to invalid fails on CAS challenge update"""
@@ -497,12 +503,21 @@ class TestChallengeStateManager(unittest.TestCase):
         self.assertFalse(result)
 
     def test_023_transition_to_invalid_authorization_failure(self):
-        """Test transition to invalid fails on authorization update"""
-        self.repository.update_authorization_status = Mock(return_value=False)
+        """Test transition to invalid leaves a non-pending authz untouched"""
+        self.repository.update_authorization_status_if = Mock(return_value=False)
+        self.repository.update_authorization_status = Mock()
 
         result = self.state_manager.transition_to_invalid("test-challenge")
 
         self.assertFalse(result)
+        self.repository.update_authorization_status_if.assert_called_once_with(
+            "test-challenge", "invalid", "pending"
+        )
+        self.repository.update_authorization_status.assert_not_called()
+        self.logger.warning.assert_any_call(
+            "Authorization not pending; keeping its status for challenge=%s",
+            "test-challenge",
+        )
 
     def test_024_update_key_authorization_success(self):
         """Test successful key authorization update"""
@@ -592,6 +607,90 @@ class TestChallengeStateManager(unittest.TestCase):
         # call_log[0] is CAS processing→valid; metadata follows
         update_request = self.repository.call_log[1][1]
         self.assertEqual(update_request.validated, large_timestamp)
+
+    def _sqlite_state_manager(
+        self, tmp_dir: str, authz_status: str, http_status: int
+    ) -> tuple:
+        """Build a real SQLite-backed state manager for one authorization."""
+        import os
+
+        from acme2certifier.acme_srv.challenge import DatabaseChallengeRepository
+        from acme2certifier.acme_srv.challenge_business_logic import (
+            ChallengeStateManager,
+        )
+        from acme2certifier.dbhandlers.wsgi_handler import DBstore
+
+        logger = logging.getLogger("test_challenge_business_logic")
+        store = DBstore(False, logger, os.path.join(tmp_dir, "acme_test.db"))
+        store.account_add(
+            {
+                "alg": "ES256",
+                "jwk": '{"kty":"EC"}',
+                "contact": "c1",
+                "name": "acct1",
+            }
+        )
+        store.order_add(
+            {
+                "name": "ord1",
+                "identifiers": json.dumps([{"type": "dns", "value": "shop.test"}]),
+                "account": "acct1",
+                "status": 2,
+                "expires": "9999999999",
+            }
+        )
+        store.authorization_add(
+            {"name": "authz1", "type": "dns", "value": "shop.test", "order": 1}
+        )
+        store.challenge_add(
+            "authz1",
+            "name",
+            {
+                "name": "chall-http",
+                "token": "tok-http",
+                "authorization": "authz1",
+                "expires": 9999999999,
+                "type": "http-01",
+                "status": http_status,
+            },
+        )
+        store.authorization_update({"name": "authz1", "status": authz_status})
+        manager = ChallengeStateManager(
+            DatabaseChallengeRepository(store, logger), logger
+        )
+        return store, manager
+
+    def test_033_failed_challenge_keeps_valid_authorization(self):
+        """A late challenge failure must not invalidate a valid authorization."""
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            store, manager = self._sqlite_state_manager(tmp_dir, "valid", 4)
+            result = manager.transition_to_invalid(
+                "chall-http", validation_error="HTTP request failed: 404"
+            )
+            self.assertFalse(result)
+            rows = store.authorization_lookup("name", "authz1", ["status__name"])
+            self.assertEqual("valid", rows[0]["status__name"])
+            self.assertEqual(
+                "invalid",
+                store.challenge_lookup("name", "chall-http", ["status__name"])[
+                    "status"
+                ],
+            )
+
+    def test_034_failed_challenge_invalidates_pending_authorization(self):
+        """A failed challenge still invalidates a pending authorization."""
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            store, manager = self._sqlite_state_manager(tmp_dir, "pending", 4)
+            result = manager.transition_to_invalid(
+                "chall-http", validation_error="HTTP request failed: 404"
+            )
+            self.assertTrue(result)
+            rows = store.authorization_lookup("name", "authz1", ["status__name"])
+            self.assertEqual("invalid", rows[0]["status__name"])
 
 
 class TestChallengeFactory(unittest.TestCase):
@@ -1081,12 +1180,55 @@ class TestChallengeFactory(unittest.TestCase):
         ]
         self.assertEqual(len(update_calls), 0)
 
+    def test_058_create_standard_challenge_set_email_identifier(self):
+        """A mailbox is never given standard host challenges."""
+        from acme2certifier.acme_srv.challenge_business_logic import ChallengeFactory
+
+        factory = ChallengeFactory(
+            repository=self.repository,
+            logger=self.logger,
+            server_name="https://example.com",
+            challenge_path="/acme/chall/",
+            dns_persist_01_support=True,
+            issuer_domain_names=["authority.example"],
+            account_path="/acme/acct/",
+        )
+
+        for id_type in ("email", "Email", "dns"):
+            for is_wildcard in (False, True):
+                with self.subTest(id_type=id_type, is_wildcard=is_wildcard):
+                    challenges = factory.create_standard_challenge_set(
+                        authorization_name="test-auth",
+                        token="test-token",
+                        id_type=id_type,
+                        value="user@mail.example.com",
+                        is_wildcard=is_wildcard,
+                    )
+                    self.assertEqual(challenges, [])
+
+        self.assertFalse(
+            [call for call in self.repository.call_log if call[0] == "create_challenge"]
+        )
+
+    def test_059_create_standard_challenge_set_unknown_identifier_type(self):
+        """Only dns and ip identifiers get standard challenges."""
+        for id_type in ("TNAuthList", "unknown", "", None):
+            with self.subTest(id_type=id_type):
+                challenges = self.factory.create_standard_challenge_set(
+                    authorization_name="test-auth",
+                    token="test-token",
+                    id_type=id_type,
+                    value="example.com",
+                )
+                self.assertEqual(challenges, [])
+
 
 class MockConfig:
     """Mock configuration object for testing"""
 
     def __init__(self, **kwargs):
         self.email_identifier_support = kwargs.get("email_identifier_support", False)
+        self.email_identifier_rewrite = kwargs.get("email_identifier_rewrite", False)
         self.email_address = kwargs.get("email_address", None)
         self.tnauthlist_support = kwargs.get("tnauthlist_support", False)
         self.sectigo_sim = kwargs.get("sectigo_sim", False)
@@ -1879,6 +2021,161 @@ class TestChallengeService(unittest.TestCase):
 
             self.assertEqual(len(result), 1)
             self.assertEqual(result[0]["type"], "tkauth-01")
+
+    def test_086_email_identifier_without_address_gets_no_host_challenge(self):
+        """Unconfigured e-mail identifiers stay without host challenges."""
+        from acme2certifier.acme_srv.challenge_business_logic import (
+            ChallengeFactory,
+            ChallengeService,
+        )
+
+        repository = MockChallengeRepository()
+        factory = ChallengeFactory(
+            repository=repository,
+            logger=self.logger,
+            server_name="https://example.com",
+            challenge_path="/acme/chall/",
+        )
+        service = ChallengeService(
+            repository=repository,
+            state_manager=self.state_manager,
+            factory=factory,
+            logger=self.logger,
+        )
+        config = MockConfig(email_identifier_support=False, email_address=None)
+
+        for id_type in ("email", "dns"):
+            with self.subTest(id_type=id_type):
+                result = service.get_challenge_set_for_authorization(
+                    authorization_name="test-auth",
+                    token="test-token",
+                    id_type=id_type,
+                    id_value="user@example.com",
+                    config=config,
+                )
+                self.assertEqual(result, [])
+
+    def test_087_get_challenge_set_non_email_identifier_with_at(self):
+        """Only email identifiers get an email-reply-00 challenge."""
+        self.repository.find_challenges_by_authorization = Mock(return_value=[])
+        self.factory.create_email_reply_challenge = Mock()
+        self.factory.create_tkauth_challenge = Mock(
+            return_value={"type": "tkauth-01", "status": "pending"}
+        )
+        self.factory.create_standard_challenge_set = Mock(
+            return_value=[{"type": "http-01", "status": "pending"}]
+        )
+
+        config = MockConfig(
+            email_identifier_support=True,
+            email_address="admin@example.com",
+            tnauthlist_support=True,
+        )
+
+        for id_type, id_value, challenge_type in (
+            ("ip", "::1%<user@example.com>, <other@example.com>", "http-01"),
+            ("IP", "::1%<user@example.com>, <other@example.com>", "http-01"),
+            ("dns", "user@example.com", "http-01"),
+            ("TNAuthList", "<user@example.com>, <other@example.com>", "tkauth-01"),
+        ):
+            with self.subTest(id_type=id_type):
+                result = self.service.get_challenge_set_for_authorization(
+                    authorization_name="test-auth",
+                    token="test-token",
+                    id_type=id_type,
+                    id_value=id_value,
+                    config=config,
+                )
+                self.assertEqual(len(result), 1)
+                self.assertEqual(result[0]["type"], challenge_type)
+
+        self.factory.create_email_reply_challenge.assert_not_called()
+
+    def test_088_get_challenge_set_email_identifier_rewrite(self):
+        """dns identifier with @ gets email-reply-00 only when rewrite is on."""
+        self.repository.find_challenges_by_authorization = Mock(return_value=[])
+        self.factory.create_email_reply_challenge = Mock(
+            return_value={"type": "email-reply-00", "status": "pending"}
+        )
+        self.factory.create_standard_challenge_set = Mock(
+            return_value=[{"type": "http-01", "status": "pending"}]
+        )
+
+        config = MockConfig(
+            email_identifier_support=True,
+            email_identifier_rewrite=True,
+            email_address="admin@example.com",
+        )
+
+        for id_type, id_value, challenge_type in (
+            ("dns", "user@example.com", "email-reply-00"),
+            ("Email", "user@example.com", "email-reply-00"),
+            ("dns", "example.com", "http-01"),
+            ("ip", "::1%<user@example.com>, <other@example.com>", "http-01"),
+        ):
+            with self.subTest(id_type=id_type, id_value=id_value):
+                result = self.service.get_challenge_set_for_authorization(
+                    authorization_name="test-auth",
+                    token="test-token",
+                    id_type=id_type,
+                    id_value=id_value,
+                    config=config,
+                )
+                self.assertEqual(len(result), 1)
+                self.assertEqual(result[0]["type"], challenge_type)
+
+        self.assertEqual(self.factory.create_email_reply_challenge.call_count, 2)
+
+    def test_089_get_challenge_set_read_only_no_creation(self):
+        """Test read-only lookup creates no challenge set when none exists"""
+        self.repository.find_challenges_by_authorization = Mock(return_value=[])
+        self.service._create_new_challenge_set = Mock()
+
+        result = self.service.get_challenge_set_for_authorization(
+            authorization_name="test-auth",
+            token="test-token",
+            id_type="dns",
+            id_value="example.com",
+            config=MockConfig(),
+            read_only=True,
+        )
+
+        self.assertEqual(result, [])
+        self.service._create_new_challenge_set.assert_not_called()
+
+    def test_090_get_challenge_set_read_only_existing(self):
+        """Test read-only lookup still returns the stored challenges"""
+        existing_challenges = [
+            self.ChallengeInfo(
+                name="challenge-1",
+                type="http-01",
+                token="token-1",
+                status="pending",
+                authorization_name="test-auth",
+                authorization_type="dns",
+                authorization_value="example.com",
+                url="",
+            )
+        ]
+        self.repository.find_challenges_by_authorization = Mock(
+            return_value=existing_challenges
+        )
+        self.service._create_new_challenge_set = Mock()
+
+        result = self.service.get_challenge_set_for_authorization(
+            authorization_name="test-auth",
+            token="new-token",
+            id_type="dns",
+            id_value="example.com",
+            config=MockConfig(),
+            url="https://example.com/acme/chall/",
+            read_only=True,
+        )
+
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["url"], "https://example.com/acme/chall/challenge-1")
+        self.assertEqual(result[0]["token"], "token-1")
+        self.service._create_new_challenge_set.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -7,6 +7,14 @@ from typing import Dict, Optional
 from acme2certifier.acme_srv.helper import load_config
 
 
+class EABStoreError(Exception):
+    """The EAB credential store could not be consulted.
+
+    ``mac_key_get()`` raises this rather than returning ``None``, which is
+    reserved for a kid the store was asked about and does not contain.
+    """
+
+
 class EABhandlerBase(object):
     """Minimal EAB handler context manager."""
 
@@ -37,20 +45,31 @@ class KeyFileEABhandler(EABhandlerBase):
         self.key_file = config_dic.get("EABhandler", "key_file", fallback=self.key_file)
         self.logger.debug("EABhandler._config_load() ended")
 
-    def key_file_load(self) -> Dict[str, str]:
-        """Load kid -> mac mappings. Subclasses implement the file format."""
+    def key_file_load(self, strict: bool = False) -> Dict[str, str]:
+        """Load kid -> mac mappings. Subclasses implement the file format.
+
+        An unloadable key_file yields an empty mapping by default; with
+        ``strict`` set implementations must raise EABStoreError instead.
+        """
         raise NotImplementedError
 
     def mac_key_get(self, kid: str = None) -> Optional[str]:
-        """Look up the MAC key for an external account binding kid."""
+        """Look up the MAC key for an external account binding kid.
+
+        None means the key_file was loaded and does not list the kid;
+        EABStoreError is raised when the key_file could not be loaded.
+        """
         self.logger.debug("EABhandler.mac_key_get(%s)", kid)
         mac_key = None
         if not kid:
             self.logger.warning("MAC key retrieval failed: kid=%s", kid)
         elif not self.key_file:
             self.logger.warning("MAC key retrieval failed: key_file is None")
+            raise EABStoreError("key_file is not configured")
         else:
-            data_dic = self.key_file_load()
+            data_dic = self.key_file_load(strict=True)
+            if not isinstance(data_dic, dict):
+                raise EABStoreError("key file is not a kid -> mac mapping")
             if kid in data_dic:
                 mac_key = data_dic[kid]
             else:

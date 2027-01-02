@@ -1,5 +1,6 @@
+import ssl
 import unittest
-from unittest.mock import patch, MagicMock, PropertyMock
+from unittest.mock import ANY, patch, MagicMock, PropertyMock
 import sys
 
 sys.path.insert(0, ".")
@@ -1245,8 +1246,13 @@ class TestHooks(unittest.TestCase):
         with self.assertLogs(self.logger, level="INFO") as cm:
             self.hooks._done()
 
-        # Verify SMTP_SSL was called with correct parameters
-        mock_smtp_ssl.assert_called_with("smtp.example.com", 465, timeout=10)
+        # Verify SMTP_SSL was called with a verifying TLS context
+        mock_smtp_ssl.assert_called_with(
+            "smtp.example.com", 465, timeout=10, context=ANY
+        )
+        context = mock_smtp_ssl.call_args.kwargs["context"]
+        self.assertTrue(context.check_hostname)
+        self.assertEqual(ssl.CERT_REQUIRED, context.verify_mode)
 
         # Verify done flag is set and success is logged
         self.assertTrue(self.hooks.done)
@@ -1275,6 +1281,9 @@ class TestHooks(unittest.TestCase):
             self.hooks._done()
 
         mock_smtp.assert_called_with("smtp.example.com", 587, timeout=10)
+        context = mock_smtp.return_value.starttls.call_args.kwargs["context"]
+        self.assertTrue(context.check_hostname)
+        self.assertEqual(ssl.CERT_REQUIRED, context.verify_mode)
         self.assertTrue(self.hooks.done)
         log_output = "\n".join(cm.output)
         self.assertIn("Email notification sent successfully", log_output)
@@ -1486,6 +1495,55 @@ class TestHooks(unittest.TestCase):
             self.hooks._done()
 
         self.assertIn("email already sent", "\n".join(cm.output))
+
+    def test_074_clean_san_ipv6(self):
+        """_clean_san keeps every group of an IPv6 SAN address"""
+        result = self.hooks._clean_san(["IP:fdca:10::40"])
+        self.assertEqual(result, "fdca:10::40")
+
+    def test_075_email_ssl_verify_default(self):
+        """SMTP TLS context verifies certificate and hostname by default"""
+        self.assertTrue(self.hooks.email_ssl_verify)
+        context = self.hooks._ssl_context()
+        self.assertTrue(context.check_hostname)
+        self.assertEqual(ssl.CERT_REQUIRED, context.verify_mode)
+
+    def test_076_email_ssl_verify_disabled(self):
+        """email_ssl_verify: False disables verification and logs a warning"""
+        self.hooks.config_dic["Hooks"]["email_ssl_verify"] = "False"
+        with self.assertLogs(self.logger, level="WARNING") as cm:
+            self.hooks._load_configuration()
+        self.assertIn("email_ssl_verify=False", "\n".join(cm.output))
+        self.assertFalse(self.hooks.email_ssl_verify)
+        context = self.hooks._ssl_context()
+        self.assertFalse(context.check_hostname)
+        self.assertEqual(ssl.CERT_NONE, context.verify_mode)
+
+    def test_077_email_ssl_verify_invalid(self):
+        """Invalid email_ssl_verify keeps default True"""
+        self.hooks.config_dic["Hooks"]["email_ssl_verify"] = "not-a-bool"
+        self.hooks._load_configuration()
+        self.assertTrue(self.hooks.email_ssl_verify)
+
+    @patch("acme2certifier.hookhandlers.email_hooks.smtplib.SMTP")
+    def test_078_done_starttls_verify_error_no_auth(self, mock_smtp):
+        """_done does not authenticate when STARTTLS certificate verification fails"""
+        self.hooks.smtp_use_tls = False
+        self.hooks.smtp_use_starttls = True
+        self.hooks.smtp_username = "user"
+        self.hooks.smtp_password = "pass"
+        self.hooks.envelope["Subject"] = "Test Subject"
+        self.hooks.msg = ["Test message"]
+        mock_smtp.return_value.starttls.side_effect = ssl.SSLCertVerificationError(
+            "certificate verify failed"
+        )
+
+        with self.assertLogs(self.logger, level="ERROR") as cm:
+            self.hooks._done()
+
+        self.assertIn("Email sending failed", "\n".join(cm.output))
+        mock_smtp.return_value.login.assert_not_called()
+        mock_smtp.return_value.sendmail.assert_not_called()
 
 
 if __name__ == "__main__":

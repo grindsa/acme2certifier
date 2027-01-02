@@ -3,7 +3,8 @@
 
 from __future__ import print_function
 import time
-from typing import Any, List, Tuple, Dict
+from typing import Any, List, Optional, Tuple, Dict
+from urllib.parse import urlsplit
 import requests
 
 # pylint: disable=e0401, r0913
@@ -11,6 +12,7 @@ from acme2certifier.acme_srv.helper import (
     b64_encode,
     b64_url_recode,
     build_pem_file,
+    cert_raw_equal,
     cert_serial_get,
     config_eab_profile_load,
     config_enroll_config_log_load,
@@ -31,6 +33,9 @@ from acme2certifier.acme_srv.helper import (
     uts_now,
     uts_to_date_utc,
 )
+
+# upper bound for the certificates of a chain (the end-entity certificate counts)
+MAX_CHAIN_LENGTH = 10
 
 
 class CAhandler(object):
@@ -60,6 +65,51 @@ class CAhandler(object):
         self.profile_mapping_field = "template_name"
         self.request_retries = 3
         self.request_retry_backoff = 2.0
+
+    @property
+    def api_user(self) -> Optional[str]:
+        """NCLM API user stored in credential_dic."""
+        return self.credential_dic.get("api_user")
+
+    @api_user.setter
+    def api_user(self, value: Optional[str]) -> None:
+        self.credential_dic["api_user"] = value
+
+    @property
+    def api_password(self) -> Optional[str]:
+        """NCLM API password stored in credential_dic."""
+        return self.credential_dic.get("api_password")
+
+    @api_password.setter
+    def api_password(self, value: Optional[str]) -> None:
+        self.credential_dic["api_password"] = value
+
+    @property
+    def container_name(self) -> Optional[str]:
+        """NCLM container name stored in container_info_dic."""
+        return self.container_info_dic.get("name")
+
+    @container_name.setter
+    def container_name(self, value: Optional[str]) -> None:
+        self.container_info_dic["name"] = value
+
+    @property
+    def tsg_name(self) -> Optional[str]:
+        """Deprecated alias for container_name."""
+        return self.container_name
+
+    @tsg_name.setter
+    def tsg_name(self, value: Optional[str]) -> None:
+        self.container_name = value
+
+    @property
+    def template_name(self) -> Optional[str]:
+        """NCLM template name stored in template_info_dic."""
+        return self.template_info_dic.get("name")
+
+    @template_name.setter
+    def template_name(self, value: Optional[str]) -> None:
+        self.template_info_dic["name"] = value
 
     def __enter__(self):
         """Makes CAhandler a Context Manager"""
@@ -197,7 +247,29 @@ class CAhandler(object):
         self.logger.debug("CAhandler._csr_post() ended with: %s", job_id)
         return job_id
 
-    def _issuer_certid_get(self, cert_dic: Tuple[str, str]) -> Tuple[str, bool]:
+    def _issuer_url(self, link: object) -> "str | None":
+        """Accept only paths so the configured API base owns the authority."""
+        if (
+            not isinstance(link, str)
+            or not self.api_host
+            or link.startswith("//")
+            or "\\" in link
+            or "#" in link
+            or not link.isprintable()
+            or any(char.isspace() for char in link)
+        ):
+            return None
+        try:
+            parts = urlsplit(link)
+        except ValueError:
+            return None
+        if parts.scheme or parts.netloc or not parts.path.strip("/"):
+            return None
+        return self.api_host.rstrip("/") + "/" + link.lstrip("/")
+
+    def _issuer_certid_get(
+        self, cert_dic: "dict[str, Any]"
+    ) -> "tuple[str | None, bool]":
         """get cert id of issuer"""
         self.logger.debug("CAhandler._issuer_certid_get()")
 
@@ -206,16 +278,20 @@ class CAhandler(object):
 
         if (
             isinstance(cert_dic, dict)
-            and "urls" in cert_dic
+            and isinstance(cert_dic.get("urls"), dict)
             and "issuer" in cert_dic["urls"]
         ):
+            issuer_url = self._issuer_url(cert_dic["urls"]["issuer"])
+            if issuer_url is None:
+                self.logger.warning("Invalid NCLM issuer link. Stopping chain lookup.")
+                return None, False
             self.logger.debug(
                 "CAhandler._cert_bundle_build() fetch issuer : %s",
                 cert_dic["urls"]["issuer"],
             )
             _code, cert_dic = request_operation(
                 self.logger,
-                url=self.api_host + cert_dic["urls"]["issuer"],
+                url=issuer_url,
                 headers=self.headers,
                 verify=self.ca_bundle,
                 proxy=self.proxy,
@@ -223,7 +299,11 @@ class CAhandler(object):
                 retries=self.request_retries,
                 retry_backoff=self.request_retry_backoff,
             )
-            if "urls" in cert_dic and "certificate" in cert_dic["urls"]:
+            if (
+                isinstance(cert_dic, dict)
+                and "urls" in cert_dic
+                and "certificate" in cert_dic["urls"]
+            ):
                 cert_id = cert_dic["urls"]["certificate"].replace(
                     "/v2/certificates/", ""
                 )
@@ -244,11 +324,13 @@ class CAhandler(object):
         cert_raw = None
         issuer_loop = True
         count = 0
+        cert_id_list = []
 
         while issuer_loop:
             # set issuer loop to False to avoid ending in an endless loop
             issuer_loop = False
             count += 1
+            cert_id_list.append(cert_id)
             self.logger.debug(
                 "CAhandler._cert_bundle_build() fetch certificate for certid: %s",
                 cert_id,
@@ -264,7 +346,7 @@ class CAhandler(object):
                 retries=self.request_retries,
                 retry_backoff=self.request_retry_backoff,
             )
-            if "der" in cert_dic:
+            if isinstance(cert_dic, dict) and "der" in cert_dic:
                 if count == 1:
                     # get cert_raw
                     cert_raw = cert_dic["der"]
@@ -278,6 +360,24 @@ class CAhandler(object):
                     csr=False,
                 )
                 cert_id, issuer_loop = self._issuer_certid_get(cert_dic)
+                if issuer_loop and cert_id in cert_id_list:
+                    # issuer was fetched before - the issuer links are circular
+                    self.logger.warning(
+                        "Circular issuer reference in CA response. "
+                        "Stop building certificate chain."
+                    )
+                    issuer_loop = False
+                elif issuer_loop and count >= MAX_CHAIN_LENGTH:
+                    self.logger.error(
+                        "Certificate chain exceeds %s certificates. "
+                        "Stop building certificate chain.",
+                        MAX_CHAIN_LENGTH,
+                    )
+                    issuer_loop = False
+            else:
+                self.logger.error(
+                    "Certificate download failed for certificate id: %s", cert_id
+                )
 
         # we need this for backwards compability
         if cert_bundle == "":
@@ -605,14 +705,58 @@ class CAhandler(object):
             str(self.container_info_dic["id"]),
         )
 
+    def _profile_identity(self) -> Tuple[Any, Any, Any, Any, Any, Any]:
+        """Return the NCLM identity fields that a profile may replace."""
+        return (
+            self.api_host,
+            self.api_user,
+            self.api_password,
+            self.container_name,
+            self.template_name,
+            self.ca_name,
+        )
+
+    def _profile_relogin(
+        self, before: Tuple[Any, Any, Any, Any, Any, Any]
+    ) -> Optional[str]:
+        """Re-login and refresh ids when the eab profile changed NCLM identity."""
+        self.logger.debug("CAhandler._profile_relogin()")
+        error = None
+        after = self._profile_identity()
+        if before == after:
+            self.logger.debug("CAhandler._profile_relogin() ended with: %s", error)
+            return error
+
+        login_changed = before[:4] != after[:4]
+        self.template_info_dic["id"] = None
+        if login_changed:
+            self.headers = None
+            self.container_info_dic["id"] = None
+            self.error = None
+            self._login()
+            if not self.headers:
+                error = "Login to NCLM failed"
+            else:
+                self._container_id_lookup()
+                if not self.container_info_dic.get("id"):
+                    error = f'ID lookup for container"{self.container_name}" failed.'
+        self.logger.debug("CAhandler._profile_relogin() ended with: %s", error)
+        return error
+
     def _csr_check(self, csr: str) -> str:
         """check csr"""
         self.logger.debug("CAhandler._csr_check()")
 
+        before = self._profile_identity()
         # check for eab profiling and header_info
         error = eab_profile_header_info_check(
             self.logger, self, csr, self.profile_mapping_field
         )
+        if self.eab_profiling:
+            # api_host may have been replaced by the kid profile
+            self._config_proxy_load(load_config(self.logger, "CAhandler"))
+        if not error:
+            error = self._profile_relogin(before)
 
         self.logger.debug("CAhandler._csr_check() ended with: %s", error)
         return error
@@ -812,7 +956,8 @@ class CAhandler(object):
 
         for template in items:
             if (
-                "name" in template
+                isinstance(template, dict)
+                and "name" in template
                 and template["name"] == self.template_info_dic["name"]
                 and "id" in template
             ):
@@ -860,25 +1005,33 @@ class CAhandler(object):
 
         if not self.error:
             if self.container_info_dic["id"]:
-
-                # templating
-                ca_id = self._ca_policylink_id_lookup()
-
-                if (
-                    ca_id
-                    and self.template_info_dic["name"]
-                    and not self.template_info_dic["id"]
-                ):
-                    self._template_id_lookup(ca_id)
-
                 error = self._csr_check(csr)
-
-                if not error:
-                    error, cert_bundle, cert_raw, cert_id = self._enroll(csr, ca_id)
-                else:
+                if error:
                     self.logger.error(
                         "EAB profile lookup failed with error: %s",
                         error,
+                    )
+                elif self.container_info_dic["id"]:
+                    # templating after the profile so ca_name/template_name apply
+                    ca_id = self._ca_policylink_id_lookup()
+
+                    if (
+                        ca_id
+                        and self.template_info_dic["name"]
+                        and not self.template_info_dic["id"]
+                    ):
+                        self._template_id_lookup(ca_id)
+                        if not self.template_info_dic["id"]:
+                            self.logger.error(
+                                "Enrollment aborted: could not resolve NCLM template %s",
+                                self.template_name,
+                            )
+                            return "Template ID lookup failed", None, None, None
+
+                    error, cert_bundle, cert_raw, cert_id = self._enroll(csr, ca_id)
+                else:
+                    error = (
+                        f'ID lookup for container"{self.container_info_dic["name"]}" failed.'
                     )
             else:
                 error = f'ID lookup for container"{self.container_info_dic["name"]}" failed.'
@@ -898,17 +1051,36 @@ class CAhandler(object):
         return self.error
 
     def poll(
-        self, _cert_name: str, poll_identifier: str, _csr: str
+        self, _cert_name: str, poll_identifier: str, csr: str
     ) -> Tuple[str, str, str, str, bool]:
         """poll status of pending CSR and download certificates"""
         self.logger.debug("CAhandler.poll()")
 
-        error = "Method not implemented."
+        error = None
         cert_bundle = None
         cert_raw = None
         rejected = False
 
-        self.logger.debug("CAhandler.poll() ended")
+        if not self.error:
+            # same csr recoding and profile check as in enroll()
+            error = self._csr_check(b64_url_recode(self.logger, csr))
+
+            if not error:
+                # enroll() handed out the nclm certificate id as poll_identifier
+                # when the certificate was issued but its download failed
+                error, cert_bundle, cert_raw = self._cert_bundle_build(poll_identifier)
+                if not cert_bundle and not error:
+                    error = "Certificate download failed"
+            else:
+                self.logger.error(
+                    "EAB profile lookup failed with error: %s",
+                    error,
+                )
+        else:
+            error = self.error
+            self.logger.error(self.error)
+
+        self.logger.debug("CAhandler.poll() ended with error: %s", error)
         return (error, cert_bundle, cert_raw, poll_identifier, rejected)
 
     def revoke(
@@ -928,12 +1100,37 @@ class CAhandler(object):
 
         # modify handler configuration in case of eab profiling
         if self.eab_profiling:
+            before = self._profile_identity()
             eab_profile_revocation_check(self.logger, self, cert)
+            # api_host may have been replaced by the kid profile
+            self._config_proxy_load(load_config(self.logger, "CAhandler"))
+            relogin_error = self._profile_relogin(before)
+            if relogin_error:
+                self.logger.debug("CAhandler.revoke() ended with: %s", 500)
+                return (500, message, relogin_error)
 
         # get tracking id as input for revocation call
         cert_id = self._cert_id_lookup(cert)
 
         if cert_id:
+            _code, held_dic = request_operation(
+                self.logger,
+                url=f"{self.api_host}{self.api_version}/certificates/{cert_id}",
+                headers=self.headers,
+                verify=self.ca_bundle,
+                proxy=self.proxy,
+                timeout=self.request_timeout,
+                retries=self.request_retries,
+                retry_backoff=self.request_retry_backoff,
+            )
+            held = held_dic.get("der") if isinstance(held_dic, dict) else None
+            if not cert_raw_equal(self.logger, cert, held):
+                self.logger.error("Certificate was not issued by this CA")
+                return (
+                    400,
+                    err_dic["serverinternal"],
+                    "Certificate was not issued by this CA",
+                )
             data_dic = {"reason": rev_reason, "time": rev_date}
             response = self._api_post(
                 f"{self.api_host}{self.api_version}/certificates/{cert_id}/revoke",

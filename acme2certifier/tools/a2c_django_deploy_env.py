@@ -10,6 +10,7 @@ from typing import Dict, Optional, Tuple
 _UWSGI_ENV_RE = re.compile(r"^env\s*=\s*(ACME2CERTIFIER_[A-Z_]+)=(.*)$")
 _APACHE_EXPORT_PREFIX = "export ACME2CERTIFIER_"
 _DEPLOY_KEYS = (
+    "ACME2CERTIFIER_BASE_DIR",
     "ACME2CERTIFIER_SECRET_KEY",
     "ACME2CERTIFIER_ALLOWED_HOSTS",
     "ACME2CERTIFIER_DEBUG",
@@ -89,10 +90,16 @@ def load_deploy_env(base_dir: Optional[str] = None) -> None:
     """Populate ACME2CERTIFIER_* in os.environ from deployment files when unset."""
     discovered = base_dir is None and not os.environ.get("ACME2CERTIFIER_BASE_DIR")
     base = deploy_base_dir(base_dir)
-    if discovered and (base / _UWSGI_INI_NAME).is_file():
-        os.environ["ACME2CERTIFIER_BASE_DIR"] = str(base)
+    uwsgi_env = _read_uwsgi_env(base / _UWSGI_INI_NAME)
+    if (
+        discovered
+        and (base / _UWSGI_INI_NAME).is_file()
+        and not uwsgi_env.get("ACME2CERTIFIER_BASE_DIR")
+    ):
+        # The ini was found by searching and names no root: default to its folder.
+        uwsgi_env["ACME2CERTIFIER_BASE_DIR"] = str(base)
     for source in (
-        _read_uwsgi_env(base / _UWSGI_INI_NAME),
+        uwsgi_env,
         _read_apache_envvars(Path("/etc/apache2/envvars")),
     ):
         for key, val in source.items():

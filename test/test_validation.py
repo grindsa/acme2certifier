@@ -162,6 +162,35 @@ def test_161_helper_validate_email_multi_tld(logger: logging.Logger) -> None:
     assert validate_email(logger, "foo@example.co.uk")
 
 
+def test_162_validate_email_rejects_redos_payload(logger: logging.Logger) -> None:
+    """adversarial almost-match must fail quickly (no quadratic backtracking)."""
+    payload = "mailto:a@a" + (".a" * 8000) + "!"
+    started = time.perf_counter()
+    assert not validate_email(logger, [payload])
+    assert not validate_email(logger, payload)
+    assert time.perf_counter() - started < 0.25
+
+
+def test_163_validate_email_multi_label_domain(logger: logging.Logger) -> None:
+    """multi-label domains are still matched up to the last label only."""
+    assert validate_email(logger, "foo@mail.sub.example.co.uk")
+    assert validate_email(logger, "mailto:a@a" + (".a" * 100))
+    assert not validate_email(logger, "foo@mail.sub.example.co.uk1")
+    assert not validate_email(logger, "foo@mail.sub.example.co-.uk")
+    assert not validate_email(logger, "foo@mail.sub.example.co..uk")
+
+
+def test_164_validate_email_rejects_oversized_address(logger: logging.Logger) -> None:
+    """addresses longer than 254 octets must be rejected."""
+    domain = "@" + ".".join(["a" * 60] * 3) + ".com"
+    assert validate_email(logger, ("a" * (254 - len(domain))) + domain)
+    assert not validate_email(logger, ("a" * (255 - len(domain))) + domain)
+    assert validate_email(logger, ["mailto:" + ("a" * (254 - len(domain))) + domain])
+    assert not validate_email(
+        logger, ["mailto:" + ("a" * (255 - len(domain))) + domain, "foo@example.com"]
+    )
+
+
 def test_195_fqdn_in_san_check(logger: logging.Logger) -> None:
     """successful check one entry one match"""
     fqdn = "foo.bar.local"
@@ -548,3 +577,36 @@ def test_674_normalize_email_address_idna_error(logger: logging.Logger) -> None:
         side_effect=idna.IDNAError("bad domain"),
     ):
         assert normalize_email_address(logger, "user@example.com") is None
+
+
+def test_076_validate_ip_rejects_ipv6_zone_id(logger: logging.Logger) -> None:
+    """RFC 8738 IP identifiers must not carry an IPv6 zone id."""
+    assert not validate_ip(logger, "2001:db8::1%eth0")
+    assert not validate_ip(logger, "::1%<alice@corp.example>, <bob@partner.example>")
+    assert validate_ip(logger, "2001:db8::1")
+    assert validate_ip(logger, "::1")
+
+
+def test_077_validate_ip_raw_keeps_zone_id(logger: logging.Logger) -> None:
+    """raw=True still returns the parsed address, including a zone id."""
+    parsed = validate_ip(logger, "2001:db8::1%eth0", raw=True)
+    assert str(parsed).startswith("2001:db8::1")
+    assert parsed.scope_id == "eth0"
+
+
+def test_078_normalize_email_address_overlong(logger: logging.Logger) -> None:
+    """normalize_email_address rejects overlong input without parsing it"""
+    group = "g:" + "a," * 100000 + ";"
+    with patch("acme2certifier.acme_srv.helpers.validation.parseaddr") as mock_parse:
+        assert normalize_email_address(logger, group) is None
+        assert normalize_email_address(logger, "a" * 999 + "@example.com") is None
+    assert not mock_parse.called
+
+
+def test_079_normalize_email_address_max_len(logger: logging.Logger) -> None:
+    """normalize_email_address accepts input up to the length limit"""
+    display_name = "a " * 490
+    raw = f"{display_name}<User@Example.COM>"
+    assert len(raw) == 998
+    assert normalize_email_address(logger, raw) == "user@example.com"
+    assert normalize_email_address(logger, f"a {raw}") is None

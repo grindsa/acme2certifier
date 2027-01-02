@@ -4,6 +4,8 @@ DNS-01 Challenge Validator.
 Implements validation logic for DNS-01 challenges according to RFC 8555.
 """
 
+import json
+
 from .base import ChallengeValidator, ChallengeContext, ValidationResult
 
 
@@ -28,6 +30,39 @@ class DnsChallengeValidator(ChallengeValidator):
                 invalid=True,
                 error_message=f"Required dependencies not available: {e}",
                 details={"import_error": str(e)},
+            )
+
+        if (context.authorization_type or "").lower() != "dns":
+            # dns-01 is defined for DNS names only (RFC 8555 section 8.4)
+            return ValidationResult(
+                success=False,
+                invalid=True,
+                error_message=json.dumps(
+                    {
+                        "status": 400,
+                        "type": "urn:ietf:params:acme:error:unsupported",
+                        "detail": (
+                            f"Unsupported authorization type: {context.authorization_type}"
+                        ),
+                    }
+                ),
+                details={"type": context.authorization_type},
+            )
+
+        if "@" in (context.authorization_value or ""):
+            # rewritten mailboxes are stored as type dns; host challenges cannot
+            # prove control of a mailbox
+            return ValidationResult(
+                success=False,
+                invalid=True,
+                error_message=json.dumps(
+                    {
+                        "status": 400,
+                        "type": "urn:ietf:params:acme:error:malformed",
+                        "detail": "DNS-01 identifier is not a DNS name",
+                    }
+                ),
+                details={"identifier": context.authorization_value},
             )
 
         # Handle wildcard domain

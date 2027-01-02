@@ -8,7 +8,7 @@ import os
 import sys
 import json
 from datetime import datetime, timezone
-from typing import List, Tuple, Dict
+from typing import List, Tuple, Dict, Optional
 
 
 def initialize():  # nopep8
@@ -30,8 +30,8 @@ def initialize():  # nopep8
 
 DJANGO_VERSION = initialize()
 from django.conf import settings  # nopep8
-from django.db import transaction  # nopep8
-from django.db.models import QuerySet  # nopep8
+from django.db import connections, transaction  # nopep8
+from django.db.models import Q, QuerySet  # nopep8
 from acme2certifier.django_app.models import (
     Account,
     Authorization,
@@ -47,6 +47,16 @@ from acme2certifier.django_app.models import (
 
 if DJANGO_VERSION < 4:  # pragma: no cover
     import acme2certifier.acme_srv.monkey_patches  # nopep8 lgtm [py/unused-import]
+
+
+def close_thread_connections() -> None:
+    """close every database connection owned by the calling thread
+
+    Django only cleans up after the thread which serves a request, once the
+    response is out. Threads acme2certifier starts on its own have to call this
+    before they finish; otherwise the connection lingers until the garbage
+    collector gets to it."""
+    connections.close_all()
 
 
 class DBstore(object):
@@ -187,15 +197,37 @@ class DBstore(object):
         self,
         data_dic: Dict[str, str],
         active: bool = True,  # NOSONAR # pylint: disable=unused-argument
-    ) -> int:
+    ) -> Optional[int]:
         """update existing account"""
         self.logger.debug("DBStore.account_update(%s)", data_dic)
-        obj, _created = Account.objects.update_or_create(
-            name=data_dic["name"], defaults=data_dic
-        )
-        obj.save()
-        self.logger.debug("acct_id(%s)", obj.id)
-        return obj.id
+        # write only the columns the caller passed, and only while the account
+        # is still active; a later full-row save can undo a deactivation or a
+        # key rollover committed after the row was loaded
+        update_dic = {key: value for key, value in data_dic.items() if key != "name"}
+        account_qset = Account.objects.filter(name=data_dic["name"])
+        result = None
+        if account_qset.filter(status_id=5).update(**update_dic):
+            result = account_qset.values_list("id", flat=True).first()
+        self.logger.debug("acct_id(%s)", result)
+        return result
+
+    def account_update_if_jwk(
+        self,
+        name: str,
+        new_jwk: str,
+        expected_jwk: str,
+        new_alg: Optional[str] = None,
+    ) -> int:
+        """Replace the account key only while the stored key is the expected one."""
+        self.logger.debug("DBStore.account_update_if_jwk(%s)", name)
+        update_dic = {"jwk": new_jwk}
+        if new_alg:
+            update_dic["alg"] = new_alg
+        updated = Account.objects.filter(
+            name=name, status_id=5, jwk=expected_jwk
+        ).update(**update_dic)
+        self.logger.debug("DBStore.account_update_if_jwk() ended with: %s", updated)
+        return updated
 
     def accountlist_get(self) -> Tuple[List[str], QuerySet]:
         """accountlist_get"""
@@ -399,11 +431,16 @@ class DBstore(object):
         # get order instance for DB insert
         if "order" in data_dic:
             data_dic["order"] = self._order_getinstance(data_dic["order"], "name")
+
         # add certificate/CSR
-        obj, _created = Certificate.objects.update_or_create(
-            name=data_dic["name"], defaults=data_dic
-        )
-        obj.save()
+        def _add_certificate():
+            obj, _created = Certificate.objects.update_or_create(
+                name=data_dic["name"], defaults=data_dic
+            )
+            obj.save()
+            return obj
+
+        obj = self._sqlite_immediate_write(_add_certificate)
         self.logger.debug("DBStore.certificate_add() ended with :%s", obj.id)
         return obj.id
 
@@ -427,10 +464,14 @@ class DBstore(object):
 
         result = None
         certificate_list = self.certificate_lookup(
-            "cert_raw", certificate, ["name", "order__name", "order__account__name"]
+            "cert_raw",
+            certificate,
+            ["name", "cert_raw", "order__name", "order__account__name"],
         )
 
-        if certificate_list:
+        # "=" in the db follows the column collation (MariaDB/MySQL ignore case by
+        # default), so only an identical cert_raw counts as the stored certificate
+        if certificate_list and certificate_list.get("cert_raw") == certificate:
             if account_name:
                 # if there is an acoount name validate it against the account_name from db-query
                 if account_name == certificate_list["order__account__name"]:
@@ -703,8 +744,18 @@ class DBstore(object):
         self.logger.debug("DBStore.nonce_delete_bulk with %s entries", len(nonce_list))
         if not nonce_list:
             return 0
-        result, _ = Nonce.objects.filter(nonce__in=nonce_list).delete()
-        return result
+
+        # one statement per chunk keeps the number of bind variables bounded
+        total_deleted = 0
+        chunk_size = 900
+        for i in range(0, len(nonce_list), chunk_size):
+            chunk = nonce_list[i : i + chunk_size]
+            deleted, _ = Nonce.objects.filter(nonce__in=chunk).delete()
+            total_deleted += deleted
+        self.logger.debug(
+            "DBStore.nonce_delete_bulk() ended, deleted: %s", total_deleted
+        )
+        return total_deleted
 
     def nonce_search_by_timestamp(self, timestamp: int) -> List[str]:
         """search nonce table for a certain timestamp"""
@@ -774,6 +825,19 @@ class DBstore(object):
             return obj
 
         self._sqlite_immediate_write(_update_order)
+
+    def orders_cahandler_backfill(self, handler_name: str) -> int:
+        """Set cahandler on orders that have no stored handler name."""
+        self.logger.debug("DBStore.orders_cahandler_backfill(%s)", handler_name)
+
+        def _backfill() -> int:
+            return Order.objects.filter(
+                Q(cahandler__isnull=True) | Q(cahandler="")
+            ).update(cahandler=handler_name)
+
+        updated = self._sqlite_immediate_write(_backfill)
+        self.logger.debug("DBStore.orders_cahandler_backfill() ended with: %s", updated)
+        return updated
 
     def order_update_if_status(
         self, name: str, new_status: str, expected_status: str

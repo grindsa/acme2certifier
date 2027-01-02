@@ -15,7 +15,9 @@ from acme2certifier.acme_srv.helper import (
     sha256_hash,
 )
 
-_MSG_ID_PATTERN = re.compile(r"<[^>]+>")
+# neither "<" nor whitespace occurs inside a msg-id; leaving both out of the class
+# makes every attempt end at the next "<", so findall() is linear on "<<<<..."
+_MSG_ID_PATTERN = re.compile(r"<[^<>\s]+>")
 
 
 class EmailReplyChallengeValidator(ChallengeValidator):
@@ -49,7 +51,8 @@ class EmailReplyChallengeValidator(ChallengeValidator):
             email_receive = email_handler.receive(
                 callback=lambda email_data: self._filter_email(
                     email_data, rfc_token1, context.authorization_value
-                )
+                ),
+                subject=rfc_token1,
             )
 
             if not email_receive or "body" not in email_receive:
@@ -208,15 +211,10 @@ class EmailReplyChallengeValidator(ChallengeValidator):
         self, email_data: Dict[str, Any], rfc_token1: str, authorization_value: str
     ):
         filter_string = f"ACME: {rfc_token1}"
-        self.logger.debug(
-            "Challenge._validate_email_reply_challenge(): filter string: %s",
-            filter_string,
-        )
 
         if filter_string not in email_data.get("subject", ""):
             self.logger.debug(
-                "Challenge._validate_email_reply_challenge(): email subject does not match filter: %s",
-                email_data.get("subject", ""),
+                "Challenge._validate_email_reply_challenge(): email subject does not match filter"
             )
             return None
 
@@ -230,8 +228,7 @@ class EmailReplyChallengeValidator(ChallengeValidator):
             return None
 
         self.logger.debug(
-            "Challenge._validate_email_reply_challenge(): email subject matches filter: %s",
-            email_data["subject"],
+            "Challenge._validate_email_reply_challenge(): email subject matches filter"
         )
         return email_data
 

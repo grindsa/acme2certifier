@@ -3,13 +3,16 @@
 """wsgi handler for acme2certifier"""
 
 from __future__ import print_function
+import functools
 import sqlite3
 import json
-from typing import List, Tuple, Dict
+import threading
+from typing import List, Tuple, Dict, Optional
 import os
 
 # pylint: disable=E0401
 from acme2certifier.acme_srv.helper import (
+    logger_keyauthorization_modify,
     datestr_to_date,
     default_wsgi_dbfile,
     load_config,
@@ -32,12 +35,29 @@ def dict_from_row(row):
     return dict(zip(row.keys(), row))
 
 
+def _db_abort_on_error(method):
+    """rollback and close the database connection if a DBstore method fails"""
+
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        try:
+            return method(self, *args, **kwargs)
+        except Exception:
+            self._db_abort()  # pylint: disable=W0212
+            raise
+
+    return wrapper
+
+
 class DBstore(object):
     """helper to do datebase operations"""
 
     def __init__(self, debug: bool = False, logger: object = None, db_name: str = None):
         """init"""
         self._column_cache = {}
+        # one DBstore object serves the request thread and its challenge
+        # validation thread - each of them needs a connection and cursor of its own
+        self._handles = threading.local()
         self.db_name = db_name
         self.debug = debug
         self.dbs = None
@@ -59,6 +79,24 @@ class DBstore(object):
 
         if not os.path.exists(self.db_name):
             self._db_create()
+
+    @property
+    def dbs(self):
+        """database connection of the current thread"""
+        return getattr(self._handles, "dbs", None)
+
+    @dbs.setter
+    def dbs(self, value):
+        self._handles.dbs = value
+
+    @property
+    def cursor(self):
+        """database cursor of the current thread"""
+        return getattr(self._handles, "cursor", None)
+
+    @cursor.setter
+    def cursor(self, value):
+        self._handles.cursor = value
 
     def _columnnames_get(self, table: str) -> List[str]:
         """get columns of a table, with caching"""
@@ -288,9 +326,9 @@ class DBstore(object):
             )
         else:
             if "expire_uts" not in data_dic:
-                data_dic["expire_uts"] = 0
+                data_dic["expire_uts"] = exists["expire_uts"]
             if "issue_uts" not in data_dic:
-                data_dic["issue_uts"] = 0
+                data_dic["issue_uts"] = exists["issue_uts"]
             if "replaced" not in data_dic:
                 data_dic["replaced"] = exists["replaced"]
 
@@ -398,11 +436,23 @@ class DBstore(object):
         self.logger.debug("DBStore._account_search() ended with: %s", bool(result))
         return result
 
+    def _db_abort(self):
+        """rollback and close after a failed database operation"""
+        if self.dbs is not None:
+            try:
+                # rollback first - a close does not end the pending transaction
+                self.dbs.rollback()
+                self.dbs.close()
+            except Exception as err:
+                self.logger.error("Failed to close database connection: %s", err)
+            self.dbs = None
+
     def _db_close(self):
         """commit and close"""
         # self.logger.debug('DBStore._db_close()')
         self.dbs.commit()
         self.dbs.close()
+        self.dbs = None
         # self.logger.debug('DBStore._db_close() ended')
 
     def _db_create(self):
@@ -535,9 +585,10 @@ class DBstore(object):
                 CREATE TABLE "cahandler" ("id" integer NOT NULL PRIMARY KEY AUTOINCREMENT, "name" varchar(15) NOT NULL UNIQUE, "value1" text, "value2" text, "created_at" TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL)
             """)
 
-    def _db_update_certificate(self):
-        """alter certificate table"""
+    def _db_update_certificate(self) -> bool:
+        """alter certificate table - returns True if the serial column got added"""
         self.logger.debug("DBStore._db_update_certificate()")
+        serial_added = False
 
         # add poll_identifier if not existing
         self.cursor.execute("""PRAGMA table_info(certificate)""")
@@ -580,6 +631,8 @@ class DBstore(object):
         if "serial" not in certificate_column_list:
             self.logger.info("alter certificate table - add serial")
             self.cursor.execute("""ALTER TABLE certificate ADD COLUMN serial text""")
+            serial_added = True
+        return serial_added
 
     def _db_update_challenge(self):
         """alter challenge table"""
@@ -869,41 +922,73 @@ class DBstore(object):
         """update existing account"""
         self.logger.debug("DBStore.account_update(%s)", data_dic)
 
-        try:
-            lookup = dict_from_row(self._account_search("name", data_dic["name"]))
-        except Exception as _err:
-            lookup = None
-
-        if lookup:
-            if "alg" not in data_dic:
-                data_dic["alg"] = lookup["alg"]
-            if "contact" not in data_dic:
-                data_dic["contact"] = lookup["contact"]
-            if "jwk" not in data_dic:
-                data_dic["jwk"] = lookup["jwk"]
-            if "status_id" not in data_dic:
-                data_dic["status_id"] = lookup["status_id"]
-            self._db_open()
-            self.cursor.execute(
-                """UPDATE account SET alg = :alg, contact = :contact, jwk = :jwk, status_id = :status_id WHERE name = :name""",
-                data_dic,
+        # write only the columns the caller passed, and only while the account
+        # is still active; filling missing columns from an earlier read can
+        # undo a deactivation or a key rollover committed in between
+        column_list = [
+            column
+            for column in ("alg", "contact", "jwk", "status_id")
+            if column in data_dic
+        ]
+        result = None
+        if column_list and "name" in data_dic:
+            assignments = ", ".join(f"{column} = :{column}" for column in column_list)
+            pre_statement = (
+                f"UPDATE account SET {assignments} WHERE name = :name AND status_id = 5"
             )
-            if active:
-                self.cursor.execute(
-                    """SELECT id FROM account WHERE name=:name AND status_id = 5""",
-                    {"name": data_dic["name"]},
-                )
-            else:
-                self.cursor.execute(
-                    """SELECT id FROM account WHERE name=:name""",
-                    {"name": data_dic["name"]},
-                )
-            result = self.cursor.fetchone()[0]
+            self._db_open()
+            self.cursor.execute(pre_statement, data_dic)
+            if self.cursor.rowcount:
+                if active:
+                    self.cursor.execute(
+                        """SELECT id FROM account WHERE name=:name AND status_id = 5""",
+                        {"name": data_dic["name"]},
+                    )
+                else:
+                    self.cursor.execute(
+                        """SELECT id FROM account WHERE name=:name""",
+                        {"name": data_dic["name"]},
+                    )
+                result = self.cursor.fetchone()[0]
             self._db_close()
-        else:
-            result = None
         self.logger.debug("DBStore.account_update() ended")
         return result
+
+    def account_update_if_jwk(
+        self,
+        name: str,
+        new_jwk: str,
+        expected_jwk: str,
+        new_alg: Optional[str] = None,
+    ) -> int:
+        """Replace the account key only while the stored key is the expected one."""
+        self.logger.debug("DBStore.account_update_if_jwk(%s)", name)
+        self._db_open()
+        if new_alg:
+            self.cursor.execute(
+                """UPDATE account SET jwk = :new_jwk, alg = :new_alg
+                   WHERE name = :name AND status_id = 5 AND jwk = :expected_jwk""",
+                {
+                    "name": name,
+                    "new_jwk": new_jwk,
+                    "expected_jwk": expected_jwk,
+                    "new_alg": new_alg,
+                },
+            )
+        else:
+            self.cursor.execute(
+                """UPDATE account SET jwk = :new_jwk
+                   WHERE name = :name AND status_id = 5 AND jwk = :expected_jwk""",
+                {
+                    "name": name,
+                    "new_jwk": new_jwk,
+                    "expected_jwk": expected_jwk,
+                },
+            )
+        updated = self.cursor.rowcount
+        self._db_close()
+        self.logger.debug("DBStore.account_update_if_jwk() ended with: %s", updated)
+        return updated
 
     def accountlist_get(self) -> Tuple[List[str], List[str]]:
         """accountlist_get"""
@@ -1472,7 +1557,7 @@ class DBstore(object):
         column: str,
         string: str,
         vlist: List[str] = ("name", "csr", "cert", "order__name"),
-        operant="LIKE",
+        operant="=",
     ) -> List[str]:
         """search certificate table for a certain key/value pair"""
         self.logger.debug(
@@ -1614,7 +1699,10 @@ class DBstore(object):
                 else:
                     result[ele] = lookup[ele]
 
-        self.logger.debug("DBStore.challenge_lookup() ended with:%s", result)
+        self.logger.debug(
+            "DBStore.challenge_lookup() ended with:%s",
+            logger_keyauthorization_modify(result),
+        )
         return result
 
     def challenge_update(self, data_dic: Dict[str, str]):
@@ -1709,47 +1797,70 @@ class DBstore(object):
         """update database"""
         self.logger.debug("DBStore.db_update()")
         self._db_open()
+        try:
+            # explicit transaction around the entire update - sqlite3 starts one by
+            # itself only ahead of INSERT/UPDATE/DELETE, so ALTER, CREATE and DROP
+            # would each be committed separately and a table rebuild interrupted
+            # after RENAME/CREATE (disk full, locked db, killed process) would keep
+            # the rows in "tmp" next to an empty table the next run sees as converted
+            self.cursor.execute("BEGIN IMMEDIATE")
 
-        # update certificate table
-        self._db_update_certificate()
+            # update certificate table
+            serial_added = self._db_update_certificate()
 
-        # update status table
-        self._db_update_status()
+            # update status table
+            self._db_update_status()
 
-        # update challenge table
-        self._db_update_challenge()
+            # update challenge table
+            self._db_update_challenge()
 
-        # update account table
-        self._db_update_account()
+            # update account table
+            self._db_update_account()
 
-        # update order table
-        self._db_update_orders()
+            # update order table
+            self._db_update_orders()
 
-        # update authorization table
-        self._db_update_authorization()
+            # update authorization table
+            self._db_update_authorization()
 
-        # create housekeeping table
-        self._db_update_housekeeping()
+            # create housekeeping table
+            self._db_update_housekeeping()
 
-        # create ca_handler table
-        self._db_update_cahandler()
+            if serial_added:
+                # without the serial column the serial/aki backfill cannot have run
+                # remove a marker left by a renewal-info request on the old schema
+                self.logger.info("reset cert_aki_serial_update in housekeeping table")
+                self.cursor.execute(
+                    """DELETE FROM housekeeping WHERE name = ?""",
+                    ["cert_aki_serial_update"],
+                )
 
-        # create cliaccount table
-        self._db_update_cliaccount()
+            # create ca_handler table
+            self._db_update_cahandler()
 
-        # ensure nonce uniqueness
-        self._db_update_nonce()
+            # create cliaccount table
+            self._db_update_cliaccount()
 
-        # version update
-        self.logger.info(f"update dbversion to {__dbversion__}")
-        self.cursor.execute(
-            f"""INSERT OR IGNORE INTO housekeeping (name, value) VALUES ("dbversion", "{__dbversion__}")"""
-        )
-        self.cursor.execute(
-            f'''UPDATE housekeeping SET value = "{__dbversion__}" WHERE name="dbversion"'''
-        )
+            # ensure nonce uniqueness
+            self._db_update_nonce()
 
-        self._db_close()
+            # version update
+            self.logger.info(f"update dbversion to {__dbversion__}")
+            self.cursor.execute(
+                f"""INSERT OR IGNORE INTO housekeeping (name, value) VALUES ("dbversion", "{__dbversion__}")"""
+            )
+            self.cursor.execute(
+                f'''UPDATE housekeeping SET value = "{__dbversion__}" WHERE name="dbversion"'''
+            )
+
+            self._db_close()
+        except Exception:
+            self.logger.error(
+                "DBStore.db_update() failed: undoing the whole schema update"
+            )
+            self.dbs.rollback()
+            self.dbs.close()
+            raise
         self.logger.debug("DBStore.db_update() ended")
 
     def dbversion_get(self) -> Tuple[List[str], str]:
@@ -2002,6 +2113,20 @@ class DBstore(object):
         self._db_close()
         self.logger.debug("DBStore.order_update() ended")
 
+    def orders_cahandler_backfill(self, handler_name: str) -> int:
+        """Set cahandler on orders that have no stored handler name."""
+        self.logger.debug("DBStore.orders_cahandler_backfill(%s)", handler_name)
+        self._db_open()
+        self.cursor.execute(
+            """UPDATE orders SET cahandler = :handler
+               WHERE cahandler IS NULL OR cahandler = ''""",
+            {"handler": handler_name},
+        )
+        updated = self.cursor.rowcount
+        self._db_close()
+        self.logger.debug("DBStore.orders_cahandler_backfill() ended with: %s", updated)
+        return updated
+
     def order_update_if_status(
         self, name: str, new_status: str, expected_status: str
     ) -> int:
@@ -2080,3 +2205,10 @@ class DBstore(object):
         self._db_close()
         self.logger.debug("DBStore.orders_invalid_search() ended")
         return order_list
+
+
+# wrap all methods: a connection which stays open after an error keeps its
+# transaction pending and with it the database locked for every other request
+for _name, _method in list(vars(DBstore).items()):
+    if callable(_method) and _name not in ("__init__", "_db_abort"):
+        setattr(DBstore, _name, _db_abort_on_error(_method))

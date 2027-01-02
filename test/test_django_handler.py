@@ -86,7 +86,7 @@ class TestDjangoHandler(unittest.TestCase):
         call_command("migrate", interactive=False, verbosity=0, run_syncdb=True)
         if Status.objects.count() != 8:
             call_command("loaddata", "status", verbosity=0)
-        elif not Housekeeping.objects.filter(name="dbversion").exists():
+        if not Housekeeping.objects.filter(name="dbversion").exists():
             Housekeeping.objects.create(name="dbversion", value=__dbversion__)
 
     def setUp(self) -> None:
@@ -982,6 +982,184 @@ class TestDjangoHandler(unittest.TestCase):
         row = Authorization.objects.get(name="azUpd")
         self.assertEqual(2, row.status_id)
         self.assertEqual("kept", row.token)
+
+    def test_051_close_thread_connections(self) -> None:
+        """close_thread_connections() closes the connection a thread opened"""
+        import threading
+        from django.db import connection
+
+        result: dict[str, bool] = {}
+
+        def _worker() -> None:
+            connection.ensure_connection()
+            result["opened"] = connection.connection is not None
+            dh_mod.close_thread_connections()
+            result["closed"] = connection.connection is None
+
+        worker = threading.Thread(target=_worker)
+        worker.start()
+        worker.join()
+        self.assertEqual({"opened": True, "closed": True}, result)
+
+    def test_052_orders_cahandler_backfill(self) -> None:
+        """empty orders.cahandler is filled; stored names stay unchanged"""
+        acct = self._seed_account("acctBf")
+        self._seed_order(acct, "ordEmpty")
+        self._seed_order(acct, "ordKept")
+        self.dbstore.order_update({"name": "ordKept", "cahandler": "openssl"})
+        self.assertEqual(1, self.dbstore.orders_cahandler_backfill("old"))
+        self.assertEqual("old", Order.objects.get(name="ordEmpty").cahandler)
+        self.assertEqual("openssl", Order.objects.get(name="ordKept").cahandler)
+        self.assertEqual(0, self.dbstore.orders_cahandler_backfill("old"))
+
+    def test_053_certificate_account_check_case_insensitive_collation(self) -> None:
+        """certificate_account_check() compares cert_raw itself, not via the db."""
+        acct = self._seed_account("acctCi")
+        self._seed_order(acct, "ordCi")
+        self.dbstore.certificate_add(
+            {"name": "certCi", "order": "ordCi", "cert_raw": "MIIDAQAkMA0G"}
+        )
+        orm_filter = Certificate.objects.filter
+
+        def _ci_filter(**kwargs):
+            # behave like "=" under a case-insensitive MariaDB/MySQL collation
+            return orm_filter(**{f"{key}__iexact": val for key, val in kwargs.items()})
+
+        with patch.object(Certificate.objects, "filter", side_effect=_ci_filter):
+            # the lookup itself still hands back the row for the other spelling
+            result = self.dbstore.certificate_lookup("cert_raw", "MIIDAQAKMA0G")
+            self.assertEqual("certCi", result["name"])
+            # but that spelling is a different certificate and must be refused
+            for aname in ("acctCi", None):
+                self.assertIsNone(
+                    self.dbstore.certificate_account_check(aname, "MIIDAQAKMA0G")
+                )
+                self.assertEqual(
+                    "ordCi",
+                    self.dbstore.certificate_account_check(aname, "MIIDAQAkMA0G"),
+                )
+
+    def test_054_certificate_add_sqlite_immediate(self) -> None:
+        """test certificate_add uses immediate SQLite transactions"""
+        acct = self._seed_account("acctCertImm")
+        self._seed_order(acct, "ordCertImm")
+        with patch.object(
+            self.dbstore,
+            "_sqlite_immediate_write",
+            wraps=self.dbstore._sqlite_immediate_write,
+        ) as mock_write:
+            cid = self.dbstore.certificate_add(
+                {"name": "certImm", "order": "ordCertImm", "csr": "csr"}
+            )
+            cid2 = self.dbstore.certificate_add(
+                {"name": "certImm", "cert": "cert-pem", "cert_raw": "raw"}
+            )
+        self.assertIsInstance(cid, int)
+        self.assertEqual(cid, cid2)
+        self._assert_sqlite_immediate_writes(mock_write, 2)
+
+    def test_055_nonce_delete_bulk_chunked(self) -> None:
+        """nonce_delete_bulk() issues one bounded statement per 900 nonces"""
+        nonces = [f"n{i:04d}" for i in range(1900)]
+        Nonce.objects.bulk_create([Nonce(nonce=nonce) for nonce in nonces])
+        self.dbstore.nonce_add("keep")
+        with patch.object(Nonce.objects, "filter", wraps=Nonce.objects.filter) as flt:
+            deleted = self.dbstore.nonce_delete_bulk(nonces)
+        self.assertEqual(1900, deleted)
+        self.assertEqual(
+            [900, 900, 100],
+            [len(call.kwargs["nonce__in"]) for call in flt.call_args_list],
+        )
+        self.assertEqual(["keep"], list(Nonce.objects.values_list("nonce", flat=True)))
+
+    def test_056_account_update_partial(self) -> None:
+        """account_update() writes only the columns handed over"""
+        self._seed_account("acctPart")
+        with patch.object(Account, "save", autospec=True) as mock_save:
+            rid = self.dbstore.account_update(
+                {"name": "acctPart", "contact": "mailto:x@example.com"}
+            )
+        # no model instance loaded beforehand may be saved as a whole
+        self.assertFalse(mock_save.called)
+        self.assertIsInstance(rid, int)
+        account = Account.objects.get(name="acctPart")
+        self.assertEqual("mailto:x@example.com", account.contact)
+        self.assertEqual(_jwk_str("acctPart"), account.jwk)
+        self.assertEqual(5, account.status_id)
+
+    def test_057_account_update_deactivated(self) -> None:
+        """account_update() does not touch a deactivated account"""
+        self._seed_account("acctDeact")
+        rid = self.dbstore.account_update(
+            {"name": "acctDeact", "status_id": 7, "jwk": "DEACTIVATED"}, active=False
+        )
+        self.assertIsInstance(rid, int)
+        self.assertIsNone(
+            self.dbstore.account_update(
+                {"name": "acctDeact", "contact": "mailto:x@example.com"}
+            )
+        )
+        self.assertIsNone(
+            self.dbstore.account_update({"name": "acctDeact", "jwk": _jwk_str("new")})
+        )
+        account = Account.objects.get(name="acctDeact")
+        self.assertEqual(7, account.status_id)
+        self.assertEqual("DEACTIVATED", account.jwk)
+        self.assertEqual("mailto:a@example.com", account.contact)
+
+    def test_058_account_update_unknown(self) -> None:
+        """account_update() does not create a missing account"""
+        self.assertIsNone(
+            self.dbstore.account_update(
+                {"name": "acctMissing", "contact": "mailto:x@example.com"}
+            )
+        )
+        self.assertFalse(Account.objects.filter(name="acctMissing").exists())
+
+    def test_059_account_update_if_jwk(self) -> None:
+        """key-change write succeeds once while the expected key is stored"""
+        account = self._seed_account("acctJwk")
+        old_jwk = account.jwk
+        self.assertEqual(
+            1,
+            self.dbstore.account_update_if_jwk(
+                "acctJwk", _jwk_str("new"), old_jwk, "ES256"
+            ),
+        )
+        stored = Account.objects.get(name="acctJwk")
+        self.assertEqual(_jwk_str("new"), stored.jwk)
+        self.assertEqual("ES256", stored.alg)
+        self.assertEqual(
+            0,
+            self.dbstore.account_update_if_jwk(
+                "acctJwk", _jwk_str("other"), old_jwk, "RS256"
+            ),
+        )
+        stored = Account.objects.get(name="acctJwk")
+        self.assertEqual(_jwk_str("new"), stored.jwk)
+        self.assertEqual("ES256", stored.alg)
+        stored.status_id = 7
+        stored.jwk = "DEACTIVATED"
+        stored.save()
+        self.assertEqual(
+            0,
+            self.dbstore.account_update_if_jwk(
+                "acctJwk", _jwk_str("late"), "DEACTIVATED", "ES256"
+            ),
+        )
+        self.assertEqual("DEACTIVATED", Account.objects.get(name="acctJwk").jwk)
+
+    def test_060_status_fixture_keeps_dbversion(self) -> None:
+        """loaddata status neither creates nor overwrites dbversion."""
+        from django.core.management import call_command
+
+        Housekeeping.objects.filter(name="dbversion").update(value="0.1")
+        call_command("loaddata", "status", verbosity=0)
+        self.assertEqual("0.1", self.dbstore.dbversion_get()[0])
+        Housekeeping.objects.filter(name="dbversion").delete()
+        call_command("loaddata", "status", verbosity=0)
+        self.assertIsNone(self.dbstore.dbversion_get()[0])
+        self.assertEqual(8, Status.objects.count())
 
 
 class TestDjangoHandlerInitializeReload(unittest.TestCase):

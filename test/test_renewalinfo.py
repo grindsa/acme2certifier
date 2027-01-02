@@ -218,6 +218,9 @@ class TestRenewalinfo(unittest.TestCase):
             self.assertEqual(result["code"], 200)
             self.assertIn("data", result)
             self.renewalinfo._update_certificate_table_with_serial_and_aki.assert_called()
+            self.mock_repository.add_housekeeping_param.assert_called_once_with(
+                {"name": "cert_aki_serial_update", "value": True}
+            )
 
     def test_016_get_returns_404(self):
         self.mock_repository.get_housekeeping_param.return_value = True
@@ -660,7 +663,7 @@ class TestRenewalinfo(unittest.TestCase):
                 "acme2certifier.acme_srv.renewalinfo.cert_aki_get", return_value="aki1"
             ),
         ):
-            renewalinfo._update_certificate_table_with_serial_and_aki()
+            self.assertTrue(renewalinfo._update_certificate_table_with_serial_and_aki())
         # Only one add_certificate should be called
         renewalinfo.repository.add_certificate.assert_called_once_with(
             {
@@ -686,7 +689,7 @@ class TestRenewalinfo(unittest.TestCase):
         renewalinfo.repository = MagicMock()
         renewalinfo.dbstore = MagicMock()
         renewalinfo.dbstore.certificates_search.side_effect = Exception("dbfail")
-        renewalinfo._update_certificate_table_with_serial_and_aki()
+        self.assertFalse(renewalinfo._update_certificate_table_with_serial_and_aki())
         # Should log the critical error
         mock_logger.critical.assert_called_with(
             "Database error: failed to retrieve certificate list for renewal info update: %s",
@@ -1602,6 +1605,251 @@ class TestRenewalinfo(unittest.TestCase):
         start = expire - (365 * 86400)
         self.assertEqual(result["suggestedWindow"]["start"], uts_to_date_utc(start))
         self.assertTrue(self.renewalinfo._effective_config.renewal_force)
+
+    def test_096_lookup_certificate_by_serial_and_aki_missing(self):
+        """Lookup without serial or AKI returns nothing and skips the database."""
+        self.renewalinfo.repository.get_certificates_by_serial.return_value = [
+            {"aki": None, "name": "unissued", "order__account__name": "owner"},
+            {"aki": "", "name": "unissued2", "order__account__name": "owner"},
+        ]
+        for serial, aki in (
+            (None, None),
+            ("", ""),
+            (None, "aki"),
+            ("serial", None),
+            ("", "aki"),
+            ("serial", ""),
+        ):
+            result = self.renewalinfo._lookup_certificate_by_serial_and_aki(serial, aki)
+            self.assertEqual(result, {}, (serial, aki))
+        self.renewalinfo.repository.get_certificates_by_serial.assert_not_called()
+
+    def test_097_update_certid_without_serial_and_aki(self):
+        """update() answers not found for a malformed certid, whoever sends it."""
+        self.mock_repository.get_certificates_by_serial.return_value = [
+            {"aki": None, "name": "unissued", "order__account__name": "owner"},
+        ]
+        for certid in ("a.b.c", "AAAA.BBBB.CCCC", "..", "."):
+            for account_name in ("owner", "stranger"):
+                self.mock_message.check.return_value = (
+                    200,
+                    None,
+                    None,
+                    None,
+                    {"certid": certid, "replaced": True},
+                    account_name,
+                )
+                result = self.renewalinfo.update("content")
+                self.assertEqual(result["code"], 400, certid)
+                self.assertEqual(
+                    result["data"]["detail"], "certificate not found", certid
+                )
+        self.mock_repository.get_certificates_by_serial.assert_not_called()
+        self.mock_repository.mark_certificate_replaced.assert_not_called()
+
+    def test_098_get_certid_without_serial_and_aki(self):
+        """get() answers 404 for a malformed certid, not an unissued certificate."""
+        self.mock_repository.get_housekeeping_param.return_value = True
+        self.mock_repository.get_certificates_by_serial.return_value = [
+            {"aki": None, "name": "unissued", "expire_uts": 100000, "issue_uts": 90000},
+        ]
+        result = self.renewalinfo.get("/acme/renewal-info/a.b.c")
+        self.assertEqual(result["code"], 404)
+        self.assertEqual(result["data"]["detail"], "certificate not found")
+        self.mock_repository.get_certificates_by_serial.assert_not_called()
+
+    @patch("acme2certifier.acme_srv.renewalinfo.cahandler_lookup")
+    def test_099_cahandler_match_single_handler(self, mock_lookup):
+        """_cahandler_match() is true without a registry or multi-handler mode."""
+        self.renewalinfo._lookup_certificate_by_renewalinfo = MagicMock()
+        self.renewalinfo.cahandler_registry = None
+        self.assertTrue(self.renewalinfo._cahandler_match("certid"))
+        self.renewalinfo.cahandler_registry = MagicMock(multi_handler=False)
+        self.assertTrue(self.renewalinfo._cahandler_match("certid"))
+        self.renewalinfo._lookup_certificate_by_renewalinfo.assert_not_called()
+        mock_lookup.assert_not_called()
+
+    @patch("acme2certifier.acme_srv.renewalinfo.cahandler_lookup")
+    def test_100_cahandler_match_multi_handler(self, mock_lookup):
+        """_cahandler_match() checks the handler name stored with the order."""
+        self.renewalinfo.cahandler_registry = MagicMock(multi_handler=True)
+        self.renewalinfo.cahandler = MagicMock()
+        self.renewalinfo.cahandler.name = "public"
+        self.renewalinfo._lookup_certificate_by_renewalinfo = MagicMock(
+            return_value={"name": "cert", "cert_raw": "cert_raw"}
+        )
+        for stored_name, result in (
+            ("public", True),
+            ("internal", False),
+            (None, True),
+        ):
+            mock_lookup.return_value = stored_name
+            self.assertEqual(
+                self.renewalinfo._cahandler_match("certid"), result, stored_name
+            )
+            mock_lookup.assert_called_with(self.mock_logger, cert_raw="cert_raw")
+
+    @patch("acme2certifier.acme_srv.renewalinfo.cahandler_lookup")
+    def test_101_cahandler_match_unknown_certificate(self, mock_lookup):
+        """_cahandler_match() is true when the certificate is not in the database."""
+        self.renewalinfo.cahandler_registry = MagicMock(multi_handler=True)
+        for cert_dic in ({}, None, {"name": "cert", "cert_raw": None}):
+            self.renewalinfo._lookup_certificate_by_renewalinfo = MagicMock(
+                return_value=cert_dic
+            )
+            self.assertTrue(self.renewalinfo._cahandler_match("certid"))
+        mock_lookup.assert_not_called()
+
+    @patch("acme2certifier.acme_srv.renewalinfo.cahandler_lookup")
+    def test_102_cahandler_match_lookup_failed(self, mock_lookup):
+        """_cahandler_match() is false when the certificate lookup raises."""
+        self.renewalinfo.cahandler_registry = MagicMock(multi_handler=True)
+        err = Exception("fail")
+        self.renewalinfo._lookup_certificate_by_renewalinfo = MagicMock(side_effect=err)
+        self.assertFalse(self.renewalinfo._cahandler_match("certid"))
+        self.mock_logger.error.assert_called_with(
+            "Error when looking up certificate: %s", err
+        )
+        mock_lookup.assert_not_called()
+
+    @patch("acme2certifier.acme_srv.renewalinfo.cahandler_lookup")
+    def test_103_get_certificate_of_other_cahandler(self, mock_lookup):
+        """get() answers locally for a certificate another handler enrolled."""
+        self.renewalinfo.config.renewalinfo_lookup = True
+        self.renewalinfo.config.acme_url = "https://acme.example.com"
+        mock_cahandler_class = MagicMock()
+        mock_cahandler_class.name = "public"
+        self.renewalinfo.cahandler = mock_cahandler_class
+        self.renewalinfo.cahandler_registry = MagicMock(multi_handler=True)
+        self.renewalinfo._lookup_certificate_by_renewalinfo = MagicMock(
+            return_value={"name": "cert", "cert_raw": "cert_raw"}
+        )
+        self.renewalinfo._generate_renewalinfo_window = MagicMock(
+            return_value={"suggestedWindow": {"start": "start", "end": "end"}}
+        )
+        mock_lookup.return_value = "internal"
+        with patch(
+            "acme2certifier.acme_srv.renewalinfo.string_sanitize", return_value="foo"
+        ):
+            result = self.renewalinfo.get("/acme/renewal-info/foo")
+        self.assertEqual(result["code"], 200)
+        self.assertEqual(
+            result["data"], {"suggestedWindow": {"start": "start", "end": "end"}}
+        )
+        mock_cahandler_class.assert_not_called()
+
+    @patch("acme2certifier.acme_srv.renewalinfo.cahandler_lookup")
+    def test_104_get_certificate_of_default_cahandler(self, mock_lookup):
+        """get() forwards a certificate of the default handler to its CA."""
+        self.renewalinfo.config.renewalinfo_lookup = True
+        self.renewalinfo.config.acme_url = "https://acme.example.com"
+        mock_cahandler_instance = MagicMock()
+        mock_cahandler_instance.lookup_renewalinfo.return_value = (200, {"foo": "bar"})
+        mock_cahandler_class = MagicMock()
+        mock_cahandler_class.name = "public"
+        mock_cahandler_class.return_value.__enter__.return_value = (
+            mock_cahandler_instance
+        )
+        mock_cahandler_class.return_value.__exit__.return_value = None
+        self.renewalinfo.cahandler = mock_cahandler_class
+        self.renewalinfo.cahandler_registry = MagicMock(multi_handler=True)
+        self.renewalinfo._lookup_certificate_by_renewalinfo = MagicMock(
+            return_value={"name": "cert", "cert_raw": "cert_raw"}
+        )
+        mock_lookup.return_value = "public"
+        with patch(
+            "acme2certifier.acme_srv.renewalinfo.string_sanitize", return_value="foo"
+        ):
+            result = self.renewalinfo.get("/acme/renewal-info/foo")
+        self.assertEqual(result["code"], 200)
+        self.assertEqual(result["data"], {"foo": "bar"})
+        mock_cahandler_instance.lookup_renewalinfo.assert_called_with(
+            "https://acme.example.com", "foo"
+        )
+
+    def test_105_get_cahandler_lookup_rejects_malformed_certid(self):
+        """Anything but a certid gets a 400 and never reaches the CA handler."""
+        self.renewalinfo.config.renewalinfo_lookup = True
+        self.renewalinfo.config.acme_url = "https://acme.example.com"
+        mock_cahandler_class = MagicMock()
+        self.renewalinfo.cahandler = mock_cahandler_class
+        for certid in (
+            "..",
+            ".",
+            "..%2F..%2Finternal%2Fstatus",
+            "foo%2Fbar",
+            "foo.",
+            ".bar",
+            "a.b.c",
+            "foo bar",
+        ):
+            result = self.renewalinfo.get(f"/acme/renewal-info/{certid}")
+            self.assertEqual(result["code"], 400, certid)
+            self.assertEqual(result["data"]["detail"], "certid malformed", certid)
+        mock_cahandler_class.assert_not_called()
+
+    def test_106_get_cahandler_lookup_accepts_certid(self):
+        """RFC 9773 and draft-01 certids are passed to the CA handler unchanged."""
+        self.renewalinfo.config.renewalinfo_lookup = True
+        self.renewalinfo.config.acme_url = "https://acme.example.com"
+        mock_cahandler_instance = MagicMock()
+        mock_cahandler_instance.lookup_renewalinfo.return_value = (200, {"foo": "bar"})
+        mock_cahandler_class = MagicMock()
+        mock_cahandler_class.return_value.__enter__.return_value = (
+            mock_cahandler_instance
+        )
+        mock_cahandler_class.return_value.__exit__.return_value = None
+        self.renewalinfo.cahandler = mock_cahandler_class
+        for certid in (
+            "aYhba4dGQEHhs3uEe6CuLN4ByNQ.AIdlQyE",
+            "aYhba4dGQEHhs3uEe6CuLN4ByNQ=.AIdlQyE=",
+            "MFswCwYJYIZIAWUDBAIBBCCeWLRusNLb--vmWOkxm34qDjTMWkc3utIhOMoMwKDqbgQg2iiKWySZrD-6c88HMZ6vhIHZPamChLlzGHeZ7pTS8jYCCD6jRWhlRB8c",
+        ):
+            result = self.renewalinfo.get(
+                f"https://acme.example.com/acme/renewal-info/{certid}"
+            )
+            self.assertEqual(result["code"], 200, certid)
+            mock_cahandler_instance.lookup_renewalinfo.assert_called_with(
+                "https://acme.example.com", certid
+            )
+
+    def test_107_get_housekeeping_not_updated_on_failed_update(self):
+        """get() leaves the serial/aki marker unset if the update could not run"""
+        self.mock_repository.get_housekeeping_param.return_value = None
+        self.renewalinfo._update_certificate_table_with_serial_and_aki = MagicMock(
+            return_value=False
+        )
+        self.renewalinfo._get_renewalinfo_data = MagicMock(return_value={})
+        with patch(
+            "acme2certifier.acme_srv.renewalinfo.string_sanitize", return_value="foo"
+        ):
+            result = self.renewalinfo.get("/acme/renewal-info/foo")
+        self.assertEqual(result["code"], 404)
+        self.renewalinfo._update_certificate_table_with_serial_and_aki.assert_called()
+        self.mock_repository.add_housekeeping_param.assert_not_called()
+
+    def test_109_update_malformed_certid(self) -> None:
+        """Invalid RFC and draft certids fail before any repository access."""
+        from acme2certifier.acme_srv.helpers.certificates import certid_hex_get
+
+        with patch(
+            "acme2certifier.acme_srv.renewalinfo.certid_hex_get", certid_hex_get
+        ):
+            for certid in ("a.b", "Zm9v", "_w", "", None, 42, [], {}):
+                with self.subTest(certid=certid):
+                    self.mock_message.check.return_value = (
+                        200,
+                        None,
+                        None,
+                        {},
+                        {"certid": certid, "replaced": True},
+                        "owner",
+                    )
+                    result = self.renewalinfo.update("content")
+                    self.assertEqual(result["code"], 400)
+                    self.assertEqual(result["data"]["type"], "malf")
+                    self.assertEqual(result["data"]["detail"], "certid malformed")
+        self.assertEqual(self.mock_repository.method_calls, [])
 
 
 if __name__ == "__main__":

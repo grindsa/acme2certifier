@@ -115,6 +115,7 @@ class CAhandler(object):
         if self.api_user and self.api_password:
             self.auth = HTTPBasicAuth(self.api_user, self.api_password)
         else:
+            self.auth = None
             self.logger.error(
                 'Auth information incomplete. Either "api_user" or "api_password" parameter is missing in config file'
             )
@@ -440,6 +441,9 @@ class CAhandler(object):
         error = eab_profile_header_info_check(
             self.logger, self, csr, self.profile_mapping_field
         )
+        if self.eab_profiling:
+            # api_user/api_password may have been replaced by the eab profile
+            self._auth_set()
 
         if self.enrollment_config_log:
             enrollment_config_log(
@@ -457,18 +461,20 @@ class CAhandler(object):
 
                 # get issuer chain
                 issuer_chain = self._issuer_chain_get()
-
-                data_dic = self._enrollment_dic_create(csr)
-                if data_dic:
-                    cert_raw = self._cert_get(data_dic)
-
-                if cert_raw:
-                    cert = convert_byte_to_string(
-                        cert_der2pem(b64_decode(self.logger, cert_raw))
-                    )
-                    cert_bundle = cert + issuer_chain
+                if issuer_chain is None:
+                    error = "Issuer chain lookup failed"
                 else:
-                    error = "Enrollment failed"
+                    data_dic = self._enrollment_dic_create(csr)
+                    if data_dic:
+                        cert_raw = self._cert_get(data_dic)
+
+                    if cert_raw:
+                        cert = convert_byte_to_string(
+                            cert_der2pem(b64_decode(self.logger, cert_raw))
+                        )
+                        cert_bundle = cert + issuer_chain
+                    else:
+                        error = "Enrollment failed"
 
         self.logger.debug("Certificate.enroll() ended with: %s", error)
         return (error, cert_bundle, cert_raw, poll_indentifier)
@@ -523,6 +529,8 @@ class CAhandler(object):
         # modify handler configuration in case of eab profiling
         if self.eab_profiling:
             eab_profile_revocation_check(self.logger, self, cert)
+            # api_user/api_password may have been replaced by the eab profile
+            self._auth_set()
 
         cert_ski = cert_ski_get(
             self.logger, cert

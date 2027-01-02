@@ -110,25 +110,57 @@ _ENROLLMENT_CONFIG_LOG_DEFAULT_SKIPLIST = [
     "auth",
     "vault_token",
     "eab_mac_key",
+    "eab_hmac_key",
+    "dns_update_script_variables",
     "credential_dic",
     "headers",
 ]
 
+# The one list of substrings that mark a parameter name as a credential. Both
+# enrollment_config_log() and the EAB profile log lines decide from it, so a new
+# handler credential option only has to be added here.
 _SECRET_NAME_FRAGMENTS = (
     "passphrase",
     "password",
     "secret",
     "credential",
     "private_key",
+    "token",
+    "hmac",
+    "api_key",
+    "auth_key",
+    "access_key",
+    "totp_seed",
+    "enrollment_code",
 )
+
+
+def parameter_name_is_secret(name: str) -> bool:
+    """Return True when *name* names a credential, whose value must stay out of logs."""
+    lowered = str(name).lower()
+    return any(fragment in lowered for fragment in _SECRET_NAME_FRAGMENTS)
 
 
 def _enrollment_key_is_sensitive(key: str, skiplist: set) -> bool:
     """Return True when an attribute name should not be logged."""
     if key.startswith("__") or key in skiplist:
         return True
-    lowered = key.lower()
-    return any(fragment in lowered for fragment in _SECRET_NAME_FRAGMENTS)
+    return parameter_name_is_secret(key)
+
+
+def _enrollment_value_for_log(key: str, value: object) -> object:
+    """Return the value to log for an attribute, hiding logins embedded in it."""
+    if key in ("proxy", "cfssl_url"):
+        # Lazy import to avoid circular dependency
+        from .network import proxy_url_for_log  # pylint: disable=C0415
+
+        # a proxy or CFSSL url can contain user:password@; mask a copy
+        if isinstance(value, dict):
+            return {
+                scheme: proxy_url_for_log(target) for scheme, target in value.items()
+            }
+        return proxy_url_for_log(value)
+    return value
 
 
 def enrollment_config_log(
@@ -152,6 +184,7 @@ def enrollment_config_log(
         for key, value in obj.__dict__.items():
             if _enrollment_key_is_sensitive(key, skiplist):
                 continue
+            value = _enrollment_value_for_log(key, value)
             enroll_parameter_list.append(f"{key}: {value}")
         logger.info("Enrollment configuration: %s", enroll_parameter_list)
 
