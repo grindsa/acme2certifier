@@ -28,7 +28,7 @@ class JsonResponse(HttpResponse):
                 "safe parameter to False."
             )
         if json_dumps_params is None:
-            json_dumps_params = {"indent": 2}
+            json_dumps_params = {}
 
         kwargs.setdefault(
             "content_type", acme_response_content_type(kwargs.get("status"))

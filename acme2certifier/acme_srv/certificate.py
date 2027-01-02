@@ -23,6 +23,8 @@ from acme2certifier.acme_srv.helper import (
     csr_san_get,
     csr_bound_names_get,
     csr_extensions_get,
+    csr_subject_email_get,
+    csr_unbound_content_get,
     csr_unbound_san_types,
     san_list_to_bound_names,
     date_to_uts_utc,
@@ -945,6 +947,87 @@ class Certificate(object):
                 err,
             )
 
+    def _csr_extensions_unreadable(self, csr: str) -> bool:
+        """True when the extension list of the CSR cannot be parsed.
+
+        On a parser error the SAN helpers only log and report no SANs at all,
+        so the names in such a CSR would never be compared with the order
+        although a CA handler passing the CSR on unchanged still submits them
+        to the CA (fail closed).
+        """
+        self.logger.debug("Certificate._csr_extensions_unreadable()")
+        try:
+            csr_extensions_get(self.logger, csr)
+        except Exception as err_:
+            self.logger.warning("Error while reading CSR extensions: %s", err_)
+            return True
+
+        self.logger.debug("Certificate._csr_extensions_unreadable() ended with False")
+        return False
+
+    def _csr_subject_email_unbound(
+        self, csr: str, identifiers: List[Dict[str, str]]
+    ) -> bool:
+        """True when the CSR subject names an e-mail address the order lacks.
+
+        SANs and the first subject CN are all that binding compares. A subject
+        emailAddress (or mail) attribute is therefore held to the rule for an
+        rfc822Name SAN: the order needs a matching email identifier.
+        A subject that cannot be parsed is rejected as well (fail closed).
+        """
+        self.logger.debug("Certificate._csr_subject_email_unbound()")
+        try:
+            email_names = {
+                ("email", email.lower())
+                for email in csr_subject_email_get(self.logger, csr)
+            }
+            unbound_names = email_names - self._order_identifier_set(identifiers)
+        except Exception as err_:
+            self.logger.warning(
+                "Error while reading CSR subject e-mail addresses: %s", err_
+            )
+            return True
+
+        result = bool(unbound_names)
+        if result:
+            self.logger.warning(
+                "CSR subject e-mail addresses are not identifiers of the order: %s",
+                unbound_names,
+            )
+        self.logger.debug(
+            "Certificate._csr_subject_email_unbound() ended with %s", result
+        )
+        return result
+
+    def _csr_content_unbound(self, csr: str, tnauthlist: bool = False) -> bool:
+        """True when the CSR has request attributes or extensions outside binding.
+
+        Names are all an order authorizes, while a CA handler forwarding the
+        CSR unchanged hands the whole request to the CA (AD CS: account SID
+        or template extension, request attributes such as "SAN:dns=...").
+        Attributes or extensions which cannot be parsed are a reason to
+        reject the CSR too (fail closed).
+        """
+        self.logger.debug("Certificate._csr_content_unbound()")
+        try:
+            unbound_content = csr_unbound_content_get(
+                self.logger, csr, tnauthlist=tnauthlist
+            )
+        except Exception as err_:
+            self.logger.warning(
+                "Error while reading CSR attributes and extensions: %s", err_
+            )
+            return True
+
+        result = bool(unbound_content)
+        if result:
+            self.logger.warning(
+                "CSR contains attributes or extensions not covered by ACME binding: %s",
+                unbound_content,
+            )
+        self.logger.debug("Certificate._csr_content_unbound() ended with %s", result)
+        return result
+
     def _load_and_validate_identifiers(
         self, identifier_dic: Dict[str, str], csr: str
     ) -> List[str]:
@@ -965,6 +1048,14 @@ class Certificate(object):
                 "CSR contains SAN types not covered by ACME binding: %s",
                 unbound_san_types,
             )
+            identifier_status = [False]
+        elif self._csr_extensions_unreadable(csr):
+            identifier_status = [False]
+        elif self._csr_subject_email_unbound(csr, identifiers):
+            identifier_status = [False]
+        elif self._csr_content_unbound(
+            csr, bool(self.config.tnauthlist_support and tnauthlist_identifer_in)
+        ):
             identifier_status = [False]
         elif self.config.tnauthlist_support and tnauthlist_identifer_in:
             # get list of certextensions in base64 format

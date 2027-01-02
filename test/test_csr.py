@@ -16,6 +16,7 @@ from acme2certifier.acme_srv.helpers.csr import (
     csr_bound_names_get,
     csr_cn_get,
     csr_cn_lookup,
+    csr_subject_email_get,
     csr_subject_cn_only,
     csr_dn_get,
     csr_extensions_get,
@@ -23,6 +24,7 @@ from acme2certifier.acme_srv.helpers.csr import (
     csr_san_byte_get,
     csr_san_get,
     csr_subject_get,
+    csr_unbound_content_get,
     csr_unbound_san_types,
     san_general_names_acme_bound,
 )
@@ -654,3 +656,248 @@ def test_669_warn_p256_csr_public_key(logger: logging.Logger) -> None:
     with patch.object(logger, "warning") as mock_warning:
         warn_p256_csr_public_key(logger, "not-a-csr", "order1")
     mock_warning.assert_not_called()
+
+
+class TestCsr:
+    def test_049_csr_subject_email_get_reports_every_email(
+        self,
+        logger: logging.Logger,
+    ) -> None:
+        """csr_subject_email_get returns all e-mail addresses of the subject"""
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from cryptography.x509.oid import NameOID
+
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        # address two shares a multi-valued RDN with O, address three uses the
+        # mail (rfc822Mailbox) attribute instead of emailAddress
+        subject = x509.Name(
+            [
+                x509.RelativeDistinguishedName(
+                    [x509.NameAttribute(NameOID.COMMON_NAME, "ok.example")]
+                ),
+                x509.RelativeDistinguishedName(
+                    [x509.NameAttribute(NameOID.EMAIL_ADDRESS, "one@victim.example")]
+                ),
+                x509.RelativeDistinguishedName(
+                    [
+                        x509.NameAttribute(NameOID.ORGANIZATION_NAME, "Org"),
+                        x509.NameAttribute(NameOID.EMAIL_ADDRESS, "two@victim.example"),
+                    ]
+                ),
+                x509.RelativeDistinguishedName(
+                    [
+                        x509.NameAttribute(
+                            x509.ObjectIdentifier("0.9.2342.19200300.100.1.3"),
+                            "three@victim.example",
+                        )
+                    ]
+                ),
+            ]
+        )
+        csr_obj = (
+            x509.CertificateSigningRequestBuilder()
+            .subject_name(subject)
+            .add_extension(
+                x509.SubjectAlternativeName([x509.DNSName("ok.example")]),
+                critical=False,
+            )
+            .sign(key, hashes.SHA256())
+        )
+        csr = base64.b64encode(
+            csr_obj.public_bytes(serialization.Encoding.DER)
+        ).decode()
+        assert [
+            "one@victim.example",
+            "three@victim.example",
+            "two@victim.example",
+        ] == sorted(csr_subject_email_get(logger, csr))
+        # none of them is a bound name: that set holds SANs and the CN only
+        assert {("dns", "ok.example")} == csr_bound_names_get(logger, csr)
+
+    def test_050_csr_subject_email_get_empty_without_email(
+        self,
+        logger: logging.Logger,
+    ) -> None:
+        """csr_subject_email_get is empty when the subject has no e-mail address"""
+        csr = "MIIClzCCAX8CAQAwGTEXMBUGA1UEAwwOZm9vMS5iYXIubG9jYWwwggEiMA0GCSqGSIb3DQEBAQUAA4IBDwAwggEKAoIBAQDMwfxxbCCTsZY8mTFZkoQ5cAJyQZLUiz34sDDRvEpI9ZzdNNm2AEZR7AgKNuBkLwzUzY5iQ182huNzYJYZZEvYX++ocF2ngapTMQgfB+bWS5bpWIdjnAcz1/86jmJgTciwL25dSnEWL17Yn3pAWweoewr730rq/PMyIbviQrasksnSo7abe2mctxkHjHb5sZ+Z1yRTN6ir/bObXmxr+vHeeD2vLRv4Hd5XaA1d+k31J2FVMnrn5OpWbxGHo49zd0xdy2mgTdZ9UraLaQnyGlkjYzV0rqHIAIm8HOUjGN5U75/rlOPF0x62FCICZU/z1AgRvugaA5eO8zTSQJiMiBe3AgMBAAGgOTA3BgkqhkiG9w0BCQ4xKjAoMAsGA1UdDwQEAwIF4DAZBgNVHREEEjAQgg5mb28xLmJhci5sb2NhbDANBgkqhkiG9w0BAQsFAAOCAQEANAXOIkv0CovmdzyoAv1dsiK0TK2XHBdBTEPFDsrT7MnrIXOFS4FnDrg8zpn7QBzBRTl3HaKN8fnpIHkA/6ZRDqaEJq0AeskjxIg9LKDBBx5TEdgPh1CwruRWLlXtrqU7XXQmk0wLIo/kfaDRcTjyJ3yHTEK06mCAaws0sTKlTw2D4pIiDRp8zbLHeSEUX5UKOSGbLSSUY/F2XwgPB8nC2BCD/gkvHRR+dMQSdOCiS9GLwZdYAAyESw6WhmGPjmVbeTRgSt/9//yx3JKQgkFYmpSMLKR2G525M+l1qfku/4b0iMOa4vQjFRj5AXZH0SBpAKtvnFxUpP6P9mTE7+akOQ=="
+        assert [] == csr_subject_email_get(logger, csr)
+
+    def test_051_csr_subject_email_get_raises_on_unparseable_input(
+        self,
+        logger: logging.Logger,
+    ) -> None:
+        """csr_subject_email_get lets parse errors through (callers fail closed)"""
+        for csr in ("not-a-csr", "", None):
+            with pytest.raises(Exception):
+                csr_subject_email_get(logger, csr)
+
+    def test_052_csr_unbound_san_types_empty_without_san(
+        self, logger: logging.Logger
+    ) -> None:
+        """A CSR with no SAN extension reports no unbound SAN types"""
+        from cryptography.hazmat.primitives.asymmetric import rsa
+
+        csr = _csr_b64(
+            rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        )
+        assert csr_unbound_san_types(logger, csr) == []
+
+    def test_053_csr_unbound_san_types_logs_parse_error(
+        self, logger: logging.Logger, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Unparseable CSR input is logged and yields no unbound SAN types"""
+        with caplog.at_level(logging.ERROR, logger=logger.name):
+            assert csr_unbound_san_types(logger, "not-a-csr") == []
+        assert "Error while checking unbound SAN types" in caplog.text
+
+    def test_054_warn_p256_csr_public_key_skips_empty_csr(
+        self, logger: logging.Logger
+    ) -> None:
+        """Empty CSR input does not warn and does not attempt to load a key"""
+        from acme2certifier.acme_srv.helpers.csr import warn_p256_csr_public_key
+
+        with patch.object(logger, "warning") as mock_warning:
+            warn_p256_csr_public_key(logger, "", "order1")
+            warn_p256_csr_public_key(logger, None, "order1")
+        mock_warning.assert_not_called()
+
+    def _csr_content_b64(
+        self,
+        extensions: Any = (),
+        attributes: Any = (),
+    ) -> str:
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+
+        builder = (
+            x509.CertificateSigningRequestBuilder()
+            .subject_name(
+                x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "ok.example")])
+            )
+            .add_extension(
+                x509.SubjectAlternativeName([x509.DNSName("ok.example")]),
+                critical=False,
+            )
+        )
+        for extension in extensions:
+            if isinstance(extension, tuple):
+                extension = x509.UnrecognizedExtension(
+                    x509.ObjectIdentifier(extension[0]), extension[1]
+                )
+            builder = builder.add_extension(extension, critical=False)
+        for oid, value in attributes:
+            builder = builder.add_attribute(x509.ObjectIdentifier(oid), value)
+        csr_obj = builder.sign(ec.generate_private_key(ec.SECP384R1()), hashes.SHA256())
+        return base64.b64encode(
+            csr_obj.public_bytes(serialization.Encoding.DER)
+        ).decode()
+
+    def test_055_csr_unbound_content_get_reports_unbound_content(
+        self, logger: logging.Logger
+    ) -> None:
+        """csr_unbound_content_get lists attributes and extensions outside binding"""
+        assert [
+            "extension:1.3.6.1.4.1.311.25.2",
+            "extension:1.3.6.1.4.1.311.20.2",
+        ] == csr_unbound_content_get(
+            logger,
+            self._csr_content_b64(
+                extensions=[
+                    ("1.3.6.1.4.1.311.25.2", b"\x30\x00"),
+                    ("1.3.6.1.4.1.311.20.2", b"\x1e\x02\x00\x41"),
+                ]
+            ),
+        )
+        assert ["attribute:1.3.6.1.4.1.311.13.2.1"] == csr_unbound_content_get(
+            logger,
+            self._csr_content_b64(attributes=[("1.3.6.1.4.1.311.13.2.1", b"foo")]),
+        )
+        assert ["attribute:1.2.840.113549.1.9.2"] == csr_unbound_content_get(
+            logger,
+            self._csr_content_b64(attributes=[("1.2.840.113549.1.9.2", b"foo")]),
+        )
+        csr = self._csr_content_b64(extensions=[("1.3.6.1.5.5.7.1.26", b"\x30\x00")])
+        assert ["extension:1.3.6.1.5.5.7.1.26"] == csr_unbound_content_get(logger, csr)
+        assert [] == csr_unbound_content_get(logger, csr, tnauthlist=True)
+
+    def test_056_csr_unbound_content_get_empty_for_bound_content(
+        self, logger: logging.Logger
+    ) -> None:
+        """csr_unbound_content_get is empty for what ordinary ACME clients send"""
+        from cryptography import x509
+        from cryptography.hazmat.primitives.asymmetric import ec
+
+        key = ec.generate_private_key(ec.SECP384R1())
+        assert [] == csr_unbound_content_get(logger, _csr_b64(key))
+        assert [] == csr_unbound_content_get(logger, self._csr_content_b64())
+        csr = self._csr_content_b64(
+            extensions=[
+                x509.BasicConstraints(ca=False, path_length=None),
+                x509.KeyUsage(
+                    digital_signature=True,
+                    content_commitment=False,
+                    key_encipherment=True,
+                    data_encipherment=False,
+                    key_agreement=False,
+                    key_cert_sign=False,
+                    crl_sign=False,
+                    encipher_only=False,
+                    decipher_only=False,
+                ),
+                x509.ExtendedKeyUsage([x509.ExtendedKeyUsageOID.SERVER_AUTH]),
+                x509.SubjectKeyIdentifier.from_public_key(key.public_key()),
+                x509.TLSFeature([x509.TLSFeatureType.status_request]),
+            ],
+            attributes=[
+                ("1.2.840.113549.1.9.7", b"challenge"),
+                ("1.3.6.1.4.1.311.13.2.3", b"10.0.20348.2"),
+            ],
+        )
+        assert [] == csr_unbound_content_get(logger, csr)
+
+    def test_057_csr_unbound_content_get_second_extension_request(
+        self, logger: logging.Logger
+    ) -> None:
+        """csr_unbound_content_get reports a second extension request"""
+        from cryptography import x509
+
+        csr_obj = MagicMock()
+        csr_obj.attributes = [
+            MagicMock(oid=x509.ObjectIdentifier(oid))
+            for oid in (
+                "1.2.840.113549.1.9.7",
+                "1.2.840.113549.1.9.14",
+                "1.3.6.1.4.1.311.2.1.14",
+                "1.2.840.113549.1.9.14",
+            )
+        ]
+        csr_obj.extensions = []
+        with patch(
+            "acme2certifier.acme_srv.helpers.csr.csr_load", return_value=csr_obj
+        ):
+            assert [
+                "attribute:1.3.6.1.4.1.311.2.1.14",
+                "attribute:1.2.840.113549.1.9.14",
+            ] == csr_unbound_content_get(logger, "csr")
+
+        csr = self._csr_content_b64(attributes=[("1.3.6.1.4.1.311.2.1.14", b"foo")])
+        try:
+            unbound = csr_unbound_content_get(logger, csr)
+        except ValueError:
+            unbound = ["unreadable"]
+        assert unbound
+
+    def test_058_csr_unbound_content_get_raises_on_unparseable_input(
+        self, logger: logging.Logger
+    ) -> None:
+        """csr_unbound_content_get does not hide parse errors (fail closed)"""
+        for csr in ("not-a-csr", "", None):
+            with pytest.raises(Exception):
+                csr_unbound_content_get(logger, csr)
+        csr = self._csr_content_b64(extensions=[("2.5.29.15", b"\x05\x00")])
+        assert "ok.example" == csr_cn_get(logger, csr)
+        with pytest.raises(Exception):
+            csr_unbound_content_get(logger, csr)

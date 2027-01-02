@@ -40,10 +40,6 @@ from acme2certifier.acme_srv.helpers.global_variables import (
     ENROLLMENT_FAILED_DETAIL,
     DB_ERROR_MSG,
 )
-
-P256_ORDER_KEY_DENIED_DETAIL = (
-    "P-256 account keys are not accepted; rotate the account key"
-)
 from acme2certifier.acme_srv.helpers.resource_ownership import (
     ResourceOwnershipLookupError,
     ownership_unauthorized,
@@ -55,6 +51,10 @@ from acme2certifier.acme_srv.helpers.security_gate import (
     shortname_without_challenge_validation_decide,
 )
 from acme2certifier.acme_srv.message import Message, finish_response
+
+P256_ORDER_KEY_DENIED_DETAIL = (
+    "P-256 account keys are not accepted; rotate the account key"
+)
 
 
 class OrderDatabaseError(Exception):
@@ -1729,10 +1729,11 @@ class Order(object):
             )
             certificate_name = certificate.store_csr(order_name, csr, header_info)
             if not certificate_name:
+                # store_csr() hands back no name for a CSR it refused
                 return (
-                    500,
-                    self.error_msg_dic["serverinternal"],
-                    "CSR processing failed",
+                    400,
+                    self.error_msg_dic["badcsr"],
+                    "CSR validation failed",
                 )
 
             error, detail = certificate.enroll_and_store(

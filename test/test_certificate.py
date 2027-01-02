@@ -373,6 +373,15 @@ class TestCertificate(unittest.TestCase):
                 "acme2certifier.acme_srv.certificate.csr_extensions_get",
                 return_value=["tnauth"],
             ),
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_subject_email_get",
+                return_value=[],
+            ),
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_unbound_content_get",
+                return_value=[],
+            ),
+            patch.object(self.cert, "_csr_extensions_unreadable", return_value=False),
             patch.object(
                 self.cert,
                 "_validate_identifiers_against_tnauthlist",
@@ -391,6 +400,15 @@ class TestCertificate(unittest.TestCase):
                 "acme2certifier.acme_srv.certificate.csr_bound_names_get",
                 return_value={("dns", "foo")},
             ),
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_subject_email_get",
+                return_value=[],
+            ),
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_unbound_content_get",
+                return_value=[],
+            ),
+            patch.object(self.cert, "_csr_extensions_unreadable", return_value=False),
             patch.object(
                 self.cert, "_validate_identifiers_against_sans", return_value=["ok"]
             ),
@@ -1642,9 +1660,20 @@ class TestCertificate(unittest.TestCase):
         """Covers identifiers JSON decode error (lines 663-664)."""
         identifier_dic = {"identifiers": "not-a-json"}
         csr = "irrelevant"
-        with patch(
-            "acme2certifier.acme_srv.certificate.csr_bound_names_get",
-            return_value=set(),
+        with (
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_bound_names_get",
+                return_value=set(),
+            ),
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_subject_email_get",
+                return_value=[],
+            ),
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_unbound_content_get",
+                return_value=[],
+            ),
+            patch.object(self.cert, "_csr_extensions_unreadable", return_value=False),
         ):
             with self.assertLogs(self.cert.logger, level="ERROR") as lcm:
                 result = self.cert._load_and_validate_identifiers(identifier_dic, csr)
@@ -1666,6 +1695,15 @@ class TestCertificate(unittest.TestCase):
                 "acme2certifier.acme_srv.certificate.csr_extensions_get",
                 side_effect=Exception("fail"),
             ),
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_subject_email_get",
+                return_value=[],
+            ),
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_unbound_content_get",
+                return_value=[],
+            ),
+            patch.object(self.cert, "_csr_extensions_unreadable", return_value=False),
         ):
             with self.assertLogs(self.cert.logger, level="WARNING") as lcm:
                 result = self.cert._load_and_validate_identifiers(identifier_dic, csr)
@@ -1688,6 +1726,15 @@ class TestCertificate(unittest.TestCase):
                 "acme2certifier.acme_srv.certificate.csr_bound_names_get",
                 side_effect=Exception("fail"),
             ),
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_subject_email_get",
+                return_value=[],
+            ),
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_unbound_content_get",
+                return_value=[],
+            ),
+            patch.object(self.cert, "_csr_extensions_unreadable", return_value=False),
         ):
             with self.assertLogs(self.cert.logger, level="WARNING") as lcm:
                 result = self.cert._load_and_validate_identifiers(identifier_dic, csr)
@@ -3541,6 +3588,15 @@ class TestCertificate(unittest.TestCase):
                 "acme2certifier.acme_srv.certificate.csr_san_get",
                 return_value=["DNS:foo.example.com"],
             ) as mock_san,
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_subject_email_get",
+                return_value=[],
+            ),
+            patch(
+                "acme2certifier.acme_srv.certificate.csr_unbound_content_get",
+                return_value=[],
+            ),
+            patch.object(self.cert, "_csr_extensions_unreadable", return_value=False),
             patch.object(
                 self.cert, "_validate_identifiers_against_sans", return_value=[True]
             ) as mock_validate,
@@ -4499,6 +4555,65 @@ class TestCertificate(unittest.TestCase):
             mock_update.assert_called_with({"name": "order1", "status": "invalid"})
             mock_store.assert_called_with("cert1", detail, None)
             self.assertEqual(result, (None, "serverinternal", detail))
+
+    def test_285_load_and_validate_identifiers_unbound_content(self):
+        """CSR attributes or extensions outside of binding fail the identifier check"""
+        self.cert.config.tnauthlist_support = True
+        for identifiers, tnauthlist in (
+            ('[{"type": "dns", "value": "foo.example.com"}]', False),
+            ('[{"type": "tnauthlist", "value": "foo"}]', True),
+        ):
+            with (
+                patch(
+                    "acme2certifier.acme_srv.certificate.csr_subject_email_get",
+                    return_value=[],
+                ),
+                patch(
+                    "acme2certifier.acme_srv.certificate.csr_unbound_content_get",
+                    return_value=["extension:1.3.6.1.4.1.311.25.2"],
+                ) as mock_unbound,
+                patch.object(
+                    self.cert, "_csr_extensions_unreadable", return_value=False
+                ),
+                patch.object(
+                    self.cert, "_validate_identifiers_against_tnauthlist"
+                ) as mock_tnauthlist,
+                patch.object(
+                    self.cert, "_validate_identifiers_against_sans"
+                ) as mock_sans,
+            ):
+                with self.assertLogs(self.cert.logger, level="WARNING") as lcm:
+                    result = self.cert._load_and_validate_identifiers(
+                        {"identifiers": identifiers}, "csr"
+                    )
+                self.assertEqual(result, [False])
+                mock_unbound.assert_called_once_with(
+                    self.cert.logger, "csr", tnauthlist=tnauthlist
+                )
+                mock_tnauthlist.assert_not_called()
+                mock_sans.assert_not_called()
+            self.assertIn(
+                "WARNING:test_a2c:CSR contains attributes or extensions not covered by ACME binding: ['extension:1.3.6.1.4.1.311.25.2']",
+                lcm.output,
+            )
+
+    def test_286_csr_content_unbound_unreadable(self):
+        """CSR attributes or extensions which cannot be read are unbound"""
+        with patch(
+            "acme2certifier.acme_srv.certificate.csr_unbound_content_get",
+            side_effect=Exception("fail"),
+        ):
+            with self.assertLogs(self.cert.logger, level="WARNING") as lcm:
+                self.assertTrue(self.cert._csr_content_unbound("csr"))
+        self.assertIn(
+            "WARNING:test_a2c:Error while reading CSR attributes and extensions: fail",
+            lcm.output,
+        )
+        with patch(
+            "acme2certifier.acme_srv.certificate.csr_unbound_content_get",
+            return_value=[],
+        ):
+            self.assertFalse(self.cert._csr_content_unbound("csr"))
 
 
 if __name__ == "__main__":

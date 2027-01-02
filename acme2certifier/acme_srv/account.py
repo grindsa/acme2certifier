@@ -687,7 +687,7 @@ class Account:
             data_dic = {
                 "name": account_name,
                 "status_id": 7,
-                "jwk": f"DEACTIVATED {uts_to_date_utc(uts_now())}",
+                "jwk": f"DEACTIVATED {account_name} {uts_to_date_utc(uts_now())}",
             }
             result = self.repository.update_account(data_dic, active=False)
             if result:
@@ -1088,7 +1088,9 @@ class Account:
                 if code in (200, 201) and message:
                     active.set_attribute(ATTR_ACCOUNT_NAME, str(message))
 
-        account_name = message if code in (200, 201) and isinstance(message, str) else ""
+        account_name = (
+            message if code in (200, 201) and isinstance(message, str) else ""
+        )
         jwk = protected.get("jwk") if isinstance(protected, dict) else None
         warn_p256_account_key(self.logger, jwk, account_name)
         self.logger.debug("Account.create_account() ended with: %s, %s", code, message)

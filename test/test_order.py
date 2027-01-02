@@ -1711,7 +1711,7 @@ class TestOrderClass(unittest.TestCase):
                 )
 
     def test_107_process_csr_certificate_store_failure(self):
-        # Covers: store_csr returns falsy leading to 500 and CSR processing failed detail
+        # Covers: store_csr returns falsy (CSR refused) leading to 400 badCSR
         with patch(
             "acme2certifier.acme_srv.helper.b64_url_recode", return_value="csrval"
         ):
@@ -1722,17 +1722,16 @@ class TestOrderClass(unittest.TestCase):
                 cert_class.return_value.__enter__.return_value = cert_mock
                 with self.assertLogs("test_a2c", level="DEBUG") as log_cm:
                     result = self.order._process_csr("order1", "csr", "header")
-                    self.assertEqual(result[0], 500)
-                    self.assertEqual(
-                        result[1], self.order.error_msg_dic["serverinternal"]
-                    )
-                    self.assertEqual(result[2], "CSR processing failed")
+                    self.assertEqual(result[0], 400)
+                    self.assertEqual(result[1], self.order.error_msg_dic["badcsr"])
+                    self.assertEqual(result[2], "CSR validation failed")
+                    cert_mock.enroll_and_store.assert_not_called()
 
                 self.assertIn(
                     "DEBUG:test_a2c:Order._process_csr(order1)", log_cm.output
                 )
                 self.assertIn(
-                    "DEBUG:test_a2c:Order._process_csr() ended with order:order1 500:{urn:ietf:params:acme:error:serverInternal:CSR processing failed",
+                    "DEBUG:test_a2c:Order._process_csr() ended with order:order1 400:{urn:ietf:params:acme:error:badCSR:CSR validation failed",
                     log_cm.output,
                 )
 
@@ -4088,7 +4087,14 @@ class TestOrderClass(unittest.TestCase):
         with patch.object(
             self.order.message,
             "check",
-            return_value=(200, None, None, {"url": "https://example/order"}, {}, "account"),
+            return_value=(
+                200,
+                None,
+                None,
+                {"url": "https://example/order"},
+                {},
+                "account",
+            ),
         ):
             with patch.object(
                 self.order,
@@ -4247,6 +4253,24 @@ class TestOrderClass(unittest.TestCase):
         self.assertEqual((200, "cert1"), (code, message))
         mock_warn.assert_called_once_with(self.order.logger, "csr", "order1")
         cert_mock.enroll_and_store.assert_called_once()
+
+    def test_248_warn_p256_account_key_skips_empty_name(self):
+        """Missing account name skips the P-256 account-key lookup."""
+        self.assertIsNone(self.order._warn_p256_account_key(None))
+        self.assertIsNone(self.order._warn_p256_account_key(""))
+        self.order.repository.account_lookup.assert_not_called()
+
+    def test_249_warn_p256_account_key_lookup_error(self):
+        """Account lookup errors skip the P-256 warning."""
+        self.order.repository.account_lookup.side_effect = Exception("db down")
+        self.assertIsNone(self.order._warn_p256_account_key("account"))
+
+    def test_250_warn_p256_account_key_invalid_jwk_json(self):
+        """Unparseable stored JWK text skips the P-256 warning."""
+        self.order.repository.account_lookup.return_value = {"jwk": "not-json"}
+        with patch.object(self.order.logger, "warning") as mock_warning:
+            self.assertIsNone(self.order._warn_p256_account_key("account"))
+        mock_warning.assert_not_called()
 
 
 if __name__ == "__main__":
